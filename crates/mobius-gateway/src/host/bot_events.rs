@@ -26,6 +26,15 @@ use mobius::protocol::{ActiveMessageDelivery, MessageSource};
 use mobius::protocol::{EventMsg, FrontendEvent, MessageAuthor, MessageSubmission, Op, Submission};
 use std::sync::Arc;
 
+pub(super) struct ReportDelivery<'a> {
+    pub bot_id: &'a Arc<str>,
+    pub command_id: &'a Arc<str>,
+    pub cause: Option<&'a HookEvent>,
+    pub session_id: Option<&'a SessionId>,
+    pub instruction: &'a str,
+    pub delivery: ActiveMessageDelivery,
+}
+
 fn routine_change(bots: &BotStore, data: &HookData) -> Option<RoutineChange> {
     let (routine_id, run_id) = match data {
         HookData::RoutineDeleted { routine_id } => {
@@ -78,7 +87,37 @@ impl GatewayHost {
         state
             .bots
             .set_subscription(&subscription, after, Utc::now().timestamp())
-            .map_err(invalid_config)
+            .map_err(invalid_config)?;
+        drop(state);
+        super::send_event(
+            &self.events,
+            ServerMessage::SubscriptionsChanged {
+                bot_id: subscription.bot_id,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn delete_bot_subscription(
+        &self,
+        bot_id: &Arc<str>,
+        binding_id: &str,
+    ) -> std::result::Result<(), Rejection> {
+        let _mutation = self.begin_exclusive_mutation().await?;
+        let state = self.state.lock().await;
+        state
+            .bots
+            .storage
+            .delete_subscription(bot_id, binding_id)
+            .map_err(invalid_config)?;
+        drop(state);
+        super::send_event(
+            &self.events,
+            ServerMessage::SubscriptionsChanged {
+                bot_id: Arc::clone(bot_id),
+            },
+        );
+        Ok(())
     }
 
     pub(crate) async fn execute_session_command(
@@ -150,6 +189,9 @@ impl GatewayHost {
         data: serde_json::Value,
         command_id: &str,
     ) -> std::result::Result<HookEvent, Rejection> {
+        if command_id.is_empty() || !crate::single_line_field(command_id, 256) {
+            return Err(invalid_config("invalid event delivery key"));
+        }
         if name.trim().is_empty() || name.len() > 128 {
             return Err(invalid_config(
                 "custom hook names must contain 1 to 128 bytes",
@@ -159,7 +201,7 @@ impl GatewayHost {
         let state = self.state.lock().await;
         state.bots.require_bot(bot_id).map_err(invalid_bot)?;
         let event = HookEvent {
-            id: format!("custom-{command_id}").into(),
+            id: crate::bots::stable_id("custom", bot_id, command_id).into(),
             bot_id: bot_id.into(),
             source: HookSource::Bot {
                 bot_id: bot_id.into(),
@@ -172,6 +214,15 @@ impl GatewayHost {
                 data,
             },
         };
+        if let Some(previous) = state.bots.storage.hook_event(&event.id).map_err(internal)? {
+            if previous.bot_id == event.bot_id && previous.data == event.data {
+                return Ok(previous);
+            }
+            return Err(Rejection::new(
+                "event_conflict",
+                "Delivery key was already used for different event data",
+            ));
+        }
         state
             .bots
             .storage
@@ -298,6 +349,17 @@ impl GatewayHost {
         for event in bots.storage.unpublished_events(100).map_err(internal)? {
             let id = Arc::clone(&event.id);
             let change = routine_change(&bots, &event.data);
+            if matches!(
+                event.data,
+                HookData::SessionDeleted { .. } | HookData::SessionOwnerChanged { .. }
+            ) {
+                super::send_event(
+                    &self.events,
+                    ServerMessage::SubscriptionsChanged {
+                        bot_id: Arc::clone(&event.bot_id),
+                    },
+                );
+            }
             super::send_event(&self.events, ServerMessage::HookEvent { event });
             if let Some(change) = change {
                 super::send_event(&self.events, ServerMessage::RoutineChanged { change });
@@ -332,7 +394,13 @@ impl GatewayHost {
                         .action_failed(
                             &pending.id,
                             &error.message,
-                            retry.then(|| Utc::now().timestamp() + 15),
+                            retry
+                                .then(|| {
+                                    let now = Utc::now().timestamp();
+                                    let age = now.saturating_sub(pending.event.occurred_at);
+                                    (age < 3600).then(|| now + age.clamp(15, 300))
+                                })
+                                .flatten(),
                         )
                         .map_err(internal)?;
                     if !retry {
@@ -340,6 +408,64 @@ impl GatewayHost {
                     }
                 }
             }
+            if let BotAction::Routine { command } = &pending.action
+                && matches!(command.action, crate::wire::RoutineAction::Start)
+                && let Ok(routine) =
+                    bots.routine_record(&command.routine_id, Utc::now().timestamp())
+                && routine.last_delivery.is_some()
+            {
+                super::send_event(
+                    &self.events,
+                    ServerMessage::RoutineChanged {
+                        change: RoutineChange::Saved { routine },
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn deliver_report(
+        &self,
+        report: ReportDelivery<'_>,
+    ) -> std::result::Result<(), Rejection> {
+        let ReportDelivery {
+            bot_id,
+            command_id,
+            cause,
+            session_id,
+            instruction,
+            delivery,
+        } = report;
+        let session = match session_id {
+            Some(session) => session.share(),
+            None => {
+                self.state
+                    .lock()
+                    .await
+                    .bots
+                    .bot(bot_id)
+                    .map_err(invalid_bot)?
+                    .conversation_session_id
+            }
+        };
+        let host = self.open_session(&session).await?;
+        let _delivery = self.begin_mutation().await?;
+        let state = self.state.lock().await;
+        if let Some(session_id) = session_id {
+            require_session_target(&state, bot_id, session_id).await?;
+        }
+        if !command_pending(&state.bots, cause, command_id)? {
+            return Ok(());
+        }
+        let bots = Arc::clone(&state.bots);
+        drop(state);
+        let submission =
+            report_submission(command_id, cause, instruction, Some(delivery)).map_err(internal)?;
+        host.deliver_source(submission, Arc::clone(bot_id)).await?;
+        // Pause or edit may cancel pending rows as soon as this admission guard is released.
+        if cause.is_some() {
+            bots.storage.action_accepted(command_id).map_err(internal)?;
         }
         Ok(())
     }
@@ -358,52 +484,14 @@ impl GatewayHost {
                 session_id,
                 delivery,
             } => {
-                let session = match session_id {
-                    Some(session_id) => session_id.share(),
-                    None => {
-                        bots.bot(&pending.bot_id)
-                            .map_err(invalid_bot)?
-                            .conversation_session_id
-                    }
-                };
-                let host = self.open_session(&session).await?;
-                let _delivery = self.begin_mutation().await?;
-                if let Some(session_id) = session_id {
-                    // Opening can await capacity. Recheck saved authorization at admission.
-                    let state = self.state.lock().await;
-                    require_session_target(&state, &pending.bot_id, session_id).await?;
-                }
-                if !bots.storage.action_pending(&pending.id).map_err(internal)? {
-                    return Ok(());
-                }
-                let text =
-                    crate::bots::report_text(&pending.event, instruction).map_err(internal)?;
-                host.deliver_source(
-                    Submission {
-                        id: Arc::clone(&pending.id),
-                        op: Op::Message {
-                            message: MessageSubmission {
-                                author: source_author(
-                                    &pending.id,
-                                    Some(&pending.event),
-                                    MessageSource::External {
-                                        source_id: "hook".into(),
-                                        event_id: Arc::clone(&pending.event.id),
-                                    },
-                                    "source report".into(),
-                                ),
-                                text,
-                                attachments: Vec::new(),
-                                reply: None,
-                                requested_delivery: Some(
-                                    delivery.unwrap_or(ActiveMessageDelivery::Queue),
-                                ),
-                                target_turn_id: None,
-                            },
-                        },
-                    },
-                    Arc::clone(&pending.bot_id),
-                )
+                self.deliver_report(ReportDelivery {
+                    bot_id: &pending.bot_id,
+                    command_id: &pending.id,
+                    cause: Some(&pending.event),
+                    session_id: session_id.as_ref(),
+                    instruction,
+                    delivery: delivery.unwrap_or(ActiveMessageDelivery::Queue),
+                })
                 .await
             }
             BotAction::Routine { command } => {
@@ -528,7 +616,7 @@ fn require_routine_owner_local(
     }
     Ok(())
 }
-async fn require_session_target(
+pub(super) async fn require_session_target(
     state: &GatewayState,
     bot_id: &str,
     session_id: &SessionId,
@@ -546,6 +634,26 @@ async fn require_session_target(
     }
     Ok(())
 }
+pub(super) fn report_submission(
+    command_id: &Arc<str>,
+    cause: Option<&HookEvent>,
+    instruction: &str,
+    delivery: Option<ActiveMessageDelivery>,
+) -> Result<Submission> {
+    let text = match cause {
+        Some(event) => crate::bots::report_text(event, instruction)?,
+        None => instruction.to_owned(),
+    };
+    let source = MessageSource::External {
+        source_id: "hook".into(),
+        event_id: Arc::clone(cause.map_or(command_id, |event| &event.id)),
+    };
+    let mut message = MessageSubmission::user(text, Vec::new());
+    message.author = source_author(command_id, cause, source, "source report".into());
+    message.requested_delivery = delivery;
+    Ok(Submission::message(message))
+}
+
 fn source_author(
     command_id: &Arc<str>,
     cause: Option<&HookEvent>,

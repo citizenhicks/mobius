@@ -299,6 +299,9 @@ pub struct ModelChoice {
     pub tool_discovery: ToolDiscoveryMode,
 }
 
+// The sandbox assigns this reserved source to the completion of a tool the agent started.
+pub(crate) const BACKGROUND_COMMAND_SOURCE: &str = "background-command";
+
 /// A non-user message's neutral source, assigned by the trusted host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -366,6 +369,18 @@ pub enum MessageAuthor {
 }
 
 impl MessageAuthor {
+    /// Whether the turn was started by advisory evidence from an integration.
+    #[must_use]
+    pub fn is_external_report(&self) -> bool {
+        matches!(
+            self,
+            Self::Source {
+                source: MessageSource::External { source_id, .. },
+                ..
+            } if source_id != BACKGROUND_COMMAND_SOURCE
+        )
+    }
+
     /// Whether this is an asynchronous tool's result rather than a new message.
     #[must_use]
     pub const fn is_tool_result(&self) -> bool {

@@ -1,0 +1,50 @@
+[[preset]]
+id = "github"
+label = "GitHub"
+symbol = "github"
+secret_source = "generated"
+instructions = "In GitHub Repository Settings → Webhooks → Add webhook, paste the URL and signing secret, choose application/json, and select your events."
+suggested_events = ["issues", "pull_request", "push", "release", "workflow_run"]
+[preset.config]
+delivery_id = { header = "X-GitHub-Delivery" }
+event_type = { header = "X-GitHub-Event" }
+[preset.config.auth]
+type = "hmac_sha256"
+header = "X-Hub-Signature-256"
+prefix = "sha256="
+
+[[preset]]
+id = "agentmail"
+label = "AgentMail"
+symbol = "mail_02"
+secret_source = "provided"
+instructions = "Add the webhook URL in AgentMail, then paste the whsec_ signing secret from AgentMail here."
+suggested_events = ["message.received", "message.sent", "message.bounced", "calendar.event.created"]
+[preset.config]
+delivery_id = { header = "svix-id" }
+event_type = { pointer = "/event_type" }
+[preset.config.auth]
+type = "hmac_sha256"
+header = "svix-signature"
+prefix = "v1,"
+content = "id_timestamp_body"
+timestamp_header = "svix-timestamp"
+window_seconds = 300
+base64 = true
+
+[[preset]]
+id = "custom"
+label = "Custom webhook"
+symbol = "webhook"
+secret_source = "generated"
+instructions = "Send a POST request to the webhook URL with Authorization: Bearer <secret>. To filter by event type, include a string type field in the JSON body."
+[preset.config]
+event_type = { pointer = "/type" }
+[preset.config.auth]
+type = "bearer"
+
+[[preset]]
+id = "local"
+label = "Local script"
+symbol = "terminal"
+instructions = "Run the command on the gateway machine to send an event from your script."

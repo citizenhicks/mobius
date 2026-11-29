@@ -469,14 +469,14 @@ fn validate_auth_state(state: &AuthState) -> Result<()> {
     Ok(())
 }
 
-fn credential_matches(candidate: &str, expected: &[u8; 32]) -> bool {
+pub(crate) fn credential_matches(candidate: &str, expected: &[u8; 32]) -> bool {
     if candidate.is_empty() || candidate.len() > MAX_CLIENT_CREDENTIAL_BYTES {
         return false;
     }
     bool::from(digest(candidate).ct_eq(expected))
 }
 
-fn digest(value: &str) -> [u8; 32] {
+pub(crate) fn digest(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
 }
 
@@ -501,7 +501,7 @@ fn new_pairing_grant(
     })
 }
 
-fn random_secret(parts: usize) -> String {
+pub(crate) fn random_secret(parts: usize) -> String {
     (0..parts)
         .map(|_| Uuid::new_v4().simple().to_string())
         .collect()

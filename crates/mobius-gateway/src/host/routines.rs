@@ -14,8 +14,7 @@ use crate::wire::RoutineRunStatus;
 use chrono::Utc;
 use mobius::SessionId;
 use mobius::backend::session_files::SessionFileDeletion;
-use mobius::protocol::{Op, Submission};
-use std::path::{Path, PathBuf};
+use mobius::protocol::{MessageSubmission, Op, Submission};
 use std::sync::Arc;
 
 use super::deletion::{prepare_session_tree_deletion, remove_session_trees, session_tree_ids};
@@ -24,7 +23,7 @@ pub(super) async fn accept_routine_while_state_locked(
     _state: &mut tokio::sync::MutexGuard<'_, GatewayState>,
     host: &HostHandle,
     run: ActiveRoutineRun,
-    input: String,
+    input: Submission,
     bots: &BotStore,
 ) -> std::result::Result<(), Rejection> {
     host.run_routine(run, input, bots).await
@@ -72,41 +71,19 @@ impl GatewayHost {
         Ok(serde_json::json!({"routines":routines,"recent_runs":runs}))
     }
 
-    pub(crate) async fn routine_workspace(
-        &self,
-        bot_id: &str,
-        workspace: Option<&Path>,
-    ) -> std::result::Result<PathBuf, Rejection> {
-        let _access = self.begin_mutation().await?;
-        let state = self.state.lock().await;
-        let bot = state.bots.bot(bot_id).map_err(invalid_bot)?;
-        let config = state.config()?;
-        let tls = config.tls.as_ref();
-        let root = match workspace {
-            Some(workspace) => {
-                crate::config::validate_chat_workspace(workspace, state.store.state_dir(), tls)
-                    .map(crate::config::CanonicalWorkspace::into_path)
-            }
-            None => ChatSpec::persistent(&bot).execution_root(state.store.state_dir(), tls),
-        };
-        drop(config);
-        drop(state);
-        root.map_err(invalid_workspace)
-    }
-
     pub(crate) async fn create_routine(
         &self,
         bot_id: &str,
         definition: &crate::wire::RoutineDefinition,
-        cause: Option<&crate::wire::HookEvent>,
+        watch_setup_id: Option<&str>,
     ) -> std::result::Result<crate::wire::Routine, Rejection> {
         let _mutation = self.begin_mutation().await?;
         let state = self.state.lock().await;
-        let workspace = validate_bot_workspace(&state, bot_id, &definition.workspace)?;
+        let workspace = automation_workspace(&state, bot_id, definition).await?;
         validate_routine_bindings(&state, bot_id, &definition.bindings).await?;
         let routine = state
             .bots
-            .create_routine(bot_id, definition, workspace, cause)
+            .create_routine(bot_id, definition, workspace, watch_setup_id)
             .map_err(invalid_routine)?;
         state
             .bots
@@ -176,7 +153,7 @@ impl GatewayHost {
                     .await
             }
             RoutineAction::Pause | RoutineAction::Resume => {
-                let _mutation = self.begin_mutation().await?;
+                let _mutation = self.begin_exclusive_mutation().await?;
                 let state = self.state.lock().await;
                 if !super::bot_events::command_pending(&state.bots, cause, command_id)? {
                     return Ok(());
@@ -205,7 +182,7 @@ impl GatewayHost {
                     .routine(&command.routine_id)
                     .map_err(invalid_routine)?
                     .bot_id;
-                let workspace = validate_bot_workspace(&state, &bot_id, &definition.workspace)?;
+                let workspace = automation_workspace(&state, &bot_id, definition).await?;
                 validate_routine_bindings(&state, &bot_id, &definition.bindings).await?;
                 state
                     .bots
@@ -310,6 +287,30 @@ impl GatewayHost {
             return Ok(());
         }
         require_routine_owner(&state.bots, routine_id, owner_id)?;
+        let routine = state.bots.routine(routine_id).map_err(invalid_routine)?;
+        if routine.answer_in != crate::wire::RoutineDestination::Run {
+            let session_id = match &routine.answer_in {
+                crate::wire::RoutineDestination::Chat { session_id } => Some(session_id),
+                _ => None,
+            };
+            let instruction = state
+                .bots
+                .read_routine_instructions(&routine)
+                .map_err(invalid_routine)?;
+            let id = Arc::from(command_id);
+            drop(state);
+            drop(mutation);
+            return self
+                .deliver_report(super::bot_events::ReportDelivery {
+                    bot_id: &routine.bot_id,
+                    command_id: &id,
+                    cause,
+                    session_id,
+                    instruction: &instruction,
+                    delivery: mobius::protocol::ActiveMessageDelivery::Queue,
+                })
+                .await;
+        }
         let run = match state
             .bots
             .begin_run_with_cause(routine_id, command_id, cause)
@@ -325,7 +326,7 @@ impl GatewayHost {
             }
         };
         drop(mutation);
-        self.run_routine_with_state(state, routine_id.into(), run)
+        self.run_routine_with_state(state, routine_id.into(), run, cause)
             .await
     }
 
@@ -425,10 +426,32 @@ impl GatewayHost {
         state: tokio::sync::MutexGuard<'_, GatewayState>,
         routine_id: String,
         run: ActiveRoutineRun,
+        cause: Option<&crate::wire::HookEvent>,
     ) -> std::result::Result<(), Rejection> {
         let bots = Arc::clone(&state.bots);
         drop(state);
-        let preflight = bots.routine_input(&routine_id).map_err(invalid_routine);
+        let preflight = bots
+            .routine_input(&routine_id)
+            .and_then(|(routine, input)| {
+                match cause.filter(|event| {
+                    matches!(event.data, crate::wire::HookData::CustomReceived { .. })
+                }) {
+                    Some(event) => Ok((
+                        routine,
+                        super::bot_events::report_submission(
+                            &Arc::from(run.id()),
+                            Some(event),
+                            &input,
+                            None,
+                        )?,
+                    )),
+                    None => Ok((
+                        routine,
+                        Submission::message(MessageSubmission::user(input, Vec::new())),
+                    )),
+                }
+            })
+            .map_err(invalid_routine);
         let (routine, input) = match preflight {
             Ok(preflight) => preflight,
             Err(rejection) => {
@@ -515,6 +538,24 @@ fn require_routine_owner(
         }
     }
     Ok(())
+}
+
+async fn automation_workspace(
+    state: &GatewayState,
+    bot_id: &str,
+    definition: &crate::wire::RoutineDefinition,
+) -> std::result::Result<crate::config::CanonicalWorkspace, Rejection> {
+    if let crate::wire::RoutineDestination::Chat { session_id } = &definition.answer_in {
+        super::bot_events::require_session_target(state, bot_id, session_id).await?;
+    }
+    if definition.workspace.as_os_str().is_empty() {
+        let bot = state.bots.bot(bot_id).map_err(invalid_bot)?;
+        let root = ChatSpec::persistent(&bot)
+            .execution_root(state.store.state_dir(), state.config()?.tls.as_ref())
+            .map_err(invalid_workspace)?;
+        return validate_bot_workspace(state, bot_id, &root);
+    }
+    validate_bot_workspace(state, bot_id, &definition.workspace)
 }
 
 async fn validate_routine_bindings(

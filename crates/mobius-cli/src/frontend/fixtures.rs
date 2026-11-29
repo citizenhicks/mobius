@@ -15,6 +15,7 @@ pub(super) fn ready(bots: Vec<BotRecord>) -> ReadyPayload {
         gateway_version: env!("CARGO_PKG_VERSION").into(),
         machine_name: "test".into(),
         computer_view: ComputerView::Unavailable,
+        watch_presets: Arc::default(),
         bots,
         sessions: Vec::new(),
         background_approvals: Vec::new(),

@@ -56,6 +56,9 @@ impl Runner {
             denial: None,
         };
         self.config.middleware.pre_tool_use(&mut context).await?;
+        if context.turn.author.is_external_report() && !context.call_is_read_only() {
+            context.deny("External reports can inspect and summarize. A user turn is required for this action.")?;
+        }
         let changed = context.changed;
         let denial = context.denial.take();
         input.append(&mut context.input);

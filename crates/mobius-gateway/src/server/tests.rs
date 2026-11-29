@@ -12,7 +12,8 @@ use uuid::Uuid;
 use super::transport::WebSocketUpgradePolicy;
 use crate::client::{Endpoint, GatewayClient, GatewayEvents, GatewaySender};
 use crate::wire::{
-    ClientCapabilities, MAX_PRE_AUTH_FRAME_BYTES, SessionActivity, SessionActivityState,
+    ClientCapabilities, MAX_PRE_AUTH_FRAME_BYTES, ReadyPayload, SessionActivity,
+    SessionActivityState,
 };
 
 use super::*;
@@ -26,17 +27,15 @@ fn connection_shared(server: &GatewayServer, revocation_capacity: usize) -> Arc<
         client_connections: Arc::new(ClientConnections::default()),
         client_revocations,
         tls: None,
+        ingress_https: false,
         websocket_host: None,
     })
 }
 
-async fn wait_gateway_ready(events: &mut GatewayEvents) {
+async fn wait_gateway_ready(events: &mut GatewayEvents) -> ReadyPayload {
     loop {
-        if matches!(
-            next_gateway_message(events).await,
-            ServerMessage::Ready { .. }
-        ) {
-            return;
+        if let ServerMessage::Ready { payload } = next_gateway_message(events).await {
+            return payload;
         }
     }
 }

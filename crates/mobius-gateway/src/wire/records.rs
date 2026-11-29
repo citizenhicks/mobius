@@ -48,6 +48,9 @@ pub struct ReadyPayload {
     pub machine_name: String,
     /// The interactive computer view available to this connection.
     pub computer_view: ComputerView,
+    /// Watch sources available on this authenticated connection.
+    #[serde(default)]
+    pub watch_presets: Arc<[super::ReceiverPreset]>,
     /// The bots.
     pub bots: Vec<BotRecord>,
     /// The sessions.
@@ -1418,9 +1421,29 @@ pub enum RoutineInteractionPolicy {
     MayPauseForApproval,
 }
 
+/// Where an automation executes its saved instruction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoutineDestination {
+    /// Start a fresh workspace run and retain its transcript.
+    #[default]
+    Run,
+    /// Queue one turn in the Bot's persistent conversation.
+    Bot,
+    /// Queue one turn in an owned chat.
+    Chat {
+        /// Root session owned by the Bot.
+        session_id: SessionId,
+    },
+}
+
 /// One Bot-owned routine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
+    /// Latest triggered chat delivery, including its admission outcome.
+    pub last_delivery: Option<RoutineDelivery>,
+    /// Destination selected by the creator.
+    pub answer_in: RoutineDestination,
     /// The identifier.
     pub id: Arc<str>,
     /// The bot identifier.
@@ -1437,6 +1460,29 @@ pub struct Routine {
     pub finished: bool,
     /// The next run at.
     pub next_run_at: Option<i64>,
+}
+
+/// Receipt for one delivery into a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineDelivery {
+    /// Unix seconds when the triggering event was recorded.
+    pub at: i64,
+    /// Whether the destination admitted the delivery.
+    pub status: RoutineDeliveryStatus,
+    /// Latest admission error when present.
+    pub error: Option<String>,
+}
+
+/// Admission state of a triggered report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineDeliveryStatus {
+    /// Awaiting initial admission or a retry.
+    Pending,
+    /// Message accepted by the target session.
+    Delivered,
+    /// Delivery ended before admission.
+    Failed,
 }
 
 /// A user-selected scheduling rule.
@@ -1604,6 +1650,8 @@ pub enum RoutineRunStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutineDefinition {
+    /// Destination selected by the creator.
+    pub answer_in: RoutineDestination,
     /// Explicit execution workspace.
     pub workspace: PathBuf,
     /// Saved task instructions.

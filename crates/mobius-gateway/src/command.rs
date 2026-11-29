@@ -195,8 +195,21 @@ pub async fn run_cli(
         Some(GatewaySubcommand::PairingCode { json: _ }) => {
             pairing_code(state_dir()?, load_local_client).await
         }
-        Some(GatewaySubcommand::Emit { bot, name }) => {
-            emit(state_dir()?, bot, name, load_local_client).await
+        Some(GatewaySubcommand::Emit {
+            receiver,
+            bot,
+            name,
+            delivery_key,
+        }) => {
+            emit(
+                state_dir()?,
+                bot,
+                name,
+                delivery_key,
+                receiver,
+                load_local_client,
+            )
+            .await
         }
         Some(GatewaySubcommand::ClearProviderCredential { instance }) => {
             provider::clear_provider_credential(state_dir()?, instance, load_local_client).await

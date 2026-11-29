@@ -311,7 +311,7 @@ pub(super) enum HostCommand {
     },
     RunRoutine {
         run: ActiveRoutineRun,
-        input: String,
+        input: Submission,
         reply: oneshot::Sender<std::result::Result<(), Rejection>>,
     },
     WaitIdle {
@@ -704,7 +704,7 @@ impl HostHandle {
     pub(crate) async fn run_routine(
         &self,
         run: ActiveRoutineRun,
-        input: String,
+        input: Submission,
         bots: &BotStore,
     ) -> std::result::Result<(), Rejection> {
         let (reply, receiver) = oneshot::channel();

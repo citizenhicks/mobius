@@ -10,6 +10,7 @@ use crate::middleware::MessageQueue;
 use crate::middleware::MessageRouteContext;
 use crate::middleware::MiddlewareStack;
 use crate::middleware::SubmissionResult;
+use crate::protocol::ActiveMessageDelivery;
 use crate::protocol::Event;
 use crate::protocol::EventMsg;
 use crate::protocol::MessageSubmission;
@@ -251,10 +252,17 @@ impl Runner {
 
     async fn route_active_submission_inner(
         &mut self,
-        submission: Submission,
+        mut submission: Submission,
         turn_id: &Arc<str>,
         expected_approval: Option<&str>,
     ) -> Result<(ActiveRoute, AdmissionOutcome)> {
+        // A steer uses the initiating author's tool policy throughout the active turn.
+        if let Op::Message { message } = &mut submission.op
+            && message.author.is_external_report()
+            && !self.active_author()?.is_external_report()
+        {
+            message.requested_delivery = Some(ActiveMessageDelivery::Queue);
+        }
         let route = (ActiveTurnRouter {
             router: self.message_router(),
             metadata: &self.runtime.metadata,

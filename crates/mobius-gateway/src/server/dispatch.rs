@@ -27,9 +27,10 @@ pub(super) struct SelectedChat {
 pub(super) struct AuthenticatedClient<'a> {
     pub(super) local: bool,
     pub(super) access_lease: Option<AccessLease>,
-    pub(super) bots: &'a BotStore,
+    pub(super) bots: &'a Arc<BotStore>,
     pub(super) auth: &'a AuthStore,
     pub(super) desktop_transport: bool,
+    pub(super) watch_https: bool,
     pub(super) connection_id: Uuid,
     pub(super) client: ClientCapabilities,
     pub(super) id: &'a str,
@@ -151,10 +152,25 @@ pub(super) async fn handle_message(
     mut connection: ConnectionSessionState<'_>,
     writer: &mut (impl AsyncWrite + Unpin),
 ) -> Result<()> {
-    let access = client.provider_access();
     if let Err(rejection) = prepare_request(gateway, &message, &mut connection).await {
         return write_server_error(writer, "bot_deletion_recovery", rejection.message, false).await;
     }
+    Box::pin(dispatch_message(
+        message, auth, gateway, bots, client, connection, writer,
+    ))
+    .await
+}
+
+async fn dispatch_message(
+    message: ClientMessage,
+    auth: &AuthStore,
+    gateway: &Arc<GatewayHost>,
+    bots: &BotStore,
+    client: &AuthenticatedClient<'_>,
+    mut connection: ConnectionSessionState<'_>,
+    writer: &mut (impl AsyncWrite + Unpin),
+) -> Result<()> {
+    let access = client.provider_access();
     match message {
         ClientMessage::InvalidRequest {
             request_id,
@@ -853,46 +869,25 @@ pub(super) async fn handle_message(
             return start_provider_login(writer, request_id, provider, client.id, auth, gateway)
                 .await;
         }
-        ClientMessage::CreateRoutine {
-            request_id,
-            bot_id,
-            definition,
-        } => {
-            return write_result(
-                writer,
-                request_id,
-                gateway
-                    .create_routine(&bot_id, &definition, None)
-                    .await
-                    .map(|_| ()),
-            )
-            .await;
+        ClientMessage::ConfigureWatch { .. }
+        | ClientMessage::WatchHistory { .. }
+        | ClientMessage::PrepareWatch { .. }
+        | ClientMessage::GetWatchSetup { .. }
+        | ClientMessage::TestWatchSetup { .. }
+        | ClientMessage::ConnectWatch { .. }
+        | ClientMessage::DisconnectWatch { .. } => {
+            return dispatch_watch(writer, message, client, connection.view).await;
         }
-        ClientMessage::ListRoutines { request_id, bot_id } => {
-            return list_routines(writer, request_id, bot_id, bots).await;
-        }
-        ClientMessage::RoutineCommand {
-            request_id,
-            command,
-        } => {
-            let result = gateway
-                .execute_routine_command(&command, None, None, &request_id)
-                .await;
-            return write_result(writer, request_id, result).await;
-        }
-        ClientMessage::EmitHook {
-            request_id,
-            bot_id,
-            name,
-            data,
-        } => {
-            return emit_hook(writer, request_id, &bot_id, &name, data, gateway).await;
-        }
-        ClientMessage::ListRoutineHistory { request_id, id } => {
-            return list_routine_history(writer, request_id, id, bots).await;
-        }
-        ClientMessage::DeleteRoutineRun { request_id, id } => {
-            return write_result(writer, request_id, gateway.delete_routine_run(&id).await).await;
+        ClientMessage::CreateRoutine { .. }
+        | ClientMessage::ListSubscriptions { .. }
+        | ClientMessage::SetSubscription { .. }
+        | ClientMessage::DeleteSubscription { .. }
+        | ClientMessage::ListRoutines { .. }
+        | ClientMessage::RoutineCommand { .. }
+        | ClientMessage::EmitHook { .. }
+        | ClientMessage::ListRoutineHistory { .. }
+        | ClientMessage::DeleteRoutineRun { .. } => {
+            return dispatch_automation(writer, message, gateway, bots, client).await;
         }
         ClientMessage::GetRoutineRunPreview {
             request_id,
@@ -1862,18 +1857,6 @@ async fn list_directories_response(
     .await
 }
 
-async fn emit_hook(
-    writer: &mut (impl AsyncWrite + Unpin),
-    request_id: Arc<str>,
-    bot_id: &str,
-    name: &str,
-    data: serde_json::Value,
-    gateway: &GatewayHost,
-) -> Result<()> {
-    let emitted = gateway.emit_bot_hook(bot_id, name, data, &request_id).await;
-    write_result(writer, request_id, emitted.map(drop)).await
-}
-
 async fn clear_provider_credential(
     writer: &mut (impl AsyncWrite + Unpin),
     request_id: Arc<str>,
@@ -1928,6 +1911,335 @@ async fn create_pairing_code(
             request_id,
             code: grant.code,
             expires_at: grant.expires_at,
+        }
+    })
+    .await
+}
+
+async fn dispatch_automation(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: ClientMessage,
+    gateway: &Arc<GatewayHost>,
+    bots: &BotStore,
+    client: &AuthenticatedClient<'_>,
+) -> Result<()> {
+    match message {
+        ClientMessage::CreateRoutine {
+            watch_setup_id,
+            request_id,
+            bot_id,
+            definition,
+        } => {
+            if let Some(id) = &watch_setup_id
+                && bots.storage.setup_owner(id)?.as_deref() != Some(client.id)
+            {
+                return write_rejection(
+                    writer,
+                    request_id,
+                    invalid_routine(Error::Invalid("Unknown watch setup".into())),
+                )
+                .await;
+            }
+            respond(
+                writer,
+                request_id,
+                gateway
+                    .create_routine(&bot_id, &definition, watch_setup_id.as_deref())
+                    .await,
+                |request_id, routine| ServerMessage::RoutineCreated {
+                    request_id,
+                    routine: Box::new(routine),
+                },
+            )
+            .await
+        }
+        ClientMessage::ListSubscriptions { request_id, bot_id } => {
+            let subscriptions = bots.subscriptions(&bot_id).map_err(invalid_routine);
+            respond(
+                writer,
+                request_id,
+                subscriptions,
+                |request_id, subscriptions| ServerMessage::Subscriptions {
+                    request_id,
+                    bot_id,
+                    subscriptions,
+                },
+            )
+            .await
+        }
+        ClientMessage::SetSubscription {
+            request_id,
+            bot_id,
+            binding,
+            enabled,
+        } => {
+            let result = gateway
+                .set_bot_subscription(crate::wire::BotSubscription {
+                    bot_id,
+                    binding,
+                    enabled,
+                })
+                .await;
+            write_result(writer, request_id, result).await
+        }
+        ClientMessage::DeleteSubscription {
+            request_id,
+            bot_id,
+            binding_id,
+        } => {
+            let result = gateway.delete_bot_subscription(&bot_id, &binding_id).await;
+            write_result(writer, request_id, result).await
+        }
+        ClientMessage::ListRoutines { request_id, bot_id } => {
+            list_routines(writer, request_id, bot_id, bots).await
+        }
+        ClientMessage::RoutineCommand {
+            request_id,
+            command,
+        } => {
+            let result = gateway
+                .execute_routine_command(&command, None, None, &request_id)
+                .await;
+            write_result(writer, request_id, result).await
+        }
+        ClientMessage::EmitHook {
+            receiver,
+            delivery_key,
+            request_id,
+            bot_id,
+            name,
+            data,
+        } => {
+            let identity = delivery_key.as_deref().unwrap_or(&request_id);
+            if let Some(id) = receiver {
+                if !client.local || !crate::auth::is_local_operator(client.id) {
+                    return write_server_error(
+                        writer,
+                        "unauthorized",
+                        "Local script access required",
+                        false,
+                    )
+                    .await;
+                }
+                let sender_store = Arc::clone(client.bots);
+                let identity = identity.to_owned();
+                let result = tokio::task::spawn_blocking(move || {
+                    super::watch_http::emit(&sender_store, &id, &bot_id, &name, data, &identity)
+                })
+                .await
+                .map_err(|error| Error::Internal(error.to_string()))?
+                .map_err(invalid_routine);
+                return write_result(writer, request_id, result).await;
+            }
+            let result = gateway.emit_bot_hook(&bot_id, &name, data, identity).await;
+            write_result(writer, request_id, result.map(drop)).await
+        }
+        ClientMessage::ListRoutineHistory { request_id, id } => {
+            list_routine_history(writer, request_id, id, bots).await
+        }
+        ClientMessage::DeleteRoutineRun { request_id, id } => {
+            write_result(writer, request_id, gateway.delete_routine_run(&id).await).await
+        }
+        _ => unreachable!("non-automation message routed to dispatch_automation"),
+    }
+}
+
+async fn dispatch_watch(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: ClientMessage,
+    client: &AuthenticatedClient<'_>,
+    view: &mut ClientView,
+) -> Result<()> {
+    let bots = client.bots;
+    let draft = match &message {
+        ClientMessage::ConfigureWatch {
+            setup_id,
+            request_id,
+            ..
+        }
+        | ClientMessage::GetWatchSetup {
+            setup_id,
+            request_id,
+        }
+        | ClientMessage::TestWatchSetup {
+            setup_id,
+            request_id,
+        } => Some((setup_id, request_id, true)),
+        ClientMessage::DisconnectWatch {
+            routine_id,
+            request_id,
+        } => Some((routine_id, request_id, false)),
+        _ => None,
+    };
+    if let Some((id, request, required)) = draft {
+        let owner = bots.storage.setup_owner(id)?;
+        if owner.as_deref() != Some(client.id) && (required || owner.is_some()) {
+            return write_rejection(
+                writer,
+                Arc::clone(request),
+                invalid_routine(Error::Invalid("Unknown watch setup".into())),
+            )
+            .await;
+        }
+    }
+    match message {
+        ClientMessage::WatchHistory {
+            request_id,
+            routine_id,
+        } => {
+            let result = bots
+                .storage
+                .watch_history(&routine_id)
+                .map_err(invalid_routine);
+            respond(writer, request_id, result, |request_id, history| {
+                ServerMessage::WatchHistoryResult {
+                    request_id,
+                    routine_id,
+                    connected: history.connected,
+                    secret_source: history.secret_source,
+                    deliveries: history.deliveries,
+                }
+            })
+            .await
+        }
+        ClientMessage::ConfigureWatch {
+            request_id,
+            setup_id,
+            config,
+            secret,
+        } => {
+            let result = if !client.watch_https || !super::watch_http::valid(&config) {
+                Err(invalid_routine(Error::Invalid(
+                    "Invalid receiver configuration or inactive setup".into(),
+                )))
+            } else {
+                bots.storage
+                    .configure_receiver(&setup_id, &config, secret, Utc::now().timestamp())
+                    .map_err(invalid_routine)
+            };
+            respond(writer, request_id, result, |request_id, key| {
+                ServerMessage::WatchConnected {
+                    request_id,
+                    path: format!("/hooks/{setup_id}"),
+                    routine_id: setup_id,
+                    secret: key,
+                }
+            })
+            .await
+        }
+        ClientMessage::PrepareWatch {
+            request_id,
+            bot_id,
+            name,
+        } => {
+            let result = bots
+                .prepare_watch(&bot_id, &name, client.id, chrono::Utc::now().timestamp())
+                .map_err(invalid_routine);
+            if let Ok(id) = &result {
+                view.watch_setup = Some(Arc::clone(id));
+            }
+            respond(writer, request_id, result, |request_id, setup_id| {
+                ServerMessage::WatchPrepared {
+                    request_id,
+                    path: format!("/hooks/{setup_id}"),
+                    setup_id,
+                }
+            })
+            .await
+        }
+        ClientMessage::GetWatchSetup {
+            request_id,
+            setup_id,
+        } => {
+            view.watch_setup = Some(Arc::clone(&setup_id));
+            if let Some(sample) = bots.storage.sample(&setup_id)? {
+                write_frame(
+                    writer,
+                    &ServerFrame::new(ServerMessage::WatchSampleReceived { sample }),
+                )
+                .await?;
+            }
+            let result = bots
+                .storage
+                .watch_setup_status(&setup_id, chrono::Utc::now().timestamp())
+                .map_err(invalid_routine);
+            respond(writer, request_id, result, |request_id, received_at| {
+                ServerMessage::WatchSetupStatus {
+                    request_id,
+                    setup_id,
+                    received_at,
+                }
+            })
+            .await
+        }
+        ClientMessage::TestWatchSetup {
+            request_id,
+            setup_id,
+        } => {
+            let result = bots
+                .storage
+                .test_watch_setup(&setup_id, chrono::Utc::now().timestamp())
+                .map_err(invalid_routine);
+            respond(writer, request_id, result, |request_id, received_at| {
+                ServerMessage::WatchSetupStatus {
+                    request_id,
+                    setup_id,
+                    received_at,
+                }
+            })
+            .await
+        }
+        ClientMessage::ConnectWatch {
+            request_id,
+            routine_id,
+            secret,
+        } => connect_watch(writer, request_id, routine_id, secret, client).await,
+        ClientMessage::DisconnectWatch {
+            request_id,
+            routine_id,
+        } => {
+            write_result(
+                writer,
+                request_id,
+                bots.storage
+                    .disconnect_watch(&routine_id)
+                    .map_err(invalid_routine),
+            )
+            .await
+        }
+        _ => unreachable!("non-automation message routed to dispatch_automation"),
+    }
+}
+
+async fn connect_watch(
+    writer: &mut (impl AsyncWrite + Unpin),
+    request_id: Arc<str>,
+    routine_id: Arc<str>,
+    secret: Option<String>,
+    client: &AuthenticatedClient<'_>,
+) -> Result<()> {
+    if !client.watch_https {
+        return write_rejection(
+            writer,
+            request_id,
+            Rejection::new(
+                "watch_https_unavailable",
+                "Configure TLS or a public HTTPS tunnel on the gateway to connect an internet sender.",
+            ),
+        )
+        .await;
+    }
+    let result = client
+        .bots
+        .storage
+        .connect_watch(&routine_id, secret)
+        .map_err(invalid_routine);
+    respond(writer, request_id, result, |request_id, secret| {
+        ServerMessage::WatchConnected {
+            request_id,
+            path: format!("/hooks/{routine_id}"),
+            routine_id,
+            secret,
         }
     })
     .await

@@ -1,5 +1,10 @@
 use super::*;
+use crate::wire::{
+    HookKind, HookSelector, HookSource, RoutineAction, RoutineBinding, RoutineDefinition,
+    RoutineDestination,
+};
 use mobius::SessionId;
+use std::net::SocketAddr;
 
 #[tokio::test]
 #[expect(
@@ -436,4 +441,327 @@ fn only_presence_connections_count_and_announce_the_client() {
             if &**client_id == "app"
     ));
     drop((tool, app));
+}
+
+/// Generate the headers as a sender would, independently of the gateway's verifier.
+fn watch_headers(source: &str, secret: &str, event: &str, body: &str) -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use chrono::Utc;
+    use hmac::{Hmac, Mac as _};
+    use sha2::Sha256;
+
+    match source {
+        "github" => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(body.as_bytes());
+            let hash = mac.finalize().into_bytes();
+            format!(
+                "X-GitHub-Event: {event}\r\nX-GitHub-Delivery: delivery\r\nX-Hub-Signature-256: sha256={hash:x}"
+            )
+        }
+        "agentmail" => {
+            let key = STANDARD
+                .decode(secret.strip_prefix("whsec_").unwrap())
+                .unwrap();
+            let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+            let timestamp = Utc::now().timestamp();
+            mac.update(format!("delivery.{timestamp}.{body}").as_bytes());
+            let hash = STANDARD.encode(mac.finalize().into_bytes());
+            format!("svix-id: delivery\r\nsvix-timestamp: {timestamp}\r\nsvix-signature: v1,{hash}")
+        }
+        "custom" => format!("Authorization: Bearer {secret}\r\nIdempotency-Key: delivery"),
+        _ => panic!("unexpected external source: {source}"),
+    }
+}
+
+async fn post_watch(ingress: SocketAddr, path: &str, headers: &str, body: &str) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut http = TcpStream::connect(ingress).await.expect("connect ingress");
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: ingress.internal\r\n{headers}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    http.write_all(request.as_bytes())
+        .await
+        .expect("write hook");
+    let mut reply = String::new();
+    http.read_to_string(&mut reply).await.expect("read reply");
+    reply
+}
+
+async fn assert_watch_sample(events: &mut GatewayEvents, setup: &str, event: &str, matched: bool) {
+    loop {
+        if let ServerMessage::WatchSampleReceived { sample } = next_gateway_message(events).await {
+            assert_eq!(sample.setup_id, setup);
+            assert_eq!(sample.event_name, event);
+            assert_eq!(sample.matched, matched);
+            assert!(
+                sample.preview.contains("Ingress check"),
+                "inspector should show sender data"
+            );
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn paired_watch_setup_receives_each_source_before_arming() {
+    use chrono::Utc;
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ingress = reservation.local_addr().unwrap();
+    let (server, grant) = configured_test_server_with(root.path().join("state"), |config| {
+        config.runtime.ingress = Some(ingress);
+    })
+    .await;
+    drop(reservation);
+    let endpoint = format!("tcp://{}", server.listen_addr()).parse().unwrap();
+    let operator = server
+        .auth
+        .provision_local_client()
+        .expect("local operator credential");
+    let bots = Arc::clone(&server.bots);
+    let gateway = RunningGateway::start(server).await;
+    let (client, _) = GatewayClient::pair(&endpoint, grant.code, "watch editor", PRESENT_CLIENT)
+        .await
+        .unwrap();
+    let (sender, mut events) = client.into_parts();
+    let presets = wait_gateway_ready(&mut events).await.watch_presets;
+    assert_eq!(
+        presets
+            .iter()
+            .map(|preset| preset.id.as_str())
+            .collect::<Vec<_>>(),
+        ["github", "agentmail", "custom", "local"]
+    );
+    let operator = GatewayClient::connect(&endpoint, &operator.token, PRESENT_CLIENT)
+        .await
+        .unwrap();
+    let (operator, mut operator_events) = operator.into_parts();
+    wait_gateway_ready(&mut operator_events).await;
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (_session_id, bot_id) = create_bot_chat(&sender, &mut events, &workspace).await;
+
+    for (source, name) in [
+        ("github", "issues"),
+        ("agentmail", "message.received"),
+        ("custom", "build.finished"),
+        ("local", "script.finished"),
+    ] {
+        sender
+            .send(ClientMessage::PrepareWatch {
+                request_id: "prepare".into(),
+                bot_id: Arc::clone(&bot_id),
+                name: name.into(),
+            })
+            .await
+            .unwrap();
+        let (setup_id, path) = loop {
+            if let ServerMessage::WatchPrepared { setup_id, path, .. } =
+                next_gateway_message(&mut events).await
+            {
+                break (setup_id, path);
+            }
+        };
+        assert!(
+            bots.storage
+                .receiver(&setup_id, Utc::now().timestamp())
+                .unwrap()
+                .is_none(),
+            "preparing a draft must not enable HTTP"
+        );
+        if source == "local" {
+            let emit = |request_id: &str| ClientMessage::EmitHook {
+                request_id: request_id.into(),
+                receiver: Some(setup_id.to_string()),
+                delivery_key: Some("delivery".into()),
+                bot_id: Arc::clone(&bot_id),
+                name: name.into(),
+                data: json!({"conclusion":"Ingress check"}),
+            };
+            operator.send(emit("draft")).await.unwrap();
+            assert_watch_sample(&mut events, &setup_id, name, true).await;
+            sender
+                .send(ClientMessage::CreateRoutine {
+                    request_id: "save-local".into(),
+                    bot_id: Arc::clone(&bot_id),
+                    watch_setup_id: Some(Arc::clone(&setup_id)),
+                    definition: local_watch_definition(&workspace, &bot_id, name),
+                })
+                .await
+                .unwrap();
+            loop {
+                match next_gateway_message(&mut events).await {
+                    ServerMessage::RoutineCreated { routine, .. } => {
+                        assert_eq!(routine.id, setup_id);
+                        break;
+                    }
+                    ServerMessage::Rejected { code, message, .. } => panic!("{code}: {message}"),
+                    _ => {}
+                }
+            }
+            assert!(!bots.storage.watch_history(&setup_id).unwrap().connected);
+            // A retry of the draft delivery exercises the saved binding without starting a turn.
+            operator.send(emit("saved")).await.unwrap();
+            loop {
+                if matches!(next_gateway_message(&mut operator_events).await,
+                    ServerMessage::Accepted { request_id } if request_id.as_ref() == "saved")
+                {
+                    break;
+                }
+            }
+            let history = bots.storage.watch_history(&setup_id).unwrap();
+            assert!(!history.connected);
+            assert_eq!(history.deliveries[0].status, "duplicate");
+            sender
+                .send(ClientMessage::ConnectWatch {
+                    request_id: "enable-https".into(),
+                    routine_id: Arc::clone(&setup_id),
+                    secret: None,
+                })
+                .await
+                .unwrap();
+            let secret = loop {
+                if let ServerMessage::WatchConnected {
+                    routine_id, secret, ..
+                } = next_gateway_message(&mut events).await
+                {
+                    assert_eq!(routine_id, setup_id);
+                    break secret;
+                }
+            };
+            assert!(bots.storage.watch_history(&setup_id).unwrap().connected);
+            let headers = format!("Authorization: Bearer {secret}\r\nIdempotency-Key: delivery");
+            let reply = post_watch(
+                ingress,
+                &path,
+                &headers,
+                r#"{"conclusion":"Ingress check"}"#,
+            )
+            .await;
+            assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+            continue;
+        }
+
+        let mut config = presets
+            .iter()
+            .find(|preset| preset.id == source)
+            .expect("advertised source")
+            .config
+            .clone()
+            .expect("HTTP receiver");
+        config.events = vec![name.into()];
+        let supplied = (source == "agentmail").then(|| "whsec_dGVzdC1zZWNyZXQ=".to_owned());
+        sender
+            .send(ClientMessage::ConfigureWatch {
+                request_id: "configure".into(),
+                setup_id: Arc::clone(&setup_id),
+                config: Box::new(config),
+                secret: supplied.clone(),
+            })
+            .await
+            .unwrap();
+        let secret = loop {
+            if let ServerMessage::WatchConnected {
+                routine_id, secret, ..
+            } = next_gateway_message(&mut events).await
+            {
+                assert_eq!(routine_id, setup_id);
+                break secret;
+            }
+        };
+        if let Some(supplied) = supplied {
+            assert_eq!(secret, supplied);
+        }
+        let payload = |event: &str| {
+            match source {
+                "github" => json!({"action":"opened","issue":{"title":"Ingress check"}}),
+                "agentmail" => json!({"event_type":event,"message":{"subject":"Ingress check"}}),
+                "custom" => json!({"type":event,"result":"Ingress check"}),
+                _ => unreachable!(),
+            }
+            .to_string()
+        };
+        let ignored = payload("ignored");
+        let headers = watch_headers(source, &secret, "ignored", &ignored);
+        let reply = post_watch(ingress, &path, &headers, &ignored).await;
+        assert!(
+            reply.ends_with(r#"{"ignored":true}"#),
+            "{source} filter: {reply}"
+        );
+        assert_watch_sample(&mut events, &setup_id, "ignored", false).await;
+        assert_eq!(
+            bots.storage
+                .watch_setup_status(&setup_id, Utc::now().timestamp())
+                .unwrap(),
+            None,
+            "{source} filtered sample must not confirm a match"
+        );
+
+        let data = payload(name);
+        let headers = watch_headers(source, &secret, name, &data);
+        for _ in 0..2 {
+            let reply = post_watch(ingress, &path, &headers, &data).await;
+            assert!(reply.starts_with("HTTP/1.1 200"), "{source} retry: {reply}");
+        }
+        assert_watch_sample(&mut events, &setup_id, name, true).await;
+        let changed = data.replace("Ingress check", "Changed content");
+        let headers = watch_headers(source, &secret, name, &changed);
+        let reply = post_watch(ingress, &path, &headers, &changed).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 409"),
+            "{source} reused delivery ID: {reply}"
+        );
+    }
+    assert!(
+        bots.storage
+            .pending_actions(Utc::now().timestamp(), 1)
+            .unwrap()
+            .is_empty(),
+        "draft samples must not start a Bot turn"
+    );
+    gateway.shutdown().await;
+}
+
+fn local_watch_definition(workspace: &Path, bot_id: &Arc<str>, name: &str) -> RoutineDefinition {
+    RoutineDefinition {
+        answer_in: RoutineDestination::Bot,
+        workspace: workspace.to_owned(),
+        instructions: "Report the script outcome".into(),
+        bindings: vec![RoutineBinding {
+            id: "script".into(),
+            on: HookSelector::Event {
+                source: HookSource::Bot {
+                    bot_id: Arc::clone(bot_id),
+                },
+                kind: HookKind::CustomReceived,
+                custom_name: Some(name.into()),
+                routine_outcome: None,
+                session_outcome: None,
+            },
+            action: RoutineAction::Start,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn local_only_watch_setup_omits_external_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let (server, grant) = configured_test_server(root.path().join("state")).await;
+    let endpoint = format!("tcp://{}", server.listen_addr()).parse().unwrap();
+    let gateway = RunningGateway::start(server).await;
+    let (client, _) = GatewayClient::pair(&endpoint, grant.code, "watch editor", PRESENT_CLIENT)
+        .await
+        .unwrap();
+    let (_sender, mut events) = client.into_parts();
+    let ready = wait_gateway_ready(&mut events).await;
+    let [local] = ready.watch_presets.as_ref() else {
+        panic!("a local-only gateway must advertise exactly the local script");
+    };
+    assert_eq!(local.id, "local");
+    assert!(local.config.is_none());
+    gateway.shutdown().await;
 }

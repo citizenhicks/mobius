@@ -40,6 +40,7 @@ pub struct GatewayState {
     pub replaying: bool,
     pub token_usage: Option<Arc<TokenUsageInfo>>,
     pub routines: Vec<mobius_gateway::wire::Routine>,
+    pub subscriptions: BTreeMap<Arc<str>, Vec<mobius_gateway::wire::BotSubscription>>,
     pub routine_history: Vec<mobius_gateway::wire::RoutineRun>,
     pub pairing_code: Option<(String, i64)>,
     pub routine_preview_request: Option<Arc<str>>,
@@ -260,6 +261,14 @@ impl GatewayState {
             }
             ServerMessage::Memories { memories, .. } => {
                 self.memories = Some(std::mem::take(memories));
+            }
+            ServerMessage::Subscriptions {
+                bot_id,
+                subscriptions,
+                ..
+            } => {
+                self.subscriptions
+                    .insert(Arc::clone(bot_id), std::mem::take(subscriptions));
             }
             ServerMessage::Routines { routines, .. } => self.routines = std::mem::take(routines),
             ServerMessage::RoutineHistory { runs, .. } => {

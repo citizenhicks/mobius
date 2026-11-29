@@ -242,6 +242,8 @@ pub(super) async fn emit(
     state_dir: PathBuf,
     bot: String,
     name: String,
+    delivery_key: Option<String>,
+    receiver: Option<String>,
     load_local_client: fn(&Endpoint) -> Result<Option<String>>,
 ) -> Result<()> {
     let bytes = mobius::read_within(std::io::stdin().lock(), MAX_EMIT_BYTES)?
@@ -258,10 +260,12 @@ pub(super) async fn emit(
         &mut events,
         "emit",
         |request_id| ClientMessage::EmitHook {
+            receiver,
             request_id,
             bot_id: bot.into(),
             name,
             data,
+            delivery_key,
         },
         |request_id, message| {
             matches!(message, ServerMessage::Accepted { request_id: actual } if *actual == *request_id)

@@ -64,6 +64,23 @@ impl BotStorage {
         subscriptions
     }
 
+    pub(crate) fn delete_subscription(&self, bot_id: &str, binding_id: &str) -> Result<()> {
+        self.transaction(|tx| {
+            if tx.execute(
+                "DELETE FROM hook_bindings WHERE bot_id=?1 AND id=?2 AND routine_id IS NULL",
+                params![bot_id, binding_id],
+            )? == 0
+            {
+                return Err(Error::Invalid("unknown subscription".into()));
+            }
+            tx.execute(
+                "DELETE FROM hook_outbox WHERE bot_id=?1 AND binding_id=?2 AND accepted=0",
+                params![bot_id, binding_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(super) fn set_subscription(
         &self,
         subscription: &BotSubscription,
@@ -88,25 +105,24 @@ impl BotStorage {
         state_json: &str,
         routines: &[StoredRoutine],
         events: &[HookEvent],
-        subscriptions: &[BotSubscription],
+        watch_setup_id: Option<&str>,
         now: i64,
         accepted_action_id: Option<&str>,
     ) -> Result<()> {
         self.transaction(|tx| {
             accept_action(tx, accepted_action_id)?;
             save_catalog_row(tx, state_json)?;
+            for event in events {
+                if let HookData::RoutineUpdated { routine_id } = &event.data {
+                    tx.execute(
+                        "DELETE FROM hook_outbox WHERE accepted=0 AND retry_at IS NOT NULL AND bot_id=?1 AND binding_id IN (SELECT id FROM hook_bindings WHERE bot_id=?1 AND routine_id=?2)",
+                        params![event.bot_id.as_ref(), routine_id.as_ref()],
+                    )?;
+                }
+            }
             sync_routine_bindings(tx, routines, now)?;
-            for subscription in subscriptions {
-                validate_bot_binding(&subscription.binding, None)?;
-                save_binding(
-                    tx,
-                    &subscription.bot_id,
-                    None,
-                    &subscription.binding,
-                    subscription.enabled,
-                    0,
-                    now,
-                )?;
+            if let Some(id) = watch_setup_id {
+                super::watches::activate_setup(tx, id, now)?;
             }
             for event in events {
                 record_event(tx, event, None)?;
@@ -118,7 +134,7 @@ impl BotStorage {
     }
 
     pub(crate) fn record_hook(&self, event: &HookEvent) -> Result<bool> {
-        self.transaction(|tx| record_event(tx, event, None))
+        self.transaction(|tx| record_incoming_hook(tx, event))
     }
 
     pub(crate) fn hook_event(&self, id: &str) -> Result<Option<HookEvent>> {
@@ -230,10 +246,44 @@ impl BotStorage {
         actions
     }
 
+    pub(crate) fn last_delivery(
+        &self,
+        routine_id: &str,
+    ) -> Result<Option<crate::wire::RoutineDelivery>> {
+        use crate::wire::{RoutineDelivery, RoutineDeliveryStatus};
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row(
+                "SELECT e.occurred_at,o.accepted,o.retry_at,o.last_error
+             FROM hook_bindings b JOIN hook_outbox o ON o.bot_id=b.bot_id AND o.binding_id=b.id
+             JOIN hook_events e ON e.id=o.event_id WHERE b.routine_id=?1
+             AND json_extract(o.action_json,'$.command.action.type')='start'
+             ORDER BY o.rowid DESC LIMIT 1",
+                [routine_id],
+                |row| {
+                    let accepted: bool = row.get(1)?;
+                    let retry: Option<i64> = row.get(2)?;
+                    let status = if accepted {
+                        RoutineDeliveryStatus::Delivered
+                    } else if retry.is_some() {
+                        RoutineDeliveryStatus::Pending
+                    } else {
+                        RoutineDeliveryStatus::Failed
+                    };
+                    Ok(RoutineDelivery {
+                        at: row.get(0)?,
+                        status,
+                        error: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub(crate) fn action_accepted(&self, id: &str) -> Result<()> {
         self.transaction(|tx| {
             tx.execute(
-                "UPDATE hook_outbox SET accepted=1,retry_at=NULL,last_error=NULL WHERE id=?1",
+                "UPDATE hook_outbox SET accepted=1,retry_at=NULL,last_error=NULL WHERE id=?1 AND accepted=0",
                 [id],
             )?;
             Ok(())
@@ -260,14 +310,16 @@ impl BotStorage {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn has_monitored_sessions(&self) -> Result<bool> {
+    pub(crate) fn has_enabled_event_bindings(&self) -> Result<bool> {
         let connection = self.lock()?;
-        Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM hook_bindings WHERE enabled=1 AND json_extract(selector_json,'$.source.type')='session')",[],|row|row.get(0))?)
+        Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM hook_bindings WHERE enabled=1 AND json_extract(selector_json,'$.type')='event')",[],|row|row.get(0))?)
     }
     pub(super) fn close_session_sources(
         &self,
         events: &[HookEvent],
         state_json: &str,
+        routines: &[StoredRoutine],
+        removed: &[StoredRoutine],
     ) -> Result<()> {
         self.transaction(|tx| {
             for event in events {
@@ -279,10 +331,18 @@ impl BotStorage {
                     continue;
                 }
                 cancel_source_pending(tx, &event.source)?;
+                tx.execute("DELETE FROM hook_outbox WHERE accepted=0 AND EXISTS(SELECT 1 FROM hook_bindings b WHERE b.bot_id=hook_outbox.bot_id AND b.id=hook_outbox.binding_id AND json_extract(b.action_json,'$.session_id')=?1)", [session_id])?;
+                tx.execute("DELETE FROM hook_bindings WHERE json_extract(action_json,'$.session_id')=?1", [session_id])?;
                 record_event(tx, event, None)?;
                 tx.execute("DELETE FROM hook_bindings WHERE json_extract(selector_json,'$.source.type')='session' AND json_extract(selector_json,'$.source.session_id')=?1", [session_id])?;
                 tx.execute("DELETE FROM bot_session_cursors WHERE session_id=?1", [session_id])?;
             }
+            let now = chrono::Utc::now().timestamp();
+            for routine in removed {
+                let deleted = super::routine_event(routine, |routine_id| HookData::RoutineDeleted {routine_id}, now, None)?;
+                record_event(tx, &deleted, None)?;
+            }
+            sync_routine_bindings(tx, routines, now)?;
             save_catalog_row(tx, state_json)
         })?;
         self.bump_catalog_generation();
@@ -375,7 +435,7 @@ fn cancel_source_pending(tx: &Transaction<'_>, source: &HookSource) -> Result<()
 pub(super) fn accept_action(tx: &Transaction<'_>, id: Option<&str>) -> Result<()> {
     if let Some(id) = id {
         tx.execute(
-            "UPDATE hook_outbox SET accepted=1,retry_at=NULL,last_error=NULL WHERE id=?1",
+            "UPDATE hook_outbox SET accepted=1,retry_at=NULL,last_error=NULL WHERE id=?1 AND accepted=0",
             [id],
         )?;
     }
@@ -443,6 +503,36 @@ fn sync_routine_bindings(tx: &Transaction<'_>, routines: &[StoredRoutine], now: 
                     .iter()
                     .any(|binding| *binding.definition.id == *id)
         }) {
+            // A binding ID is editable. Keep an existing receiver when exactly one
+            // successor in the same routine still has the same selector and action.
+            if let Some(routine) = routines
+                .iter()
+                .find(|r| *r.id == *routine_id && *r.bot_id == *bot_id)
+            {
+                let old: Option<String> = tx.query_row(
+                    "SELECT b.selector_json FROM watch_credentials c JOIN hook_bindings b ON b.bot_id=c.bot_id AND b.id=c.binding_id WHERE c.routine_id=?1 AND c.binding_id=?2",
+                    params![routine_id, id], |row| row.get(0)
+                ).optional()?;
+                if let Some(old) = old {
+                    let selector: HookSelector = serde_json::from_str(&old)?;
+                    let mut successors =
+                        routine.bindings.iter().map(|b| &b.definition).filter(|b| {
+                            b.on == selector
+                                && matches!(b.action, crate::wire::RoutineAction::Start)
+                        });
+                    if let Some(new) = successors.next()
+                        && successors.next().is_none()
+                    {
+                        let moved = tx.execute(
+                            "INSERT INTO hook_bindings(bot_id,id,routine_id,selector_json,action_json,enabled,after_sequence,starts_at) SELECT bot_id,?3,routine_id,selector_json,action_json,enabled,after_sequence,starts_at FROM hook_bindings WHERE bot_id=?1 AND id=?2 ON CONFLICT DO NOTHING",
+                            params![bot_id,id,new.id])?;
+                        if moved == 1 {
+                            tx.execute("UPDATE watch_credentials SET binding_id=?3 WHERE routine_id=?1 AND binding_id=?2", params![routine_id,id,new.id])?;
+                            tx.execute("UPDATE watch_setup_receipts SET binding_id=?3 WHERE bot_id=?1 AND binding_id=?2", params![bot_id,id,new.id])?;
+                        }
+                    }
+                }
+            }
             tx.execute(
                 "DELETE FROM hook_outbox WHERE bot_id=?1 AND binding_id=?2 AND accepted=0",
                 params![bot_id, id],
@@ -477,7 +567,8 @@ fn sync_routine_bindings(tx: &Transaction<'_>, routines: &[StoredRoutine], now: 
                 &routine.bot_id,
                 Some(&routine.id),
                 &binding,
-                true,
+                routine.enabled
+                    || !matches!(stored.definition.action, crate::wire::RoutineAction::Start),
                 after_sequence,
                 now,
             )?;
@@ -535,10 +626,31 @@ const BOT_BINDINGS: &str =
     "SELECT id, selector_json, action_json, after_sequence, starts_at, bot_id, routine_id
     FROM hook_bindings WHERE enabled = 1 AND bot_id = ?1";
 
+pub(super) fn record_incoming_hook(tx: &Transaction<'_>, event: &HookEvent) -> Result<bool> {
+    let inserted = record_event(tx, event, None)?;
+    if inserted && let HookData::CustomReceived { name, .. } = &event.data {
+        tx.execute(
+            "UPDATE watch_setups SET received_at=?1 WHERE bot_id=?2 AND name=?3 AND expires_at>?1",
+            params![event.occurred_at, event.bot_id, name],
+        )?;
+    }
+    Ok(inserted)
+}
+
 pub(super) fn record_event(
     tx: &Transaction<'_>,
     event: &HookEvent,
     sequence: Option<u64>,
+) -> Result<bool> {
+    record_for_receiver(tx, event, sequence, None)
+}
+
+/// Restricts a watch producer to the single saved binding it was connected to.
+pub(super) fn record_for_receiver(
+    tx: &Transaction<'_>,
+    event: &HookEvent,
+    sequence: Option<u64>,
+    receiver: Option<&str>,
 ) -> Result<bool> {
     let json = validate_event(event)?;
     if let Some(previous) = tx
@@ -570,12 +682,19 @@ pub(super) fn record_event(
     if event.ancestry.len() >= MAX_HOOK_ANCESTRY {
         return Ok(true);
     }
-    let (sql, owner) = match event.source {
-        HookSource::Bot { .. } => (ENABLED_BINDINGS, None),
-        _ => (BOT_BINDINGS, Some(&event.bot_id)),
+    let sql = if receiver.is_some() {
+        "SELECT id,selector_json,action_json,after_sequence,starts_at,bot_id,routine_id FROM hook_bindings WHERE enabled=1 AND bot_id=?1 AND id=?2"
+    } else if matches!(event.source, HookSource::Bot { .. }) {
+        ENABLED_BINDINGS
+    } else {
+        BOT_BINDINGS
     };
     let mut query = tx.prepare_cached(sql)?;
-    let mut bindings = query.query(rusqlite::params_from_iter(owner))?;
+    let mut bindings = match receiver {
+        Some(id) => query.query(params![event.bot_id, id])?,
+        None if matches!(event.source, HookSource::Bot { .. }) => query.query([])?,
+        None => query.query([&event.bot_id])?,
+    };
     while let Some(row) = bindings.next()? {
         let id: String = row.get(0)?;
         let on: String = row.get(1)?;

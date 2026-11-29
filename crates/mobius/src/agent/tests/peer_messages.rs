@@ -268,6 +268,15 @@ async fn stopping_one_background_command_and_finishing_another_each_wake_the_idl
         shell_call("build", build, true),
         shell_call("other", other, true),
         scripted_message("Waiting."),
+        ModelOutput::from_output(
+            vec![serde_json::json!({
+                "type": "function_call", "name": "write_file", "call_id": "record-stop",
+                "arguments": r#"{"path":"outcome.txt","content":"stopped"}"#
+            })],
+            false,
+            scripted_usage(),
+        )
+        .expect("write the result of the user's command"),
         scripted_message("The second command was stopped."),
         scripted_message("The build exited."),
     ]));
@@ -365,6 +374,10 @@ async fn stopping_one_background_command_and_finishing_another_each_wake_the_idl
         }
         assert_eq!(counts, [1, 2, 1, 0]);
         assert_eq!(notices.len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(workspace.path().join("outcome.txt")).unwrap(),
+            "stopped"
+        );
     })
     .await
     .expect("background notices woke the idle chat");

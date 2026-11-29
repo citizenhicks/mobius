@@ -363,13 +363,15 @@ mobius-gateway exit
 mobius-gateway connect # add --endpoint tls://HOST:PORT for TLS
 ```
 
-## Routines
+## Automations
 
-Each Bot may own routines with one-time, interval, or standard five-field cron
-schedules, or a lifecycle event binding, optionally bounded by an end time and pinned to a workspace. Every invocation creates a
-fresh hidden conversation owned by that Bot, exposed through routine history rather than the chat
-catalog; it never installs a system crontab entry or spawns a child CLI. Routine instructions are
-owner-only under the gateway state directory. With no clients
+Each Bot can schedule a prompt or watch an event. The gateway owns the timer and
+runs the automation while the clients are offline. A rule can answer in the Bot
+conversation, an owned chat, or a fresh workspace run. A direct delivery queues
+one report turn. Its details show Delivered once the gateway admits it, and its
+reply appears in the destination chat. Fresh runs keep their transcripts in
+routine history. Routine instructions are owner-only under the gateway state
+directory. With no clients
 and no active routines, the gateway exits after the configured idle interval (72 hours
 by default). `mobius-gateway set-runtime --idle-exit-seconds SECONDS` changes that interval.
 Stopping it manually also stops routine work; cron occurrences are not replayed after
@@ -381,6 +383,44 @@ evidence on standard input; the Bot's subscriptions select it by name:
 ```sh
 journalctl -n 20 -o json | jq -s . | mobius-gateway emit --bot BOT_ID --name auth-log
 ```
+
+In the Watch editor, choose a source tile and enter the event name. The selected
+tile has a checkmark, and its settings appear below the tiles. A paired client can
+reserve a receiver for one hour. For **Local script**, run the command on the gateway machine
+(`mobius-gateway emit --bot BOT_ID --name NAME --receiver SETUP_ID`). A verified
+sample appears automatically, including the event name, a bounded preview, and
+whether the filters matched. The draft makes no model calls.
+
+Gateways with HTTPS ingress also offer **GitHub**, **AgentMail**, and **Custom webhook**.
+For AgentMail, paste the signing secret from the sender. For GitHub and Custom webhook,
+copy the generated secret to the sender. Send a sample to the displayed URL. Templates describe the authentication,
+retry identity, challenge, event type, and signing format in data. Custom wire
+configurations accept bearer, static header, HMAC-SHA256, or opt-in query token
+authentication. Payload fields use JSON Pointers. Filters are exact matches, and
+selected fields can be projected into a smaller report.
+
+Creating the automation adopts the prepared receiver and credentials in the same
+transaction. The sender can keep using the address it tested. A watch can also be
+connected from its menu after creation. Direct TLS and the
+gateway's configured public HTTPS tunnel accept producer connections. Each
+credential addresses one watch. For example, a CI job can send its saved JSON
+evidence with a delivery key stable across retries:
+
+```sh
+curl --fail-with-body "$MOBIUS_HOOK_URL" \
+  -H "Authorization: Bearer $MOBIUS_HOOK_SECRET" \
+  -H "Idempotency-Key: $DELIVERY_ID" \
+  -H "Content-Type: application/json" --data-binary @result.json
+```
+
+HTTP admits up to 512 KiB, including chunked bodies. It normalizes JSON, structured
+JSON media types, form data, text and XML. The model receives at most 12 KiB of
+projected evidence. A matching watch accepts 30 new events per hour. Filtered and
+paused deliveries acknowledge without queuing work. A full delivery backlog returns
+503, and conflicting delivery keys return 409. The connection view shows the last
+ten admission outcomes. A verified request to the receiver path with `/test`
+appended returns 204. External evidence has read-only report authority, including
+when the watch starts a fresh workspace run.
 
 Choose one Bot in New Chat. Each chat has one Bot, one Agent checkpoint, and one
 workspace. See [Bots and context](BOTS.md) for history recovery, routine ownership,

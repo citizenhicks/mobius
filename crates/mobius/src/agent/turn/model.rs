@@ -732,6 +732,7 @@ impl Runner {
                 })
             });
             let cancellation = ModelCancellation::default();
+            let interactive = !self.active_author()?.is_external_report();
             let request = ModelRequest {
                 session_id: Some(&model_session_id),
                 cancellation: Some(&cancellation),
@@ -744,8 +745,8 @@ impl Runner {
                 catalog_revision: &catalog_revision,
                 tools: &tools.direct,
                 deferred_tools: &tools.deferred,
-                allow_hosted_tools: true,
-                allow_continuation: true,
+                allow_hosted_tools: interactive,
+                allow_continuation: interactive,
             };
             let mut streamed = StreamedTools::default();
             let response = {

@@ -585,6 +585,87 @@ async fn canonical_chat_queues_sources_and_deduplicates_delivery_after_ack_gap()
 }
 
 #[tokio::test]
+async fn steering_a_report_to_a_busy_project_chat_preserves_the_human_turn_boundary() {
+    let (root, gateway, bot) = gateway_with_bot().await;
+    let model = Arc::new(CaptureModel::default());
+    install_model(&gateway, &bot, Arc::clone(&model)).await;
+    let chat = gateway
+        .create_session(&test_workspace(&root), &bot.id)
+        .await
+        .unwrap();
+    gateway
+        .set_bot_subscription(BotSubscription {
+            bot_id: Arc::clone(&bot.id),
+            enabled: true,
+            binding: HookBinding {
+                id: "project-report".into(),
+                on: crate::bots::event_selector(
+                    HookSource::Bot {
+                        bot_id: Arc::clone(&bot.id),
+                    },
+                    HookKind::CustomReceived,
+                ),
+                action: BotAction::Report {
+                    instruction: "Summarize the build.".into(),
+                    session_id: Some(chat.session_id().share()),
+                    delivery: Some(ActiveMessageDelivery::Steer),
+                },
+            },
+        })
+        .await
+        .unwrap();
+    chat.submit(user_submission("owner", "Continue my work."))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), model.entered.notified())
+        .await
+        .unwrap();
+    gateway
+        .emit_bot_hook(
+            &bot.id,
+            "build",
+            serde_json::json!({"result":"ok"}),
+            "build-1",
+        )
+        .await
+        .unwrap();
+    let (bots, checkpoints) = {
+        let state = gateway.state.lock().await;
+        (Arc::clone(&state.bots), Arc::clone(&state.checkpoints))
+    };
+    let pending = bots
+        .storage
+        .pending_actions(Utc::now().timestamp(), 10)
+        .unwrap()
+        .remove(0);
+    assert!(matches!(
+        pending.action,
+        BotAction::Report {
+            delivery: Some(ActiveMessageDelivery::Steer),
+            ..
+        }
+    ));
+    gateway.execute_hook_action(&pending).await.unwrap();
+    let checkpoint = checkpoints.load(chat.session_id()).await.unwrap().unwrap();
+    assert_eq!(
+        *checkpoint.active_execution.unwrap().author,
+        MessageAuthor::User
+    );
+    let [queued] = checkpoint.pending_messages.as_slice() else {
+        panic!("expected one queued report")
+    };
+    let queued = serde_json::to_value(queued).unwrap();
+    assert_eq!(queued["boundary"]["type"], "queue");
+    assert_eq!(queued["author"]["source"]["source_id"], "hook");
+    model.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), chat.wait_idle())
+        .await
+        .unwrap();
+    assert_eq!(model.calls.load(Ordering::Relaxed), 2);
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
 async fn session_closure_keeps_final_fact_and_revokes_old_source_authorization() {
     let (root, gateway, bot) = gateway_with_bot().await;
     let workspace = root.path().join("project");

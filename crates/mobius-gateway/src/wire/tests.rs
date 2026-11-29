@@ -14,6 +14,7 @@ impl RoutineDefinition {
         ends_at: Option<i64>,
     ) -> Self {
         Self {
+            answer_in: RoutineDestination::Run,
             workspace: workspace.to_path_buf(),
             instructions: instructions.into(),
             bindings: vec![RoutineBinding {
@@ -462,4 +463,13 @@ fn transcript_ops_use_flat_kind_tagged_items_and_rows() {
         }
     );
     assert_eq!(serde_json::to_value(&decoded).expect("encode ops"), ops);
+}
+
+#[test]
+fn a_paired_client_can_request_a_scoped_watch_credential() {
+    let message = serde_json::json!({
+        "type":"connect_watch", "request_id":"connect", "routine_id":"release-watch"
+    });
+    let request: ClientMessage = serde_json::from_value(message.clone()).expect("watch connection");
+    assert_eq!(serde_json::to_value(request).unwrap(), message);
 }

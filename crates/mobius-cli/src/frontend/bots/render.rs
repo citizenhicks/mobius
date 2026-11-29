@@ -118,21 +118,27 @@ fn render_form(frame: &mut ratatui::Frame<'_>, area: Rect, form: &Form) {
                     form.row == 5,
                 ),
             ];
-            lines.push(choice_line("Save routine", form.row == save_row));
+            lines.push(form_line(
+                "Answer in (bot, run, or chat <ID>)",
+                &form.answer_in.value,
+                form.row == 6,
+            ));
+            lines.push(choice_line("Save automation", form.row == save_row));
             let field_error = [
                 &form.workspace,
                 &form.instructions,
                 &form.schedule_value,
                 &form.time_zone,
                 &form.ends_at,
+                &form.answer_in,
             ]
             .into_iter()
             .find_map(|field| field.error.as_deref());
             (
                 if form.is_update() {
-                    "Edit routine"
+                    "Edit automation"
                 } else {
-                    "Create routine"
+                    "Create automation"
                 },
                 lines,
                 form.error.as_deref().or(field_error),
@@ -259,7 +265,7 @@ fn bot_details(bot: &BotRecord, state: &BotsState, gateway: &ReadyPayload) -> Ve
             theme.style(Role::Muted),
         ),
         Line::styled(
-            format!("{chats} conversations · {routines} routines"),
+            format!("{chats} conversations · {routines} automations"),
             theme.style(Role::Muted),
         ),
     ]
@@ -288,7 +294,7 @@ fn render_bot(
         BotRow::Capabilities => Line::from(" Capabilities"),
         BotRow::Conversation => Line::from(" Bot conversation"),
         BotRow::Conversations => Line::from(format!(" Conversations · {chats}")),
-        BotRow::Routines => Line::from(format!(" Routines · {routines}")),
+        BotRow::Routines => Line::from(format!(" Automations · {routines}")),
     });
     render_list_page(
         frame,
@@ -366,7 +372,7 @@ fn render_routines(
     render_list_page(
         frame,
         area,
-        "Routines",
+        "Automations",
         rows,
         routines.len(),
         state.selected,
@@ -419,7 +425,7 @@ fn render_runs(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState, ro
     render_list_page(
         frame,
         area,
-        "Routine runs",
+        "Automation runs",
         rows,
         runs.len(),
         state.selected,
@@ -429,7 +435,7 @@ fn render_runs(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState, ro
 fn render_run(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) {
     let Some(preview) = &state.preview else {
         frame.render_widget(
-            Paragraph::new("Loading run…").block(panel("Routine run")),
+            Paragraph::new("Loading run…").block(panel("Automation run")),
             area,
         );
         return;
@@ -470,7 +476,7 @@ fn render_run(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) {
     }
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel("Routine run"))
+            .block(panel("Automation run"))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -509,14 +515,14 @@ fn render_notice(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) 
 fn confirmation_text(confirmation: &Confirmation) -> String {
     match confirmation {
         Confirmation::Bot { handle, .. } => {
-            format!("Delete @{handle} plus every owned conversation, routine, and run? y/n")
+            format!("Delete @{handle} plus every owned conversation, automation, and run? y/n")
         }
         Confirmation::Routine { label, .. } => {
-            format!("Delete routine `{}`? y/n", terminal_text(label))
+            format!("Delete automation `{}`? y/n", terminal_text(label))
         }
         Confirmation::Run { label, .. } => {
             format!(
-                "Delete routine run `{}` and its transcript? y/n",
+                "Delete automation run `{}` and its transcript? y/n",
                 terminal_text(label)
             )
         }

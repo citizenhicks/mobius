@@ -18,12 +18,11 @@ use crate::wire::{RoutineRunStatus, ServerMessage, SharedFrame};
 use crate::{Error, Result};
 use futures_util::StreamExt as _;
 use mobius::backend::checkpoint::EventPageRequest;
-use mobius::protocol::{MessageAuthor, MessageSubmission, Op, ReviewDecision, Submission};
+use mobius::protocol::{Op, ReviewDecision, Submission};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
 
 impl HostState {
     fn project(&self) -> std::result::Result<&Path, Rejection> {
@@ -577,7 +576,7 @@ impl HostState {
     pub(super) fn run_routine(
         &mut self,
         run: ActiveRoutineRun,
-        input: String,
+        submission: Submission,
     ) -> std::result::Result<(), Rejection> {
         if let Err(rejection) = self.require_idle() {
             self.bots
@@ -590,20 +589,7 @@ impl HostState {
                 .map_err(internal)?;
             return Err(rejection);
         }
-        let submission_id: Arc<str> = Uuid::new_v4().to_string().into();
-        let submission = Submission {
-            id: Arc::clone(&submission_id),
-            op: Op::Message {
-                message: MessageSubmission {
-                    author: MessageAuthor::User,
-                    text: input,
-                    attachments: Vec::new(),
-                    reply: None,
-                    requested_delivery: None,
-                    target_turn_id: None,
-                },
-            },
-        };
+        let submission_id = Arc::clone(&submission.id);
         if let Err(rejection) = self.submit(submission) {
             self.bots
                 .finish_run(

@@ -105,6 +105,33 @@ fn finish_due(store: &BotStore, now: i64) -> Vec<Arc<str>> {
 }
 
 #[test]
+fn editing_the_answer_destination_cancels_the_unadmitted_trigger() {
+    let now = Utc::now().timestamp();
+    let (_root, store, _, routine) =
+        scheduled_fixture("edit", "Read the build", RoutineSchedule::once(now));
+    store.poll_due(now).unwrap();
+    let pending = store.storage.pending_actions(now, 10).unwrap();
+    assert_eq!(pending.len(), 1);
+    let record = store.routine_record(&routine.id, now).unwrap();
+    let definition = RoutineDefinition {
+        answer_in: crate::wire::RoutineDestination::Bot,
+        workspace: record.workspace,
+        instructions: record.instructions,
+        bindings: record.bindings,
+    };
+    store
+        .update_routine(
+            &routine.id,
+            &definition,
+            CanonicalWorkspace::for_test(&definition.workspace),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.storage.pending_actions(now, 10).unwrap().is_empty());
+}
+
+#[test]
 fn clock_records_only_due_facts_and_start_commands_deduplicate_after_completion() {
     let (_root, store, workspace) = fixture();
     let bot = create_bot(&store, "clock");
@@ -464,6 +491,7 @@ fn persisted_routine_paths_must_stay_in_the_private_directory() {
     let mut state = BotState::default();
     state.bots.push(StoredBot::from(&bot));
     state.routines.push(StoredRoutine {
+        answer_in: crate::wire::RoutineDestination::Run,
         id: Uuid::new_v4().to_string().into(),
         bot_id: bot.id,
         workspace: std::fs::canonicalize(workspace).expect("workspace"),

@@ -18,15 +18,18 @@ conversation history through the sessions middleware, but retrieved text remains
 evidence rather than new instructions. Hidden reasoning and private prompts are not
 exposed.
 
-## Routines
+## Automations
 
-Routines are gateway resources that belong to one Bot. People manage them in the apps,
-and a Bot manages its own from its persistent conversation (`list_routines`,
-`schedule_routine`, `routine_command`). They support one-time, interval, and cron
-schedules and lifecycle event bindings. Every invocation uses a fresh hidden
-conversation, the Bot's current profile, and the routine's pinned workspace when it
-has one. Results, failures, and transcripts remain in routine
-history rather than the chat catalog.
+Each Bot owns its schedules and watches. A person can save a rule in the apps or
+ask the Bot to manage it from its persistent conversation with `list_routines`,
+`schedule_routine`, and `routine_command`. A schedule runs once, at an interval,
+or on a cron expression. A watch responds to a matching gateway event.
+
+The answer destination determines where to find the result. A Bot or chat
+destination queues a read-only report in that conversation. Deleting a target
+chat or moving it to another Bot removes its rule. A fresh run uses the Bot’s
+current profile and its configured workspace, with a separate transcript in run
+history. Pausing a rule cancels deliveries still awaiting admission.
 
 ## Subagents
 

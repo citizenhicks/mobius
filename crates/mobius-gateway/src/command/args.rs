@@ -70,6 +70,12 @@ pub(super) enum GatewaySubcommand {
         /// Stable identifier of the Bot the event is attributed to.
         #[arg(long)]
         bot: String,
+        /// Deliver exclusively to this prepared or saved watch.
+        #[arg(long)]
+        receiver: Option<String>,
+        /// Stable producer key for retrying one delivery.
+        #[arg(long)]
+        delivery_key: Option<String>,
         /// Custom event name that the Bot's subscriptions select.
         #[arg(long)]
         name: String,

@@ -436,12 +436,12 @@ fn background_notices(
             author: crate::protocol::MessageAuthor::Source {
                 message_id: uuid::Uuid::new_v4().to_string().into(),
                 source: crate::protocol::MessageSource::External {
-                    source_id: "background-command".into(),
+                    source_id: crate::protocol::BACKGROUND_COMMAND_SOURCE.into(),
                     event_id: command_id.into(),
                 },
                 cause_id: None,
                 ancestry: Vec::new(),
-                handle: "background-command".into(),
+                handle: crate::protocol::BACKGROUND_COMMAND_SOURCE.into(),
                 symbol: None,
             },
             text,

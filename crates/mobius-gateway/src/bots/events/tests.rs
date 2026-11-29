@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::WebhookReceiverConfig;
 use mobius::SessionId;
 
 fn fixture() -> (tempfile::TempDir, BotStorage) {
@@ -267,7 +268,7 @@ fn closing_session_retains_final_actions_and_replaying_closure_does_not_cancel_t
         },
     );
     storage
-        .close_session_sources(std::slice::from_ref(&closure), "{}")
+        .close_session_sources(std::slice::from_ref(&closure), "{}", &[], &[])
         .expect("close");
     assert!(!storage.action_pending(&old.id).expect("old cancelled"));
     let final_action = storage
@@ -291,7 +292,12 @@ fn closing_session_retains_final_actions_and_replaying_closure_does_not_cancel_t
         .advance_source_cursor(&SessionId::new("session-a").unwrap(), "bot-b", 2)
         .expect("new owner cursor");
     storage
-        .close_session_sources(std::slice::from_ref(&closure), "{\"replayed\":true}")
+        .close_session_sources(
+            std::slice::from_ref(&closure),
+            "{\"replayed\":true}",
+            &[],
+            &[],
+        )
         .expect("replay");
     assert!(
         storage
@@ -428,4 +434,260 @@ fn run_terminal_state_and_command_receipt_commit_with_hooks_or_roll_back_togethe
             ..
         }
     ));
+}
+
+#[test]
+fn remote_watch_acceptance_is_scoped_and_survives_the_gateway_restart() {
+    use crate::bots::watches::Receipt;
+    let (root, storage) = fixture();
+    let draft_id = storage
+        .prepare_watch("bot-a", "build", "fixture-client", 100)
+        .unwrap();
+    let token = storage
+        .configure_receiver(&draft_id, &WebhookReceiverConfig::default(), None, 100)
+        .unwrap();
+    let sample = serde_json::json!({"commit":"initial probe"});
+    assert_eq!(
+        storage
+            .receive_watch(&draft_id, &token, Some("probe"), sample.clone(), 100)
+            .unwrap(),
+        Receipt::Accepted
+    );
+    assert!(storage.unpublished_events(10).unwrap().is_empty());
+    assert!(storage.pending_actions(100, 10).unwrap().is_empty());
+    let source = HookSource::Bot {
+        bot_id: "bot-a".into(),
+    };
+    let selector = HookSelector::Event {
+        source,
+        kind: HookKind::CustomReceived,
+        custom_name: Some("build".into()),
+        routine_outcome: None,
+        session_outcome: None,
+    };
+    storage
+        .transaction(|tx| {
+            for id in [&*draft_id, "watch-two"] {
+                let binding = HookBinding {
+                    id: id.into(),
+                    on: selector.clone(),
+                    action: BotAction::Routine {
+                        command: RoutineCommand {
+                            routine_id: id.into(),
+                            action: crate::wire::RoutineAction::Start,
+                        },
+                    },
+                };
+                save_binding(tx, "bot-a", Some(id), &binding, true, 0, 1)?;
+            }
+            crate::bots::watches::activate_setup(tx, &draft_id, 101)
+        })
+        .unwrap();
+    assert_eq!(
+        storage
+            .receive_watch(&draft_id, &token, Some("probe"), sample, 101)
+            .unwrap(),
+        Receipt::Duplicate
+    );
+    assert_eq!(
+        storage
+            .receive_watch(
+                &draft_id,
+                &token,
+                Some("probe"),
+                serde_json::Value::Null,
+                101
+            )
+            .unwrap(),
+        Receipt::Conflict
+    );
+    assert!(storage.unpublished_events(10).unwrap().is_empty());
+    assert!(storage.pending_actions(101, 10).unwrap().is_empty());
+    let value = serde_json::json!({"commit":"fixture"});
+    let send = |store: &BotStorage, id, bearer, key, data, time| {
+        store
+            .receive_watch(id, bearer, Some(key), data, time)
+            .unwrap()
+    };
+    assert_eq!(
+        send(&storage, "watch-two", &token, "build-1", value.clone(), 100),
+        Receipt::Unknown
+    );
+    assert_eq!(
+        send(&storage, &draft_id, &token, "build-1", value.clone(), 100),
+        Receipt::Accepted
+    );
+    drop(storage);
+    let (storage, _) = BotStorage::open(&root.path().join("bots.sqlite3")).unwrap();
+    assert_eq!(
+        send(&storage, &draft_id, &token, "build-1", value, 200),
+        Receipt::Duplicate
+    );
+    assert_eq!(
+        send(
+            &storage,
+            &draft_id,
+            &token,
+            "build-1",
+            serde_json::Value::Null,
+            200
+        ),
+        Receipt::Conflict
+    );
+    assert_eq!(storage.pending_actions(200, 10).unwrap().len(), 1);
+    // An unserved receiver can fill its queue, even after the rate window resets.
+    for _ in 1..30 {
+        assert_eq!(
+            storage
+                .receive_watch(&draft_id, &token, None, serde_json::Value::Null, 3800)
+                .unwrap(),
+            Receipt::Accepted
+        );
+    }
+    assert_eq!(
+        storage
+            .receive_watch(&draft_id, &token, None, serde_json::Value::Null, 7600)
+            .unwrap(),
+        Receipt::Busy
+    );
+    let first = storage.pending_actions(7600, 1).unwrap().remove(0);
+    storage.action_accepted(&first.id).unwrap();
+    assert_eq!(
+        storage
+            .receive_watch(&draft_id, &token, None, serde_json::Value::Null, 7600)
+            .unwrap(),
+        Receipt::Accepted
+    );
+    let rotated = storage.connect_watch(&draft_id, None).unwrap();
+    assert!(!storage.watch_credential_matches(&draft_id, &token).unwrap());
+    assert!(
+        storage
+            .watch_credential_matches(&draft_id, &rotated)
+            .unwrap()
+    );
+    storage.disconnect_watch(&draft_id).unwrap();
+    assert!(
+        !storage
+            .watch_credential_matches(&draft_id, &rotated)
+            .unwrap()
+    );
+}
+
+#[test]
+fn watch_probe_verifies_a_new_match_and_deleting_the_bot_revokes_its_setup() {
+    let (_root, storage) = fixture();
+    let id = storage
+        .prepare_watch("bot", "build", "fixture-client", 100)
+        .unwrap();
+    let secret = storage
+        .configure_receiver(&id, &WebhookReceiverConfig::default(), None, 100)
+        .unwrap();
+    storage
+        .receive_watch(&id, &secret, Some("first"), serde_json::Value::Null, 101)
+        .unwrap();
+    assert_eq!(storage.test_watch_setup(&id, 101).unwrap(), Some(101));
+    // A blocked matcher would have passed by comparing the earlier receipt to the same second.
+    storage
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER block_sample BEFORE UPDATE OF received_at ON watch_setups
+         WHEN NEW.received_at IS NOT NULL BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    assert!(storage.test_watch_setup(&id, 101).is_err());
+    assert_eq!(storage.watch_setup_status(&id, 101).unwrap(), Some(101));
+    storage
+        .delete_runs_and_save_catalog("{}", None, Some("bot"), None, None)
+        .unwrap();
+    assert!(storage.watch_setup_status(&id, 101).is_err());
+    assert_eq!(
+        storage
+            .receive_watch(&id, &secret, Some("first"), serde_json::Value::Null, 102)
+            .unwrap(),
+        crate::bots::watches::Receipt::Unknown
+    );
+    let remaining: i64 = storage
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM watch_setup_receipts", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn reconnecting_a_sender_managed_watch_retains_verification_and_filters() {
+    use crate::wire::{ReceiverAuth, ReceiverField, ReceiverSecretSource, SignedContent};
+    let (_root, storage) = fixture();
+    let id = storage
+        .prepare_watch("bot-a", "mail", "client", 100)
+        .unwrap();
+    let config = WebhookReceiverConfig {
+        secret_source: ReceiverSecretSource::Provided,
+        auth: ReceiverAuth::HmacSha256 {
+            header: "svix-signature".into(),
+            prefix: "v1,".into(),
+            content: SignedContent::IdTimestampBody,
+            base64: true,
+            timestamp_header: Some("svix-timestamp".into()),
+            timestamp_pointer_ms: None,
+            window_seconds: Some(300),
+        },
+        delivery_id: Some(ReceiverField::Header("svix-id".into())),
+        events: vec!["message.received".into()],
+        ..Default::default()
+    };
+    storage
+        .configure_receiver(&id, &config, Some("whsec_dGVzdC1zZWNyZXQ=".into()), 100)
+        .unwrap();
+    let binding = HookBinding {
+        id: Arc::clone(&id),
+        on: HookSelector::Event {
+            source: HookSource::Bot {
+                bot_id: "bot-a".into(),
+            },
+            kind: HookKind::CustomReceived,
+            custom_name: Some("mail".into()),
+            routine_outcome: None,
+            session_outcome: None,
+        },
+        action: BotAction::Routine {
+            command: RoutineCommand {
+                routine_id: Arc::clone(&id),
+                action: crate::wire::RoutineAction::Start,
+            },
+        },
+    };
+    storage
+        .transaction(|tx| {
+            save_binding(tx, "bot-a", Some(&id), &binding, true, 0, 1)?;
+            crate::bots::watches::activate_setup(tx, &id, 101)
+        })
+        .unwrap();
+    storage.disconnect_watch(&id).unwrap();
+    storage.local_receiver(&id, "bot-a", "mail", 102).unwrap();
+    assert!(
+        storage.receiver(&id, 102).unwrap().is_none(),
+        "local emit must leave remote delivery revoked"
+    );
+    assert_eq!(
+        storage.watch_history(&id).unwrap().secret_source,
+        ReceiverSecretSource::Provided
+    );
+    assert!(
+        storage.connect_watch(&id, None).is_err(),
+        "only the sender may issue this secret"
+    );
+    assert!(
+        storage.connect_watch(&id, Some("invalid!".into())).is_err(),
+        "invalid replacement must leave the receiver disconnected"
+    );
+    let replacement = storage
+        .connect_watch(&id, Some("whsec_YmFja3Vw".into()))
+        .unwrap();
+    let active = storage.receiver(&id, 103).unwrap().unwrap();
+    assert_eq!(active.config, config);
+    assert_eq!(active.signing_key.as_deref(), Some(replacement.as_str()));
 }

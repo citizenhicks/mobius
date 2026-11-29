@@ -170,6 +170,13 @@ pub(super) fn handle_frame(
             state.preview = Some(preview);
             state.complete();
         }
+        ServerMessage::RoutineCreated {
+            request_id,
+            routine,
+        } if pending_matches(state, &request_id) => {
+            upsert(&mut state.routines, *routine, |record| &record.id);
+            state.complete();
+        }
         ServerMessage::Accepted { request_id } if pending_matches(state, &request_id) => {
             state.complete();
         }
@@ -232,6 +239,6 @@ async fn request_routines(sender: &GatewaySender, state: &mut BotsState) -> Resu
         })
         .await
         .map_err(gateway_error)?;
-    state.begin(request_id, "Load routines");
+    state.begin(request_id, "Load automations");
     Ok(())
 }

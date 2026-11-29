@@ -139,6 +139,7 @@ pub(super) async fn gateway_ready(
     let mut ready = ReadyPayload {
         gateway_version: env!("CARGO_PKG_VERSION").into(),
         computer_view: state.computer_view,
+        watch_presets: Arc::default(),
         machine_name: local_machine_name().map_err(internal)?,
         bots,
         sessions,

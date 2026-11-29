@@ -465,7 +465,7 @@ impl BotsState {
                         })
                     }
                     Confirmation::Routine { id, .. } => {
-                        request_action("Delete routine", |request_id| {
+                        request_action("Delete automation", |request_id| {
                             ClientMessage::RoutineCommand {
                                 request_id,
                                 command: RoutineCommand {
@@ -476,7 +476,7 @@ impl BotsState {
                         })
                     }
                     Confirmation::Run { id, .. } => {
-                        request_action("Delete routine run", |request_id| {
+                        request_action("Delete automation run", |request_id| {
                             ClientMessage::DeleteRoutineRun { request_id, id }
                         })
                     }
@@ -582,12 +582,14 @@ fn edit_routine(routine: &Routine) -> Form {
 
 fn run_routine_action(routine: &Routine) -> Action {
     let routine_id = Arc::clone(&routine.id);
-    request_action("Run routine", |request_id| ClientMessage::RoutineCommand {
-        request_id,
-        command: RoutineCommand {
-            routine_id,
-            action: RoutineAction::Start,
-        },
+    request_action("Run automation", |request_id| {
+        ClientMessage::RoutineCommand {
+            request_id,
+            command: RoutineCommand {
+                routine_id,
+                action: RoutineAction::Start,
+            },
+        }
     })
 }
 
@@ -595,9 +597,9 @@ pub(super) fn update_routine_action(routine: &Routine, enabled: bool) -> Action 
     let id = Arc::clone(&routine.id);
     request_action(
         if enabled {
-            "Resume routine"
+            "Resume automation"
         } else {
-            "Pause routine"
+            "Pause automation"
         },
         |request_id| ClientMessage::RoutineCommand {
             request_id,

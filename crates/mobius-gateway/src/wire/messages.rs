@@ -840,16 +840,103 @@ pub enum ClientMessage {
         /// What to read beyond identity and token usage.
         parts: ProfileParts,
     },
+    /// Reserve a test receiver for an unsaved named watch.
+    PrepareWatch {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Owning Bot.
+        bot_id: Arc<str>,
+        /// Event name matched by the eventual watch.
+        name: String,
+    },
+    /// Change verification and filters on a prepared receiver.
+    ConfigureWatch {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Prepared receiver identity.
+        setup_id: Arc<str>,
+        /// Verification, matching and projection rules.
+        config: Box<super::WebhookReceiverConfig>,
+        /// Provider-supplied secret, or generate one when omitted.
+        secret: Option<String>,
+    },
+    /// Read recent admission outcomes for a saved receiver.
+    WatchHistory {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Saved automation receiving the event.
+        routine_id: Arc<str>,
+    },
+    /// Read the latest sender receipt during setup.
+    GetWatchSetup {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Setup returned by prepare_watch.
+        setup_id: Arc<str>,
+    },
+    /// Exercise the prepared receiver with a sample delivery.
+    TestWatchSetup {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Setup returned by prepare_watch.
+        setup_id: Arc<str>,
+    },
     /// Create a validated routine definition.
     CreateRoutine {
         /// Request identity.
         request_id: Arc<str>,
         /// Owning Bot.
         bot_id: Arc<str>,
+        /// Adopt this prepared receiver atomically with the new rule.
+        watch_setup_id: Option<Arc<str>>,
         /// Editable content and exact bindings.
         definition: RoutineDefinition,
     },
     /// List the current routine definitions.
+    ListSubscriptions {
+        /// Client correlation ID.
+        request_id: Arc<str>,
+        /// Owning Bot.
+        bot_id: Arc<str>,
+    },
+    /// Save an independent reporting or control binding.
+    SetSubscription {
+        /// Client correlation ID.
+        request_id: Arc<str>,
+        /// Owning Bot.
+        bot_id: Arc<str>,
+        /// Saved trigger and action.
+        binding: super::HookBinding<super::BotAction>,
+        /// Admit future matching events.
+        enabled: bool,
+    },
+    /// Remove an independent binding and cancel its pending actions.
+    DeleteSubscription {
+        /// Client correlation ID.
+        request_id: Arc<str>,
+        /// Owning Bot.
+        bot_id: Arc<str>,
+        /// Binding identity scoped to this Bot.
+        binding_id: Arc<str>,
+    },
+    /// Replace a scoped HTTPS producer credential, revoking its predecessor.
+    ConnectWatch {
+        /// Request identity.
+        request_id: Arc<str>,
+        /// Named-event automation to connect.
+        routine_id: Arc<str>,
+        /// Replacement supplied by the sender, or omitted to generate one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
+    },
+    /// Revoke remote delivery while retaining the saved watch.
+    DisconnectWatch {
+        /// Request identity.
+        request_id: Arc<str>,
+        /// Named-event automation to disconnect.
+        routine_id: Arc<str>,
+    },
+    /// List routines.
     ListRoutines {
         /// Request identity.
         request_id: Arc<str>,
@@ -865,6 +952,10 @@ pub enum ClientMessage {
     },
     /// Record a named custom event for one Bot, as that Bot's `emit_hook` tool does.
     EmitHook {
+        /// Optional exclusive receiver for the local script.
+        receiver: Option<String>,
+        /// Stable producer identity for one retryable delivery.
+        delivery_key: Option<String>,
         /// Request and event identity.
         request_id: Arc<str>,
         /// The Bot the event is attributed to.
@@ -1441,6 +1532,74 @@ pub enum ServerMessage {
         next_offset: Option<u64>,
     },
     /// Selects the routines case.
+    Subscriptions {
+        /// Client correlation ID.
+        request_id: Arc<str>,
+        /// Owning Bot.
+        bot_id: Arc<str>,
+        /// Independent saved event bindings.
+        subscriptions: Vec<super::BotSubscription>,
+    },
+    /// Refresh visible subscriptions for one Bot.
+    SubscriptionsChanged {
+        /// Owning Bot.
+        bot_id: Arc<str>,
+    },
+    /// Connection details for a temporary receiver. It dispatches no automation.
+    WatchPrepared {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Pass this identity to create_routine to keep this receiver.
+        setup_id: Arc<str>,
+        /// Receiver path on this gateway.
+        path: String,
+    },
+    /// A verified sample pushed only to its observing client.
+    WatchSampleReceived {
+        /// Redacted sender event.
+        sample: super::WatchSample,
+    },
+    /// Saved receiver status and recent HTTP outcomes.
+    WatchHistoryResult {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Saved automation receiving the event.
+        routine_id: Arc<str>,
+        /// Whether this automation has a receiver.
+        connected: bool,
+        /// Which side supplies a replacement credential.
+        secret_source: super::ReceiverSecretSource,
+        /// Up to ten recent admission outcomes, newest first.
+        deliveries: Vec<super::WatchDelivery>,
+    },
+    /// A sender receipt belongs to this specific preparation.
+    WatchSetupStatus {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Temporary receiver identity.
+        setup_id: Arc<str>,
+        /// Last real sender delivery in Unix seconds.
+        received_at: Option<i64>,
+    },
+    /// One-time producer setup, delivered only to the requesting paired client.
+    WatchConnected {
+        /// Request identity.
+        request_id: Arc<str>,
+        /// Automation restricted to this credential.
+        routine_id: Arc<str>,
+        /// HTTPS path on this gateway.
+        path: String,
+        /// New bearer credential.
+        secret: String,
+    },
+    /// Automation saved by this create request.
+    RoutineCreated {
+        /// The request identifier.
+        request_id: Arc<str>,
+        /// The newly saved automation.
+        routine: Box<Routine>,
+    },
+    /// Listed routines.
     Routines {
         /// The request identifier.
         request_id: Arc<str>,

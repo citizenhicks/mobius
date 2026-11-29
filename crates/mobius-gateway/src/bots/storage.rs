@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS hook_outbox (
     accepted INTEGER NOT NULL DEFAULT 0 CHECK (accepted IN (0, 1)),
     last_error TEXT
 );
+CREATE INDEX IF NOT EXISTS hook_bindings_routine ON hook_bindings(routine_id) WHERE routine_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS hook_delivery_history ON hook_outbox(bot_id,binding_id);
 CREATE INDEX IF NOT EXISTS hook_outbox_due ON hook_outbox(retry_at) WHERE accepted = 0;
 CREATE INDEX IF NOT EXISTS hook_events_unpublished
     ON hook_events(occurred_at) WHERE published = 0;
@@ -94,8 +96,68 @@ CREATE TABLE IF NOT EXISTS bot_session_cursors (
 );
 ";
 
-// Optional collector metadata remains available for every schema-six database.
+// Optional integrations create their own metadata without changing the existing catalog.
 const OPTIONAL_SCHEMA: &str = "
+CREATE INDEX IF NOT EXISTS pending_watch_actions ON hook_outbox(bot_id,binding_id) WHERE accepted=0 AND retry_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS watch_setups (
+    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL,
+    digest BLOB CHECK(length(digest)=32), expires_at INTEGER NOT NULL, received_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS watch_setups_name ON watch_setups(bot_id,name);
+CREATE TABLE IF NOT EXISTS watch_setup_receipts (
+    event_id TEXT PRIMARY KEY,
+    payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
+    setup_id TEXT REFERENCES watch_setups(id) ON DELETE CASCADE,
+    bot_id TEXT,
+    binding_id TEXT,
+    CHECK ((setup_id IS NULL) = (bot_id IS NOT NULL AND binding_id IS NOT NULL)),
+    FOREIGN KEY (bot_id,binding_id) REFERENCES hook_bindings(bot_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS watch_setup_receipts_setup ON watch_setup_receipts(setup_id);
+CREATE TABLE IF NOT EXISTS watch_credentials (
+    routine_id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    binding_id TEXT NOT NULL,
+    digest BLOB NOT NULL CHECK(length(digest)=32),
+    window_start INTEGER NOT NULL DEFAULT 0,
+    window_count INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (bot_id,binding_id) REFERENCES hook_bindings(bot_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS disconnected_watches (
+    routine_id TEXT PRIMARY KEY REFERENCES watch_credentials(routine_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS watch_event_digests (
+    event_id TEXT PRIMARY KEY REFERENCES hook_events(id) ON DELETE CASCADE,
+    payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32)
+);
+CREATE TABLE IF NOT EXISTS watch_profiles (
+    id TEXT PRIMARY KEY, revision TEXT NOT NULL, config TEXT NOT NULL, signing_key TEXT
+);
+CREATE TABLE IF NOT EXISTS watch_setup_owners (
+    id TEXT PRIMARY KEY REFERENCES watch_setups(id) ON DELETE CASCADE, client_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watch_samples (
+    id TEXT PRIMARY KEY REFERENCES watch_setups(id) ON DELETE CASCADE, sample TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watch_deliveries (
+    id INTEGER PRIMARY KEY, routine_id TEXT NOT NULL REFERENCES watch_credentials(routine_id) ON DELETE CASCADE,
+    received_at INTEGER NOT NULL, status TEXT NOT NULL, http_status INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS watch_recent ON watch_deliveries(routine_id,id DESC);
+CREATE TRIGGER IF NOT EXISTS forget_watch_profile AFTER DELETE ON watch_credentials BEGIN
+    DELETE FROM watch_profiles WHERE id=OLD.routine_id;
+END;
+CREATE TRIGGER IF NOT EXISTS forget_watch_draft AFTER DELETE ON watch_setups
+WHEN NOT EXISTS (SELECT 1 FROM watch_credentials WHERE routine_id=OLD.id) BEGIN
+    DELETE FROM watch_profiles WHERE id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS revoke_ineligible_receiver AFTER UPDATE ON hook_bindings
+WHEN NEW.routine_id IS NOT NULL AND (
+    json_extract(NEW.selector_json,'$.kind') IS NOT 'custom_received' OR
+    json_extract(NEW.selector_json,'$.source.bot_id') IS NOT NEW.bot_id OR
+    json_type(NEW.selector_json,'$.custom_name') IS NOT 'text' OR
+    json_extract(NEW.action_json,'$.command.action.type') IS NOT 'start'
+) BEGIN DELETE FROM watch_credentials WHERE routine_id=NEW.routine_id AND binding_id=NEW.id; END;
 CREATE TABLE IF NOT EXISTS telemetry_cursors (
     sink_id TEXT PRIMARY KEY,
     after_rowid INTEGER NOT NULL
@@ -108,6 +170,7 @@ CREATE TABLE IF NOT EXISTS hook_journal_sequences (
 
 pub(crate) struct BotStorage {
     pub(super) connection: Mutex<Connection>,
+    pub(crate) samples: tokio::sync::broadcast::Sender<Arc<crate::wire::WatchSample>>,
     catalog_generation: AtomicU64,
     telemetry_notify: OnceLock<(Weak<tokio::sync::Notify>, Weak<crate::host::WorkActivity>)>,
 }
@@ -140,6 +203,7 @@ impl BotStorage {
         Ok((
             Self {
                 connection: Mutex::new(connection),
+                samples: tokio::sync::broadcast::Sender::new(64),
                 catalog_generation: AtomicU64::new(0),
                 telemetry_notify: OnceLock::new(),
             },
@@ -239,6 +303,7 @@ impl BotStorage {
                     "hook_bindings",
                     "hook_events",
                     "bot_session_cursors",
+                    "watch_setups",
                 ] {
                     transaction
                         .execute(&format!("DELETE FROM {table} WHERE bot_id = ?1"), [bot_id])?;

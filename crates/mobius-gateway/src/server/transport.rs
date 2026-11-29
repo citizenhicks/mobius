@@ -16,6 +16,7 @@ use mobius::SessionId;
 
 use std::collections::VecDeque;
 use std::fs::File;
+use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::OnceLock;
 use std::task::{Context, Poll};
@@ -47,6 +48,8 @@ pub(super) struct ConnectionShared {
     pub(super) client_connections: Arc<ClientConnections>,
     pub(super) client_revocations: broadcast::Sender<String>,
     pub(super) tls: Option<TlsAcceptor>,
+    /// True when the gateway serves an operator-configured HTTPS reverse-proxy ingress.
+    pub(super) ingress_https: bool,
     /// The public hostname WebSocket upgrades must name; empty until the tunnel has one.
     pub(super) websocket_host: Option<Arc<OnceLock<String>>>,
 }
@@ -121,16 +124,16 @@ enum PreAuthClientMessage {
     Unsupported,
 }
 
-struct PreAuthWebSocket {
-    stream: TcpStream,
+struct PreAuthWebSocket<S> {
+    stream: S,
     pending: VecDeque<u8>,
     handshake_match: usize,
     handshake_complete: bool,
     authentication_complete: bool,
 }
 
-impl PreAuthWebSocket {
-    const fn new(stream: TcpStream) -> Self {
+impl<S> PreAuthWebSocket<S> {
+    const fn new(stream: S) -> Self {
         Self {
             stream,
             pending: VecDeque::new(),
@@ -160,7 +163,7 @@ impl PreAuthWebSocket {
     }
 }
 
-impl AsyncRead for PreAuthWebSocket {
+impl<S: AsyncRead + Unpin> AsyncRead for PreAuthWebSocket<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         context: &mut Context<'_>,
@@ -224,7 +227,7 @@ impl AsyncRead for PreAuthWebSocket {
     }
 }
 
-impl AsyncWrite for PreAuthWebSocket {
+impl<S: AsyncWrite + Unpin> AsyncWrite for PreAuthWebSocket<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         context: &mut Context<'_>,
@@ -496,6 +499,53 @@ fn authentication_deadline(elapsed: &tokio::time::error::Elapsed) -> Error {
     Error::Unauthorized
 }
 
+pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    connection: ConnectionContext,
+    deadline: Instant,
+) -> Result<()> {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut stream = tokio::io::BufReader::with_capacity(1, stream);
+    let first = tokio::time::timeout_at(deadline, stream.fill_buf())
+        .await
+        .map_err(|e| authentication_deadline(&e))??;
+    if matches!(first.first(), Some(b'P' | b'G')) {
+        return super::watch_http::serve(stream, &connection, deadline, None).await;
+    }
+    serve_connection(stream, connection, deadline, None).await
+}
+
+pub(super) async fn serve_ingress_connection(
+    stream: TcpStream,
+    connection: ConnectionContext,
+    handshake: PlaintextHandshake,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt as _;
+    // Both a valid HTTP request and a WebSocket upgrade have a longer request line.
+    // Read once, including when fragmented, then replay the prefix to the chosen parser.
+    let (mut reader, writer) = stream.into_split();
+    let mut prefix = [0; 11];
+    tokio::time::timeout_at(handshake.auth_deadline, reader.read_exact(&mut prefix))
+        .await
+        .map_err(|elapsed| authentication_deadline(&elapsed))??;
+    let stream = tokio::io::join(Cursor::new(prefix).chain(reader), writer);
+    if prefix.starts_with(b"POST ") || &prefix == b"GET /hooks/" {
+        let hostname = if handshake.verify_websocket_host {
+            connection
+                .shared
+                .websocket_host
+                .as_ref()
+                .and_then(|host| host.get())
+                .map(String::as_str)
+        } else {
+            None
+        };
+        return super::watch_http::serve(stream, &connection, handshake.auth_deadline, hostname)
+            .await;
+    }
+    serve_websocket(stream, connection, handshake).await
+}
+
 pub(super) async fn serve_plaintext_connection(
     stream: TcpStream,
     connection: ConnectionContext,
@@ -506,6 +556,17 @@ pub(super) async fn serve_plaintext_connection(
     let read = tokio::time::timeout_at(auth_deadline, stream.peek(&mut first))
         .await
         .map_err(|elapsed| authentication_deadline(&elapsed))??;
+    if read == 1
+        && matches!(first[0], b'P' | b'G')
+        && connection.local
+        && connection
+            .shared
+            .websocket_host
+            .as_ref()
+            .is_some_and(|host| host.get().is_some())
+    {
+        return serve_ingress_connection(stream, connection, handshake).await;
+    }
     if read == 1 && first[0] == b'G' {
         serve_websocket(stream, connection, handshake).await
     } else {
@@ -513,8 +574,8 @@ pub(super) async fn serve_plaintext_connection(
     }
 }
 
-pub(super) async fn serve_websocket(
-    stream: TcpStream,
+pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
     mut connection: ConnectionContext,
     handshake: PlaintextHandshake,
 ) -> Result<()> {
@@ -702,6 +763,12 @@ where
         AuthenticatedClient {
             local,
             desktop_transport,
+            watch_https: shared.tls.is_some()
+                || shared.ingress_https
+                || shared
+                    .websocket_host
+                    .as_ref()
+                    .is_some_and(|host| host.get().is_some()),
             connection_id: Uuid::new_v4(),
             access_lease,
             client,
@@ -728,9 +795,43 @@ async fn initial_desktop_control(
     Ok(())
 }
 
+async fn write_watch_sample(
+    writer: &mut (impl AsyncWrite + Unpin),
+    event: std::result::Result<Arc<crate::wire::WatchSample>, broadcast::error::RecvError>,
+    setup_id: Option<&str>,
+    bots: &Arc<BotStore>,
+) -> Result<()> {
+    let Some(setup_id) = setup_id else {
+        return Ok(());
+    };
+    let sample = match event {
+        Ok(sample) if sample.setup_id == setup_id => Some(Arc::unwrap_or_clone(sample)),
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            let bots = Arc::clone(bots);
+            let id = setup_id.to_owned();
+            tokio::task::spawn_blocking(move || bots.storage.sample(&id))
+                .await
+                .map_err(|e| Error::Internal(e.to_string()))??
+        }
+        _ => None,
+    };
+    if let Some(sample) = sample {
+        write_frame(
+            writer,
+            &ServerFrame::new(ServerMessage::WatchSampleReceived { sample }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::significant_drop_tightening,
     reason = "the remote desktop session serves the whole connection loop; the lint misreads its use inside tokio::select!"
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "each independent client event source has one select arm and its own handler"
 )]
 async fn serve_authenticated_connection(
     mut reader: FrameReader<impl AsyncRead + Unpin>,
@@ -743,7 +844,9 @@ async fn serve_authenticated_connection(
     let client_id = client.id;
     let bots = client.bots;
     let mut gateway_broadcasts = host.subscribe();
+    let mut samples = bots.storage.samples.subscribe();
     let mut desktop_changes = host.remote_desktop.subscribe();
+    view.watch_presets = super::watch_http::presets(client.watch_https)?;
     view.desktop_transport = client.desktop_transport;
     view.local = client.local;
     view.client = client.client;
@@ -781,6 +884,10 @@ async fn serve_authenticated_connection(
                 if client_revoked(revoked, client_id) {
                     return Ok(());
                 }
+                None
+            }
+            event = samples.recv(), if view.watch_setup.is_some() => {
+                write_watch_sample(&mut writer, event, view.watch_setup.as_deref(), bots).await?;
                 None
             }
             incoming = read_frame::<ClientFrame>(&mut reader) => Some(incoming),

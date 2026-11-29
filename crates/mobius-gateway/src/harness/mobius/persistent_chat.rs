@@ -23,6 +23,7 @@ struct Definition {
     emit_hook: String,
     list_subscriptions: String,
     set_subscription: String,
+    delete_subscription: String,
     schedule_at: String,
     schedule_interval: String,
     schedule_ends_at: String,
@@ -32,7 +33,7 @@ struct Text {
     symbol: FrontendSymbol,
     description: String,
     prompt: String,
-    tools: [Arc<ToolDefinition>; 6],
+    tools: [Arc<ToolDefinition>; 7],
 }
 static TEXT: std::sync::LazyLock<Text> = std::sync::LazyLock::new(|| {
     let mut definition: Definition = mobius::config::embedded(include_str!("persistent_chat.toml"));
@@ -126,6 +127,7 @@ enum Action {
     Command,
     Reporting,
     Subscribe,
+    Unsubscribe,
     Emit,
 }
 impl Action {
@@ -136,6 +138,7 @@ impl Action {
             Self::Command => "routine_command",
             Self::Reporting => "list_subscriptions",
             Self::Subscribe => "set_subscription",
+            Self::Unsubscribe => "delete_subscription",
             Self::Emit => "emit_hook",
         }
     }
@@ -145,8 +148,8 @@ impl Action {
             Self::List => (std::mem::take(&mut text.list_routines), json!({}), vec![]),
             Self::Create => (
                 std::mem::take(&mut text.schedule_routine),
-                json!({"workspace":{"type":"string"},"instructions":{"type":"string"},"bindings":{"type":"array","items":{"$ref":"#/$defs/routine_binding"}}}),
-                vec!["instructions", "bindings"],
+                json!({"answer_in":{"$ref":"#/$defs/destination"},"workspace":{"type":"string"},"instructions":{"type":"string"},"bindings":{"type":"array","items":{"$ref":"#/$defs/routine_binding"}}}),
+                vec!["answer_in", "instructions", "bindings"],
             ),
             Self::Command => (
                 std::mem::take(&mut text.routine_command),
@@ -162,6 +165,11 @@ impl Action {
                 std::mem::take(&mut text.set_subscription),
                 json!({"binding":{"$ref":"#/$defs/bot_binding"},"enabled":{"type":"boolean"}}),
                 vec!["binding", "enabled"],
+            ),
+            Self::Unsubscribe => (
+                std::mem::take(&mut text.delete_subscription),
+                json!({"binding_id":{"type":"string"}}),
+                vec!["binding_id"],
             ),
             Self::Emit => (
                 std::mem::take(&mut text.emit_hook),
@@ -182,12 +190,13 @@ impl Action {
         }
     }
 }
-const ACTIONS: [Action; 6] = [
+const ACTIONS: [Action; 7] = [
     Action::List,
     Action::Create,
     Action::Command,
     Action::Reporting,
     Action::Subscribe,
+    Action::Unsubscribe,
     Action::Emit,
 ];
 struct RoutineTool {
@@ -235,10 +244,8 @@ impl Tool for RoutineTool {
                 Action::Create => {
                     let args: CreateArgs = serde_json::from_value(arguments)?;
                     let definition = crate::wire::RoutineDefinition {
-                        workspace: host
-                            .routine_workspace(&self.bot_id, args.workspace.as_deref())
-                            .await
-                            .map_err(rejected)?,
+                        answer_in: args.answer_in,
+                        workspace: args.workspace.unwrap_or_default(),
                         instructions: args.instructions,
                         bindings: args.bindings,
                     };
@@ -271,6 +278,13 @@ impl Tool for RoutineTool {
                     .map_err(rejected)?;
                     json!({"saved":true})
                 }
+                Action::Unsubscribe => {
+                    let args: DeleteSubscriptionArgs = serde_json::from_value(arguments)?;
+                    host.delete_bot_subscription(&self.bot_id, &args.binding_id)
+                        .await
+                        .map_err(rejected)?;
+                    json!({"deleted":true})
+                }
                 Action::Emit => {
                     let args: EmitArgs = serde_json::from_value(arguments)?;
                     serde_json::to_value(
@@ -290,6 +304,7 @@ struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateArgs {
+    answer_in: crate::wire::RoutineDestination,
     workspace: Option<std::path::PathBuf>,
     instructions: String,
     bindings: Vec<crate::wire::RoutineBinding>,
@@ -307,6 +322,11 @@ struct SubscriptionArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DeleteSubscriptionArgs {
+    binding_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EmitArgs {
     name: String,
     data: Value,
@@ -320,6 +340,7 @@ fn tool_error(error: impl std::fmt::Display) -> mobius::Error {
 
 fn hook_definitions(text: &Definition) -> Value {
     json!({
+        "destination":{"oneOf":[unit_action("bot"),unit_action("run"),source_schema("chat","session_id")]},
         "schedule":{"oneOf":[
             {"type":"object","properties":{"kind":{"const":"once"},"at":{"type":"integer","minimum":1,"maximum":crate::bots::MAX_SCHEDULE_TIMESTAMP,"description":text.schedule_at}},"required":["kind","at"],"additionalProperties":false},
             {"type":"object","properties":{"kind":{"const":"interval"},"every_seconds":{"type":"integer","minimum":60,"description":text.schedule_interval}},"required":["kind","every_seconds"],"additionalProperties":false},
@@ -333,7 +354,7 @@ fn hook_definitions(text: &Definition) -> Value {
             {"type":"object","properties":{"type":{"const":"schedule"},"schedule":{"$ref":"#/$defs/schedule"},"ends_at":{"type":["integer","null"],"minimum":1,"maximum":crate::bots::MAX_SCHEDULE_TIMESTAMP,"description":text.schedule_ends_at}},"required":["type","schedule"],"additionalProperties":false},
             {"type":"object","properties":{"type":{"const":"event"},"source":{"$ref":"#/$defs/source"},"kind":{"enum":["routine_created","routine_updated","routine_paused","routine_resumed","routine_deleted","run_started","run_finished","run_skipped","session_created","session_turn_started","session_turn_finished","session_approval","session_attention","session_deleted","session_owner_changed","client_connected","client_disconnected","custom_received"]},"routine_outcome":{"enum":["succeeded","failed","cancelled",null]},"session_outcome":{"enum":["completed","aborted","failed",null]},"custom_name":{"type":["string","null"]}},"required":["type","source","kind"],"additionalProperties":false}
         ]},
-        "definition":{"type":"object","properties":{"workspace":{"type":"string"},"instructions":{"type":"string"},"bindings":{"type":"array","items":{"$ref":"#/$defs/routine_binding"}}},"required":["workspace","instructions","bindings"],"additionalProperties":false},
+        "definition":{"type":"object","properties":{"answer_in":{"$ref":"#/$defs/destination"},"workspace":{"type":"string"},"instructions":{"type":"string"},"bindings":{"type":"array","items":{"$ref":"#/$defs/routine_binding"}}},"required":["answer_in","workspace","instructions","bindings"],"additionalProperties":false},
         "routine_action":{"oneOf":[
             unit_action("start"),unit_action("pause"),unit_action("resume"),unit_action("delete"),
             {"type":"object","properties":{"type":{"const":"stop"},"run_id":{"type":"string"}},"required":["type","run_id"],"additionalProperties":false},

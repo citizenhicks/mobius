@@ -26,6 +26,10 @@ chrono-tz = "0.10"
 clap.workspace = true
 croner = "3"
 futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+hmac = "0.12"
 mobius.workspace = true
 rusqlite.workspace = true
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

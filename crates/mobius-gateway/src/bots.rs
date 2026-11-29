@@ -3,10 +3,12 @@
 use mobius::SessionId;
 mod events;
 mod storage;
+pub(crate) mod watches;
 #[cfg(test)]
 pub(crate) use events::event_selector;
 pub(crate) use events::{
-    MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, subscription_source,
+    MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, stable_id,
+    subscription_source,
 };
 
 use std::collections::BTreeSet;
@@ -93,6 +95,8 @@ pub(crate) struct BotStore {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredRoutine {
+    #[serde(default)]
+    pub(crate) answer_in: crate::wire::RoutineDestination,
     pub(crate) id: Arc<str>,
     pub(crate) bot_id: Arc<str>,
     pub(crate) workspace: PathBuf,
@@ -851,7 +855,7 @@ impl BotStore {
         bot_id: &str,
         definition: &RoutineDefinition,
         workspace: CanonicalWorkspace,
-        cause: Option<&HookEvent>,
+        watch_setup_id: Option<&str>,
     ) -> Result<StoredRoutine> {
         validate_definition(definition, 0, Some(MAX_SCHEDULE_TIMESTAMP))?;
         let workspace = workspace.into_path();
@@ -875,7 +879,8 @@ impl BotStore {
         };
         let index = state.routines.len();
         state.routines.push(StoredRoutine {
-            id: Uuid::new_v4().to_string().into(),
+            answer_in: definition.answer_in.clone(), // rules-allow: the saved rule owns its destination
+            id: watch_setup_id.map_or_else(|| Uuid::new_v4().to_string().into(), Arc::from),
             bot_id: bot_id.into(),
             workspace,
             instructions: path,
@@ -888,13 +893,13 @@ impl BotStore {
                 routine_at(&state.routines, index)?,
                 |routine_id| HookData::RoutineCreated { routine_id },
                 now,
-                cause,
+                None,
             )?;
             self.storage.save_catalog_with_hooks(
                 &catalog_json(&state)?,
                 &state.routines,
                 &[event],
-                &[],
+                watch_setup_id,
                 now,
                 None,
             )
@@ -940,7 +945,7 @@ impl BotStore {
         Ok(state
             .routines
             .iter()
-            .any(|routine| routine.enabled && !routine.is_finished(now))
+            .any(|routine| routine.next_run_at(now).is_some())
             || self.storage.has_running_routines()?)
     }
 
@@ -959,7 +964,8 @@ impl BotStore {
         reject_bot_mutation_if_deleting(&state)?;
         let index = resolve_routine(&state.routines, id)?;
         let existing = routine_at(&state.routines, index)?;
-        if existing.workspace == workspace
+        if existing.answer_in == definition.answer_in
+            && existing.workspace == workspace
             && self.read_routine_instructions(existing)? == definition.instructions.trim()
             && existing
                 .bindings
@@ -1004,6 +1010,7 @@ impl BotStore {
             Ok(bindings) => bindings,
             Err(error) => return Err(discard_staged(&path, error)),
         };
+        stored.answer_in.clone_from(&definition.answer_in);
         stored.workspace = workspace;
         stored.instructions = path;
         let committed = (|| {
@@ -1018,7 +1025,7 @@ impl BotStore {
                 &catalog_json(&state)?,
                 &state.routines,
                 &[event],
-                &[],
+                None,
                 now,
                 accepted_action_id,
             )
@@ -1070,7 +1077,7 @@ impl BotStore {
             &catalog_json(&state)?,
             &state.routines,
             &[event],
-            &[],
+            None,
             now,
             accepted_action_id,
         )?;
@@ -1178,7 +1185,13 @@ impl BotStore {
         let instructions = self.read_routine_instructions(&stored)?;
         let finished = stored.is_finished(now);
         let next_run_at = stored.next_run_at(now);
+        let last_delivery = match stored.answer_in {
+            crate::wire::RoutineDestination::Run => None,
+            _ => self.storage.last_delivery(&stored.id)?,
+        };
         Ok(Routine {
+            last_delivery,
+            answer_in: stored.answer_in,
             id: stored.id,
             bot_id: stored.bot_id,
             workspace: stored.workspace,
@@ -1194,7 +1207,7 @@ impl BotStore {
         })
     }
 
-    fn read_routine_instructions(&self, routine: &StoredRoutine) -> Result<String> {
+    pub(crate) fn read_routine_instructions(&self, routine: &StoredRoutine) -> Result<String> {
         let path = std::fs::canonicalize(&routine.instructions)?;
         if !path.is_file() || path.parent() != Some(self.routines_dir.as_path()) {
             return Err(Error::Internal(
@@ -1230,7 +1243,7 @@ impl BotStore {
         let active = state
             .routines
             .iter()
-            .any(|routine| routine.enabled && routine.next_run_at(now).is_some())
+            .any(|routine| routine.next_run_at(now).is_some())
             || self.storage.has_running_routines()?;
         if state.pending_bot_deletion.is_some() {
             return Ok(RoutinePoll {
@@ -1290,7 +1303,7 @@ impl BotStore {
                 &catalog_json(&state)?,
                 &state.routines,
                 &events,
-                &[],
+                None,
                 now,
                 None,
             )?;
@@ -1445,12 +1458,25 @@ impl BotStore {
                 }
             })
             .collect::<BTreeSet<_>>();
+        let removed: Vec<_> = state.routines.extract_if(.., |routine| {
+            matches!(&routine.answer_in, crate::wire::RoutineDestination::Chat { session_id } if ids.contains(session_id.as_str()))
+        }).collect();
         for routine in &mut state.routines {
             routine.bindings.retain(|binding| !matches!(&binding.definition.on,HookSelector::Event{source:HookSource::Session{session_id},..} if ids.contains(session_id.as_str())));
         }
         validate_state(&state)?;
-        self.storage
-            .close_session_sources(events, &catalog_json(&state)?)
+        self.storage.close_session_sources(
+            events,
+            &catalog_json(&state)?,
+            &state.routines,
+            &removed,
+        )?;
+        for routine in removed {
+            if let Err(error) = remove_if_present(&routine.instructions) {
+                tracing::warn!(%error, "removed chat automation instructions could not be cleaned up");
+            }
+        }
+        Ok(())
     }
     pub(crate) fn set_subscription(
         &self,
@@ -1724,7 +1750,9 @@ pub(crate) fn validate_definition(
     depth: usize,
     timestamp_limit: Option<i64>,
 ) -> Result<()> {
-    validate_stored_workspace(&definition.workspace)?;
+    if !definition.workspace.as_os_str().is_empty() {
+        validate_stored_workspace(&definition.workspace)?;
+    }
     validate_instructions(&definition.instructions)?;
     validate_bindings(definition.bindings.iter(), depth, timestamp_limit)
 }

@@ -5,6 +5,7 @@ pub(crate) use codec::{read_raw_frame, write_raw_frame};
 mod harness;
 mod memory;
 mod messages;
+mod receiver;
 mod records;
 mod transcript;
 
@@ -37,6 +38,7 @@ pub use self::memory::*;
 pub use self::messages::{
     ClientFrame, ClientMessage, GatewayResponseError, ServerFrame, ServerMessage,
 };
+pub use self::receiver::*;
 pub use self::records::*;
 pub use self::transcript::*;
 pub use mobius::backend::checkpoint::{RunStats, RunSummary};

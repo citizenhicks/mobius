@@ -8,6 +8,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn routine(id: &str) -> Routine {
     Routine {
+        last_delivery: None,
+        answer_in: mobius_gateway::wire::RoutineDestination::Run,
         id: id.into(),
         bot_id: "bot-a".into(),
         workspace: "/srv/project".into(),

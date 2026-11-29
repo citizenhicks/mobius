@@ -11,6 +11,9 @@ mod responses;
 mod transport;
 mod view;
 mod voice;
+mod watch_http;
+#[cfg(test)]
+use transport::serve_connection;
 
 use crate::telemetry::{StopCause, Trigger};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,8 +65,8 @@ use self::responses::{
 };
 use self::transport::{
     ClientConnections, ConnectionAdmission, ConnectionContext, ConnectionShared,
-    PlaintextHandshake, connection_diagnostic, serve_connection, serve_plaintext_connection,
-    serve_websocket, tls_acceptor,
+    PlaintextHandshake, connection_diagnostic, serve_ingress_connection,
+    serve_plaintext_connection, tls_acceptor,
 };
 use self::view::ClientView;
 
@@ -275,12 +278,13 @@ impl GatewayServer {
             client_connections: Arc::new(ClientConnections::default()),
             client_revocations,
             tls,
+            ingress_https: ingress.is_some(),
             websocket_host,
         });
         let client_connections = &shared.client_connections;
         let mut has_active_routines = self.bots.has_active_routines(Utc::now().timestamp())?
             || self.bots.storage.has_pending_deliveries()?
-            || self.bots.storage.has_monitored_sessions()?;
+            || self.bots.storage.has_enabled_event_bindings()?;
         let inactivity = tokio::time::sleep(inactivity_timeout);
         tokio::pin!(inactivity);
         let idle_session = Duration::from_secs(self.config.connections.idle_session_minutes * 60);
@@ -336,7 +340,7 @@ impl GatewayServer {
                             let poll = bots.poll_due(now)?;
                             let active = poll.active
                                 || bots.storage.has_pending_deliveries()?
-                                || bots.storage.has_monitored_sessions()?;
+                                || bots.storage.has_enabled_event_bindings()?;
                             Ok((poll, active))
                         })
                         .await
@@ -372,7 +376,7 @@ impl GatewayServer {
                     Some(_) = connections.join_next(), if !connections.is_empty() => {
                         if connections.is_empty() {
                             has_active_routines =
-                                self.bots.has_active_routines(Utc::now().timestamp())? || self.bots.storage.has_pending_deliveries()? || self.bots.storage.has_monitored_sessions()?;
+                                self.bots.has_active_routines(Utc::now().timestamp())? || self.bots.storage.has_pending_deliveries()? || self.bots.storage.has_enabled_event_bindings()?;
                             if !has_active_routines {
                                 inactivity.as_mut().reset(tokio::time::Instant::now() + inactivity_timeout);
                             }
@@ -408,7 +412,15 @@ impl GatewayServer {
                                 access_lease: self.access_lease,
                             };
                             let result = if ingress_connection {
-                                serve_websocket(stream, connection, PlaintextHandshake { verify_websocket_host: false, auth_deadline }).await
+                                serve_ingress_connection(
+                                    stream,
+                                    connection,
+                                    PlaintextHandshake {
+                                        verify_websocket_host: false,
+                                        auth_deadline,
+                                    },
+                                )
+                                .await
                             } else if let Some(tls) = &connection.shared.tls {
                                 let stream = match tokio::time::timeout_at(
                                     auth_deadline,
@@ -428,7 +440,7 @@ impl GatewayServer {
                                         return;
                                     }
                                 };
-                                serve_connection(stream, connection, auth_deadline, None).await
+                                transport::serve_tls_connection(stream, connection, auth_deadline).await
                             } else {
                                 serve_plaintext_connection(
                                     stream,
@@ -448,7 +460,7 @@ impl GatewayServer {
                         });
                     }
                     () = &mut inactivity, if connections.is_empty() && !has_active_routines && self.config.runtime.idle_exit_seconds != 0 => {
-                        has_active_routines = self.bots.has_active_routines(Utc::now().timestamp())? || self.bots.storage.has_pending_deliveries()? || self.bots.storage.has_monitored_sessions()?;
+                        has_active_routines = self.bots.has_active_routines(Utc::now().timestamp())? || self.bots.storage.has_pending_deliveries()? || self.bots.storage.has_enabled_event_bindings()?;
                         if !has_active_routines {
                             if crate::telemetry::Telemetry::pending(&self.host).await {
                                 inactivity.as_mut().reset(Instant::now() + ROUTINE_TICK);

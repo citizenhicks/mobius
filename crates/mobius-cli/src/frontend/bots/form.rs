@@ -84,6 +84,7 @@ pub(super) struct RoutineForm {
     pub(super) time_zone: TextForm,
     pub(super) ends_at: TextForm,
     pub(super) schedule_enabled: bool,
+    pub(super) answer_in: TextForm,
     bindings: Vec<RoutineBinding>,
     timer_binding_id: Arc<str>,
     pub(super) row: usize,
@@ -105,6 +106,7 @@ impl RoutineForm {
             time_zone: TextForm::new("UTC", MAX_MESSAGE_BYTES),
             ends_at: TextForm::new("", MAX_MESSAGE_BYTES),
             schedule_enabled: true,
+            answer_in: TextForm::new("bot", MAX_MESSAGE_BYTES),
             bindings: Vec::new(),
             timer_binding_id: crate::fresh_id(),
             row: 0,
@@ -148,6 +150,16 @@ impl RoutineForm {
                 MAX_MESSAGE_BYTES,
             ),
             schedule_enabled: timer.is_some(),
+            answer_in: TextForm::new(
+                match &routine.answer_in {
+                    mobius_gateway::wire::RoutineDestination::Bot => "bot".to_owned(),
+                    mobius_gateway::wire::RoutineDestination::Run => "run".to_owned(),
+                    mobius_gateway::wire::RoutineDestination::Chat { session_id } => {
+                        format!("chat {session_id}")
+                    }
+                },
+                MAX_MESSAGE_BYTES,
+            ),
             bindings: routine.bindings.clone(), // rules-allow: owned copy from the borrowed routine
             timer_binding_id: timer.map_or_else(crate::fresh_id, |binding| Arc::clone(&binding.id)),
             row: 0,
@@ -293,7 +305,7 @@ impl BotForm {
 }
 
 impl RoutineForm {
-    const ROW_COUNT: usize = 7;
+    const ROW_COUNT: usize = 8;
     pub(super) const SAVE_ROW: usize = Self::ROW_COUNT - 1;
 
     fn handle_key(&mut self, key: KeyEvent) -> FormFlow {
@@ -345,6 +357,7 @@ impl RoutineForm {
             3 => Some(&mut self.schedule_value),
             4 => Some(&mut self.time_zone),
             5 => Some(&mut self.ends_at),
+            6 => Some(&mut self.answer_in),
             _ => None,
         }
     }
@@ -399,19 +412,33 @@ impl RoutineForm {
             }
         }
         let definition = RoutineDefinition {
+            answer_in: match self.answer_in.value.trim() {
+                "bot" => mobius_gateway::wire::RoutineDestination::Bot,
+                "run" => mobius_gateway::wire::RoutineDestination::Run,
+                value => mobius_gateway::wire::RoutineDestination::Chat {
+                    session_id: value
+                        .strip_prefix("chat ")
+                        .ok_or("Choose bot, run, or chat followed by a session ID.")?
+                        .parse()
+                        .map_err(|error: mobius::Error| error.to_string())?,
+                },
+            },
             workspace: PathBuf::from(workspace),
             instructions: self.instructions.value.clone(), // rules-allow: the form stays open until the gateway answers, so it keeps its edits
             bindings,
         };
         match &self.mode {
-            RoutineFormMode::Create(bot_id) => Ok(request_action("Create routine", |request_id| {
-                ClientMessage::CreateRoutine {
-                    request_id,
-                    bot_id: Arc::clone(bot_id),
-                    definition,
-                }
-            })),
-            RoutineFormMode::Update(id) => Ok(request_action("Update routine", |request_id| {
+            RoutineFormMode::Create(bot_id) => {
+                Ok(request_action("Create automation", |request_id| {
+                    ClientMessage::CreateRoutine {
+                        watch_setup_id: None,
+                        request_id,
+                        bot_id: Arc::clone(bot_id),
+                        definition,
+                    }
+                }))
+            }
+            RoutineFormMode::Update(id) => Ok(request_action("Update automation", |request_id| {
                 ClientMessage::RoutineCommand {
                     request_id,
                     command: RoutineCommand {
