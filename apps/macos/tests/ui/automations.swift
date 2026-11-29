@@ -207,6 +207,8 @@ do {
         try capture("macos-watch-saved")
     case "schedule":
         try press("New automation")
+        // The dialog exposes its controls before its opening transition settles.
+        _ = try shown("Daily at ")
         try press("Daily", native: true)
         try press("Once", native: true)
         let format = DateFormatter()
