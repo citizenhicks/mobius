@@ -413,7 +413,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     }),
     ("providers-add-dialog", |this, window, cx| {
         this.open_providers(window, cx);
-        this.add_provider_dialog(window, cx);
+        Workspace::add_provider_dialog(window, cx);
     }),
     ("providers-draft", |this, window, cx| {
         let service = this.client.state.gateway.as_ref().and_then(|gateway| {

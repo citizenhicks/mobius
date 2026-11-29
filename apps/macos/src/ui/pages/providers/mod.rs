@@ -255,7 +255,7 @@ impl Workspace {
         let add = button("add-provider-page", "Add provider")
             .primary()
             .disabled(!self.client.link.is_ready())
-            .on_click(cx.listener(|this, _, window, cx| this.add_provider_dialog(window, cx)));
+            .on_click(cx.listener(|_, _, window, cx| Self::add_provider_dialog(window, cx)));
         page(
             "providers",
             PageHeader::new("Providers").subtitle(
@@ -341,15 +341,16 @@ impl Workspace {
         page("provider", PageHeader::new("Provider")).child(empty)
     }
 
-    pub(in crate::ui) fn add_provider_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let definitions = self
-            .client
-            .state
-            .gateway
-            .as_ref()
-            .map_or_else(Vec::new, |gateway| gateway.providers.clone()); // rules-allow: the 'static dialog builder keeps its own provider list
+    pub(in crate::ui) fn add_provider_dialog(window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = dialog.title(heading("Add provider")).w(width::DIALOG);
+            let Some(workspace) = view.upgrade() else {
+                return dialog;
+            };
+            let Some(gateway) = &workspace.read(cx).client.state.gateway else {
+                return dialog;
+            };
             let mut content = div()
                 .id("provider-services")
                 .max_h(height::DIALOG_LIST_MAX)
@@ -362,33 +363,33 @@ impl Workspace {
                 (ProviderAuthKind::DeviceCode, "Subscription providers"),
                 (ProviderAuthKind::ApiKey, "API providers"),
             ] {
-                let mut group = Group::new();
-                for definition in definitions.iter().filter(|d| d.auth == auth) {
-                    let view = WeakEntity::clone(&view);
-                    let service = definition.provider.clone(); // rules-allow: the 'static row listener owns the provider id
-                    group = group.child(
-                        Row::new(SharedString::from(service.as_str()), definition.label.as_str())
-                        .leading(Leading::Glyph(
-                            symbol_icon_or(Some(&definition.symbol), "hi.hardDrives").into(),
+                let tiles = gateway
+                    .providers
+                    .iter()
+                    .filter(|d| d.auth == auth)
+                    .map(|definition| {
+                        let service = SharedString::from(definition.provider.as_str());
+                        Card::new(
+                            SharedString::clone(&service),
+                            definition.label.as_str(),
+                            symbol_icon_or(Some(&definition.symbol), "hi.hardDrives"),
+                        )
+                        .detail(CardDetail::Subtext(definition.description.as_str().into()))
+                        .on_click(window.listener_for(
+                            &workspace,
+                            move |this, _, window, cx| {
+                                window.close_dialog(cx);
+                                this.open_page(
+                                    PageTab::ProviderDraft(service.to_string()),
+                                    window,
+                                    cx,
+                                );
+                            },
                         ))
-                        .subtitle(definition.description.as_str())
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let page = PageTab::ProviderDraft(service.clone()); // rules-allow: each click opens a page tab that owns the id
-                            if let Err(error) =
-                                view.update(cx, |this, cx| this.open_page(page, window, cx))
-                            {
-                                tracing::debug!(%error, "the workspace closed before the provider draft opened");
-                            }
-                        }),
-                    );
-                }
-                content = content.child(Section::new(title).child(group));
+                    });
+                content = content.child(Section::new(title).child(CardGrid::paired(tiles)));
             }
-            dialog
-                .title(heading("Add provider"))
-                .w(width::DIALOG)
-                .child(content)
+            dialog.child(content)
         });
     }
 
@@ -543,7 +544,7 @@ impl Workspace {
             SidebarRow::new("add-provider", "Add provider")
                 .leading(Leading::glyph("hi.plus"))
                 .disabled(!self.client.link.is_ready())
-                .on_click(cx.listener(|this, _, window, cx| this.add_provider_dialog(window, cx))),
+                .on_click(cx.listener(|_, _, window, cx| Self::add_provider_dialog(window, cx))),
         ];
         let Some(gateway) = &self.client.state.gateway else {
             return rows;
