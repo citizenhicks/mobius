@@ -1,6 +1,7 @@
 default_enabled = false
 default_timeout_ms = 30000
 manifest_label = "Computer control"
+manifest_symbol = "pointer_click"
 manifest_description = "Operate a browser and supported native apps with persistent JavaScript and image observations"
 prompt = "`computer_control`: drive the browser and desktop; read {documentation} before first use."
 

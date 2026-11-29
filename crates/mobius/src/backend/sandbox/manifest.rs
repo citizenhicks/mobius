@@ -9,6 +9,7 @@ pub static MANIFEST: std::sync::LazyLock<MiddlewareManifest> =
     std::sync::LazyLock::new(|| MiddlewareManifest {
         id: "sandbox",
         label: super::text::DEFINITION.manifest_label.as_str(),
+        symbol: &super::text::DEFINITION.manifest_symbol,
         description: super::text::DEFINITION.manifest_description.as_str(),
         required: true,
         default_enabled: true,

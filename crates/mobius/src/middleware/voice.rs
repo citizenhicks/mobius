@@ -31,6 +31,7 @@ mod text {
         pub(super) default_enabled: bool,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) voice_user_label: String,
         pub(super) voice_speaker_label: String,
         pub(super) voice_workspace_label: String,

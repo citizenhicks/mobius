@@ -3,6 +3,7 @@ default_enabled = false
 command_tasks_description = "show the current todo list"
 manifest_description = "Maintain a durable todo list for multi-step work"
 manifest_label = "Tasks"
+manifest_symbol = "task"
 prompt_main = "`write_todos`: a short checklist for genuinely multi-step work."
 render_empty = "No tasks."
 render_pending = "[ ]"

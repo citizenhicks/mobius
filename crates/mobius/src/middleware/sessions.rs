@@ -53,6 +53,7 @@ mod text {
         pub(super) command_resume_description: String,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_history: String,
         pub(super) prompt_chats: String,
         pub(super) message_fork_usage: String,

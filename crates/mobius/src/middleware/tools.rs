@@ -39,6 +39,7 @@ mod text {
         pub(super) default_enabled: bool,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_safety: String,
         pub(super) prompt_turns: String,
         pub(super) render_load: String,

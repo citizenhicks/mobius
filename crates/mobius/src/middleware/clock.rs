@@ -18,6 +18,7 @@ mod text {
     pub(super) struct Definition {
         pub(super) default_enabled: bool,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) manifest_description: String,
         pub(super) prompt_time: String,
         pub(super) time_format: String,

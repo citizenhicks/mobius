@@ -58,6 +58,7 @@ mod text {
         pub(super) error_page_count: String,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) message_added: String,
         pub(super) message_agent_observation: String,
         pub(super) message_forgot: String,

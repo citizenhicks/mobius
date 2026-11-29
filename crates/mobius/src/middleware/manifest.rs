@@ -23,6 +23,7 @@ macro_rules! middleware_manifest {
             std::sync::LazyLock::new(|| $crate::middleware::manifest::MiddlewareManifest {
                 id: $id,
                 label: &$definition.manifest_label,
+                symbol: &$definition.manifest_symbol,
                 description: &$definition.manifest_description,
                 required: $required,
                 default_enabled: $definition.default_enabled,
@@ -53,6 +54,8 @@ pub struct MiddlewareManifest {
     pub id: &'static str,
     /// The label.
     pub label: &'static str,
+    /// What the capability's glyph stands for; each frontend supplies the artwork.
+    pub symbol: &'static FrontendSymbol,
     /// The description.
     pub description: &'static str,
     /// The required.
@@ -74,6 +77,7 @@ impl MiddlewareManifest {
             label: self.label.into(),
             description: self.description.into(),
             required: self.required,
+            symbol: Some(self.symbol.clone()), // rules-allow: the catalog record owns its symbol
             settings: self
                 .settings
                 .iter()

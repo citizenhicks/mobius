@@ -19,6 +19,7 @@ setting_tool_output_bytes_step = 1000
 setting_background_commands_step = 1
 manifest_description = "Control mutation approval and sandbox isolation"
 manifest_label = "Sandbox"
+manifest_symbol = "shield"
 prompt_linux = "möbius is running on Linux."
 prompt_macos = "möbius is running on macOS."
 prompt_other = "möbius is running on an unsupported operating system."

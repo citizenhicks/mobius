@@ -108,6 +108,9 @@ pub struct MiddlewareFeature {
     pub description: String,
     /// The required.
     pub required: bool,
+    /// What the capability's glyph stands for; a frontend shows its generic glyph without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<FrontendSymbol>,
     /// The settings.
     pub settings: Vec<FrontendSetting>,
     /// Advisory settings this middleware needs to work; frontends display them and do not
@@ -875,6 +878,32 @@ pub enum FrontendSymbol {
     Plus,
     /// Selects the compaction case.
     Compaction,
+    /// A capability with no glyph of its own.
+    Capability,
+    /// Time and reminders.
+    Clock,
+    /// Folding content away.
+    Collapse,
+    /// A composed interface.
+    DashboardSquare02,
+    /// A written document.
+    Document,
+    /// A file handed to the reader.
+    FileDownload,
+    /// A file handed to the agent.
+    FileUpload,
+    /// Written messages.
+    MessageSquareText,
+    /// Speaking to the agent.
+    Microphone,
+    /// A kept note.
+    Note,
+    /// Operating a pointer.
+    PointerClick,
+    /// Working tools.
+    Repair,
+    /// Several agents together.
+    UserGroup,
     /// A frontend-provided glyph name.
     Custom(String),
 }
@@ -906,6 +935,19 @@ impl FrontendSymbol {
             Self::Question => "question",
             Self::Plus => "plus",
             Self::Compaction => "compaction",
+            Self::Capability => "capability",
+            Self::Clock => "clock",
+            Self::Collapse => "collapse",
+            Self::DashboardSquare02 => "dashboard_square_02",
+            Self::Document => "document",
+            Self::FileDownload => "file_download",
+            Self::FileUpload => "file_upload",
+            Self::MessageSquareText => "message_square_text",
+            Self::Microphone => "microphone",
+            Self::Note => "note",
+            Self::PointerClick => "pointer_click",
+            Self::Repair => "repair",
+            Self::UserGroup => "user_group",
             Self::Custom(name) => name,
         }
     }
@@ -920,7 +962,7 @@ impl FrontendSymbol {
     }
 
     /// Every named symbol; `as_str` holds the one name table.
-    const NAMED: [Self; 23] = [
+    const NAMED: [Self; 36] = [
         Self::Agent,
         Self::Brain,
         Self::Branch,
@@ -944,6 +986,19 @@ impl FrontendSymbol {
         Self::Question,
         Self::Plus,
         Self::Compaction,
+        Self::Capability,
+        Self::Clock,
+        Self::Collapse,
+        Self::DashboardSquare02,
+        Self::Document,
+        Self::FileDownload,
+        Self::FileUpload,
+        Self::MessageSquareText,
+        Self::Microphone,
+        Self::Note,
+        Self::PointerClick,
+        Self::Repair,
+        Self::UserGroup,
     ];
 }
 

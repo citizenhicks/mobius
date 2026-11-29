@@ -4,7 +4,7 @@ use mobius::backend::model::ToolDefinition;
 use mobius::middleware::manifest::MiddlewareManifest;
 use mobius::middleware::tools::{Catalog, ExecutionMode, Tool, ToolContext};
 use mobius::middleware::{Middleware, PreToolUseContext, PromptSection, RuntimeContext};
-use mobius::protocol::MessageAuthor;
+use mobius::protocol::{FrontendSymbol, MessageAuthor};
 use mobius::{BoxFuture, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use std::sync::Arc;
 #[serde(deny_unknown_fields)]
 struct Definition {
     label: String,
+    symbol: FrontendSymbol,
     description: String,
     prompt: String,
     list_routines: String,
@@ -28,6 +29,7 @@ struct Definition {
 }
 struct Text {
     label: String,
+    symbol: FrontendSymbol,
     description: String,
     prompt: String,
     tools: [Arc<ToolDefinition>; 6],
@@ -37,6 +39,7 @@ static TEXT: std::sync::LazyLock<Text> = std::sync::LazyLock::new(|| {
     let tools = ACTIONS.map(|action| Arc::new(action.definition(&mut definition)));
     Text {
         label: definition.label,
+        symbol: definition.symbol,
         description: definition.description,
         prompt: definition.prompt,
         tools,
@@ -46,6 +49,7 @@ pub(crate) static MANIFEST: std::sync::LazyLock<MiddlewareManifest> =
     std::sync::LazyLock::new(|| MiddlewareManifest {
         id: "persistent_chat",
         label: &TEXT.label,
+        symbol: &TEXT.symbol,
         description: &TEXT.description,
         required: true,
         default_enabled: false,

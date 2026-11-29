@@ -23,6 +23,7 @@ use crate::{BoxFuture, Error, Result};
 struct Definition {
     default_enabled: bool,
     manifest_label: String,
+    manifest_symbol: crate::protocol::FrontendSymbol,
     manifest_description: String,
     render_ready: String,
     render_failed: String,

@@ -1,5 +1,6 @@
 default_enabled = false
 manifest_label = "Image generation"
+manifest_symbol = "image"
 prompt_main = "`generate_image`: create or edit an image for the user."
 manifest_description = "Create images with any configured image model"
 render_ready = "Image ready"

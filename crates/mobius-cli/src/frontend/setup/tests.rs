@@ -186,6 +186,7 @@ fn features() -> Vec<MiddlewareFeature> {
             label: "Plain".into(),
             description: "Plain optional capability".into(),
             required: false,
+            symbol: None,
             settings: Vec::new(),
             requires: Vec::new(),
         },
@@ -194,6 +195,7 @@ fn features() -> Vec<MiddlewareFeature> {
             label: "Configured".into(),
             description: "Capability with advertised settings".into(),
             required: false,
+            symbol: None,
             settings: vec![
                 FrontendSetting {
                     id: "limit".into(),
@@ -231,6 +233,7 @@ fn features() -> Vec<MiddlewareFeature> {
             label: "Required".into(),
             description: "Required capability".into(),
             required: true,
+            symbol: None,
             settings: Vec::new(),
             requires: Vec::new(),
         },

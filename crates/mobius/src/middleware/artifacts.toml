@@ -2,6 +2,7 @@ default_enabled = true
 # Editable text and defaults owned by this middleware.
 manifest_description = "Let the agent publish workspace files to the current chat"
 manifest_label = "Artifacts"
+manifest_symbol = "file_download"
 prompt_main = "`send_artifact`: deliver an existing file to the user."
 render_sent_prefix = "Sent "
 error_path_not_file = "artifact path must name one file"

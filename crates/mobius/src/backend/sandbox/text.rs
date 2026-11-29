@@ -37,6 +37,7 @@ pub(super) struct Definition {
     pub(super) defaults_approval_policy: String,
     pub(super) manifest_description: String,
     pub(super) manifest_label: String,
+    pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
     pub(super) prompt_linux: String,
     pub(super) prompt_macos: String,
     pub(super) prompt_other: String,

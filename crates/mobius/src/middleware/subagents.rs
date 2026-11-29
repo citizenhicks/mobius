@@ -77,6 +77,7 @@ mod text {
         pub(super) fork_none: String,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_child: String,
         pub(super) prompt_root: String,
         pub(super) render_open: String,

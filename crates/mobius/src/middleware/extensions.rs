@@ -64,6 +64,7 @@ mod text {
         pub(super) fallback_skill_description: String,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_default: String,
         pub(super) workspace_skill_roots: Vec<String>,
         pub(super) notice_omitted: String,

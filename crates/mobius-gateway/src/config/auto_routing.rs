@@ -46,6 +46,7 @@ pub(crate) fn feature(catalogs: ModelCatalogs<'_>) -> MiddlewareFeature {
         label: MANIFEST.label.clone(), // rules-allow: the catalog record owns its text
         description: MANIFEST.description.clone(), // rules-allow: the catalog record owns its text
         required: false,
+        symbol: None,
         settings: MANIFEST
             .settings
             .iter()

@@ -30,6 +30,7 @@ mod text {
         pub(super) command_tasks_description: String,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_main: String,
         pub(super) render_empty: String,
         pub(super) render_pending: String,

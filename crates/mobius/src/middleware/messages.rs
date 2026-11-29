@@ -37,6 +37,7 @@ mod text {
         pub(super) default_enabled: bool,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
     }
     crate::embedded_config! { pub(super) static DEFINITION: Definition = include_str!("messages.toml"); }
 }

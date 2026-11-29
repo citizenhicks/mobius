@@ -2,6 +2,7 @@ default_enabled = true
 # Editable text and defaults owned by this middleware.
 manifest_description = "Let the agent show lists, tables, charts, figures and link previews natively in the chat"
 manifest_label = "Intelligent UI"
+manifest_symbol = "dashboard_square_02"
 prompt_main = "`show_ui`: lists, tables, charts, figures and link cards shown natively; prefer it to prose for structured answers."
 result_shown = "Shown to the user."
 

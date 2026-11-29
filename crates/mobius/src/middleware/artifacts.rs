@@ -23,6 +23,7 @@ mod text {
         pub(super) default_enabled: bool,
         pub(super) manifest_description: String,
         pub(super) manifest_label: String,
+        pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_main: String,
         pub(super) render_sent_prefix: String,
         pub(super) error_path_not_file: String,

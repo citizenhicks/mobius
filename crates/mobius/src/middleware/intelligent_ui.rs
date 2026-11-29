@@ -24,6 +24,7 @@ struct Definition {
     default_enabled: bool,
     manifest_description: String,
     manifest_label: String,
+    manifest_symbol: crate::protocol::FrontendSymbol,
     prompt_main: String,
     result_shown: String,
 }
