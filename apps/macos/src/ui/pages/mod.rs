@@ -43,6 +43,9 @@ pub(in crate::ui) struct ConfigUi {
     /// The page the last frame showed, and whether it arrived by a card's zoom.
     shown_page: Option<(PageTab, bool)>,
     zoom: Option<PageZoom>,
+    /// Shows the snapshot harness's card variants in place of the Settings grid.
+    #[cfg(feature = "snapshot")]
+    pub(in crate::ui) card_variants: bool,
 }
 
 /// A page in flight between its card and its place.
@@ -161,10 +164,14 @@ impl Workspace {
                 .first_bot_id()
                 .map_or_default(|id| self.bot_page_actions(&id, cx)),
             PageTab::Bot(id) => self.bot_page_actions(id, cx),
-            PageTab::BotSettings(id, _) => {
+            PageTab::BotSettings(id, _) | PageTab::Capability { bot: Some(id), .. } => {
                 self.agent_status_actions(&bots::AgentScope::Bot(Arc::clone(id)), cx)
             }
-            PageTab::AgentDefaults(_) => self.agent_status_actions(&bots::AgentScope::Defaults, cx),
+            PageTab::Defaults
+            | PageTab::AgentDefaults(_)
+            | PageTab::Capability { bot: None, .. } => {
+                self.agent_status_actions(&bots::AgentScope::Defaults, cx)
+            }
             PageTab::ProviderPart(id, part) => self.provider_part_actions(id, *part, cx),
             PageTab::Extensions => self
                 .first_extension_id()
@@ -247,11 +254,38 @@ impl Workspace {
         buttons
     }
 
+    /// A grid's card for `page`: recorded for the zoom into it, and opening it on a click.
+    fn page_card(
+        &self,
+        page: PageTab,
+        title: impl Into<SharedString>,
+        glyph: impl Into<SharedString>,
+        cx: &Context<Self>,
+    ) -> Card {
+        Card::new(page_key(&page), title, glyph)
+            .rects(&self.config.card_rects)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
+            }))
+    }
+
     /// The grid a card's page zooms out of and back into.
     fn card_grid(&self, page: &PageTab) -> Option<PageTab> {
         match page {
             PageTab::Settings(_) | PageTab::Gateway(GatewayPage::Machine(_)) => {
                 Some(PageTab::Empty(crate::ui::navigation::Section::Settings))
+            }
+            PageTab::Gateway(_) => Some(PageTab::Gateway(GatewayPage::Machine(
+                self.current_gateway(),
+            ))),
+            PageTab::BotSettings(id, _) | PageTab::Capability { bot: Some(id), .. } => {
+                Some(PageTab::Bot(Arc::clone(id)))
+            }
+            PageTab::AgentDefaults(_) | PageTab::Capability { bot: None, .. } => {
+                Some(PageTab::Defaults)
+            }
+            PageTab::Defaults | PageTab::Providers | PageTab::Provider(_) | PageTab::Extensions => {
+                Some(PageTab::Empty(crate::ui::navigation::Section::Mobius))
             }
             PageTab::ProviderPart(id, _) => self.provider_grid(id),
             _ => None,

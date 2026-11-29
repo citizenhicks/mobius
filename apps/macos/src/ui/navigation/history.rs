@@ -154,7 +154,9 @@ impl Workspace {
                 .sessions
                 .iter()
                 .any(|s| &s.session_id == id),
-            PageTab::Bot(id) | PageTab::BotSettings(id, _) => {
+            PageTab::Bot(id)
+            | PageTab::BotSettings(id, _)
+            | PageTab::Capability { bot: Some(id), .. } => {
                 gateway.is_some_and(|g| g.bots.iter().any(|bot| &bot.id == id))
             }
             PageTab::Provider(id) | PageTab::ProviderPart(id, _) => gateway.is_some_and(|g| {

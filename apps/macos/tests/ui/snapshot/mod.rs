@@ -16,6 +16,7 @@ mod attachments;
 mod background;
 mod bots;
 mod capture;
+mod cards;
 mod chat;
 mod config;
 mod content;
@@ -38,7 +39,7 @@ pub(super) type Scenario = (&'static str, Step);
 /// frame by frame so a transient layout jump shows in the probe log and the captures.
 const CLICKS: [&[&str]; 1] = [chat::CLICKS];
 
-const PACKAGES: [&[Scenario]; 12] = [
+const PACKAGES: [&[Scenario]; 13] = [
     shell::SCENARIOS,
     sidebar::SCENARIOS,
     chat::SCENARIOS,
@@ -46,6 +47,7 @@ const PACKAGES: [&[Scenario]; 12] = [
     content::SCENARIOS,
     bots::SCENARIOS,
     config::SCENARIOS,
+    cards::SCENARIOS,
     selection::SCENARIOS,
     background::SCENARIOS,
     documents::SCENARIOS,
@@ -54,5 +56,6 @@ const PACKAGES: [&[Scenario]; 12] = [
 ];
 
 pub(in crate::ui) use capture::reduce_motion;
+pub(in crate::ui) use cards::variants as card_variants;
 pub(in crate::ui) use probes::{activity, count_render, probe, probed, track, watch};
 pub(super) use probes::{strip_after_capture, undo_after_capture};

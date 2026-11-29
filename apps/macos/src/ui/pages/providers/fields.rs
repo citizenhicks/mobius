@@ -351,7 +351,7 @@ impl ModelGroup {
     pub fn summary(&self) -> String {
         match self.models.len() {
             _ if !self.schema.supported => "Not supported".into(),
-            0 => "Not set up".into(),
+            0 => "No models".into(),
             1 => "1 model".into(),
             count => format!("{count} models"),
         }

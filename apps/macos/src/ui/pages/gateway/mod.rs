@@ -39,7 +39,8 @@ impl Workspace {
             PageTab::Settings(SettingsPage::Account | SettingsPage::Usage)
             | PageTab::Provider(_)
             | PageTab::ProviderPart(..)
-            | PageTab::Providers => self.refresh_profile(cx),
+            | PageTab::Providers
+            | PageTab::Empty(crate::ui::navigation::Section::Mobius) => self.refresh_profile(cx),
             PageTab::Event(id) => {
                 self.mark_events_read(Some(id));
                 self.refresh_events(cx);
@@ -82,8 +83,8 @@ impl Workspace {
             && is_cloud(self.client.endpoint.as_str())
     }
 
-    /// The connection's state in a word, as the Gateway card and page say it.
-    fn link_word(&self) -> &'static str {
+    /// The connection's state in a word, as the Gateway card's mark and its page say it.
+    pub(in crate::ui) fn link_word(&self) -> &'static str {
         match self.client.link {
             runtime::Link::Ready => "Ready",
             runtime::Link::Connecting(_) => "Connecting",
@@ -92,13 +93,9 @@ impl Workspace {
         }
     }
 
-    /// The connected gateway's name and state, with the state's tone.
-    pub(in crate::ui) fn gateway_summary(&self) -> (Hsla, String) {
-        let tone = self.client.link.tone().color(&self.palette);
-        (
-            tone,
-            format!("{} · {}", self.gateway_name(), self.link_word()),
-        )
+    /// The connected gateway's name and state.
+    pub(in crate::ui) fn gateway_summary(&self) -> String {
+        format!("{} · {}", self.gateway_name(), self.link_word())
     }
 
     /// What the app calls `gateway`: the user's own name for it, then "möbius Cloud" or

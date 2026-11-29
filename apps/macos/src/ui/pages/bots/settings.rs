@@ -4,6 +4,7 @@
 use crate::numeric::ToFloat as _;
 use crate::ui::Workspace;
 use crate::ui::primitives::{field, growing_field};
+use crate::ui::router::AgentSection;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use mobius::protocol::{FrontendSetting, FrontendSettingKind, FrontendSettingValue};
@@ -39,6 +40,27 @@ pub(super) struct Saved {
     pub(super) identity: Option<(Arc<str>, Arc<str>, ProviderTint)>,
     /// The Bot's face silhouette, edited with its colour.
     pub(super) shape: BotShape,
+}
+
+impl Saved {
+    /// Whether `section` differs from `base`, as its card marks unsaved edits.
+    pub(super) fn differs_in(&self, base: &Self, section: AgentSection) -> bool {
+        let (now, was) = (self.config.mobius(), base.config.mobius());
+        match section {
+            AgentSection::Identity => self.identity != base.identity || self.shape != base.shape,
+            AgentSection::Prompt => {
+                now.map(|config| &config.system_prompt) != was.map(|config| &config.system_prompt)
+            }
+            AgentSection::Model => {
+                now.map(|config| (&config.provider, config.max_model_steps))
+                    != was.map(|config| (&config.provider, config.max_model_steps))
+            }
+            AgentSection::Capabilities => {
+                now.map(|config| (&config.middleware, &config.extensions))
+                    != was.map(|config| (&config.middleware, &config.extensions))
+            }
+        }
+    }
 }
 
 /// Unsaved edits of one scope; survives switching between its sections.

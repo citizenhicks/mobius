@@ -142,17 +142,20 @@ impl ProviderDraft {
                     .unwrap_or(&self.definition.default_base_url)
             || self.groups.iter().any(|group| group.dirty(cx))
     }
-    /// The card and page header line: the service and how its credential stands.
-    fn summary(&self, live: Option<&ProviderInstance>) -> String {
-        let credential = match live {
+    /// How the setup's credential stands, as the General card says it.
+    fn credential(live: Option<&ProviderInstance>) -> String {
+        match live {
             None => "New setup".to_owned(),
             Some(live) => match &live.credential_hint {
                 Some(hint) => format!("Key ••••{hint}"),
                 None if live.configured => "Configured on gateway".to_owned(),
                 None => "Not configured".to_owned(),
             },
-        };
-        format!("{} · {credential}", self.definition.label)
+        }
+    }
+    /// The General page's header line: the service and how its credential stands.
+    fn summary(&self, live: Option<&ProviderInstance>) -> String {
+        format!("{} · {}", self.definition.label, Self::credential(live))
     }
     fn group(&self, kind: ProviderModelKind) -> Option<&ModelGroup> {
         self.groups.iter().find(|group| group.schema.kind == kind)
@@ -212,6 +215,13 @@ impl Workspace {
     ) {
         if let Some(group) = self.provider_group_mut(kind) {
             group.test = error.map_or(GroupTest::Passed, |error| GroupTest::Failed(error.into()));
+        }
+    }
+    /// Shows `kind`'s test as running, without asking the gateway.
+    #[cfg(feature = "snapshot")]
+    pub(in crate::ui) fn snapshot_group_testing(&mut self, kind: ProviderModelKind) {
+        if let Some(group) = self.provider_group_mut(kind) {
+            group.test = GroupTest::Pending("snapshot".into());
         }
     }
     #[cfg(feature = "snapshot")]
@@ -282,36 +292,31 @@ impl Workspace {
         });
         let card = |part: ProviderPart, title: &str, glyph: &'static str, summary: String| {
             let page = PageTab::ProviderPart(id.clone(), part); // rules-allow: the page tab owns its id
-            Card::new(page_key(&page), title.to_owned(), glyph, summary)
-                .rects(&self.config.card_rects)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
-                }))
+            self.page_card(page, title.to_owned(), glyph, cx)
+                .subtext(summary)
         };
         let general = &editor.definition.general_section;
         let mut grid = CardGrid::new().card(card(
             ProviderPart::General,
             &general.label,
             symbol_icon_or(Some(&general.symbol), "hi.slidersHorizontal"),
-            editor.summary(live),
+            ProviderDraft::credential(live),
         ));
         for group in &editor.groups {
             let schema = &group.schema;
-            let mark = match group.test {
-                GroupTest::Passed => Some(CardMark::Tested { passed: true }),
-                GroupTest::Failed(_) => Some(CardMark::Tested { passed: false }),
-                GroupTest::Idle | GroupTest::Pending(_) => None,
-            };
-            grid = grid.card(
-                card(
-                    ProviderPart::Models(schema.kind),
-                    &schema.label,
-                    symbol_icon_or(Some(&schema.symbol), "hi.slidersHorizontal"),
-                    group.summary(),
-                )
-                .mark(mark)
-                .disabled(!schema.supported),
-            );
+            let card = card(
+                ProviderPart::Models(schema.kind),
+                &schema.label,
+                symbol_icon_or(Some(&schema.symbol), "hi.slidersHorizontal"),
+                group.summary(),
+            )
+            .disabled(!schema.supported);
+            grid = grid.card(match group.test {
+                GroupTest::Idle => card,
+                GroupTest::Pending(_) => card.status(CardMark::Running, "Testing"),
+                GroupTest::Passed => card.status(CardMark::Passed, "Test passed"),
+                GroupTest::Failed(_) => card.status(CardMark::Failed, "Test failed"),
+            });
         }
         page(
             SharedString::from(format!("provider:{id}")),

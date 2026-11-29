@@ -10,7 +10,7 @@ impl Workspace {
             GatewayRef::Saved(endpoint) => Some(endpoint.as_str()),
         };
         let subtitle = if active {
-            self.gateway_summary().1
+            self.gateway_summary()
         } else {
             format!("{} · Not connected", self.gateway_display_name(gateway))
         };
@@ -19,9 +19,6 @@ impl Workspace {
             PageHeader::new("Gateway").subtitle(subtitle),
         );
         let ready = active && self.client.link.is_ready();
-        if ready {
-            body = body.children(self.defaults_section(cx));
-        }
         body = body
             .child(Section::new("Connection").child(self.connection_group(endpoint, active, cx)));
         if ready {
@@ -33,75 +30,67 @@ impl Workspace {
                 GatewayRef::Saved(endpoint) => Some(Cow::Borrowed(endpoint.as_str())),
             };
             body = body
-                .child(self.pairing_section(address.as_deref(), cx))
-                .child(Section::new("Devices").child(Group::new().child(self.devices_row(cx))))
-                .child(
-                    Section::new("Host credentials")
-                        .child(Group::new().children(self.credential_rows(cx))),
-                );
+                .child(self.gateway_cards(cx))
+                .child(self.pairing_section(address.as_deref(), cx));
         }
         body.into_any_element()
     }
 
-    /// A row that opens one of the connected gateway's pages.
-    pub(super) fn gateway_row(
-        id: &'static str,
-        title: &'static str,
-        glyph: &'static str,
-        page: GatewayPage,
-        cx: &Context<Self>,
-    ) -> Row {
-        Row::new(id, title)
-            .leading(Leading::glyph(glyph))
-            .disclosure()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_page(PageTab::Gateway(page.clone()), window, cx); // rules-allow: the click handler is Fn and each open owns its page
-            }))
-    }
-
-    /// What new chats start from: routing and the dictation model, both on one page.
-    fn defaults_section(&self, cx: &Context<Self>) -> Option<Section> {
-        let catalog = &self.client.state.gateway.as_ref()?.agent_catalog;
-        let dictation = &catalog.dictation;
-        let model = dictation
-            .choices
-            .iter()
-            .find(|choice| choice.target == dictation.selection)
-            .map(mobius_gateway::wire::DictationChoice::display);
-        let routing = Self::gateway_row(
-            "gateway-routing",
-            "New chats",
-            "hi.slidersHorizontal",
-            GatewayPage::Routing,
-            cx,
-        )
-        .subtitle("Auto routing");
-        let dictation = Self::gateway_row(
-            "gateway-dictation",
-            "Default dictation model",
-            "hi.mic01",
-            GatewayPage::Routing,
-            cx,
-        );
-        let dictation = match model {
-            Some(model) => dictation.subtitle(model),
-            None => dictation,
+    /// The connected gateway's own pages, one card each with what it holds now; a record
+    /// still loading shows the running mark instead.
+    fn gateway_cards(&self, cx: &Context<Self>) -> CardGrid {
+        let state = &self.client.state;
+        let card = |title: &'static str, glyph: &'static str, page: GatewayPage| {
+            self.page_card(PageTab::Gateway(page), title, glyph, cx)
         };
-        Some(Section::new("Defaults").child(Group::new().child(routing).child(dictation)))
-    }
-
-    fn devices_row(&self, cx: &Context<Self>) -> Row {
-        let row = Self::gateway_row(
-            "gateway-devices",
-            "Paired devices",
-            "hi.smartPhone01",
-            GatewayPage::Devices,
-            cx,
-        );
-        match &self.client.state.clients {
-            Some((_, clients)) => row.value(clients.len().to_string()),
-            None => row,
-        }
+        let loaded = |card: Card, subtext: Option<String>| match subtext {
+            Some(subtext) => card.subtext(subtext),
+            None => card.status(CardMark::Running, "Checking this host"),
+        };
+        let auto = state.gateway.as_ref().map(|gateway| {
+            if gateway.agent_catalog.auto_routing.targets.is_empty() {
+                "Off"
+            } else {
+                "Auto"
+            }
+        });
+        let devices = state
+            .clients
+            .as_ref()
+            .map(|(_, clients)| match clients.len() {
+                0 => "None paired".into(),
+                count => format!("{count} paired"),
+            });
+        let github = state.git_credential.as_ref().map(|(found, _)| {
+            if *found {
+                "1 credential"
+            } else {
+                "No credential"
+            }
+            .to_owned()
+        });
+        let identities = state
+            .ssh_identities
+            .as_ref()
+            .map(|identities| match identities.len() {
+                0 => "No identities".into(),
+                count => counted(count, "identity", "identities"),
+            });
+        let routing = card("Auto routing", "hi.slidersHorizontal", GatewayPage::Routing);
+        CardGrid::new()
+            .card(routing.subtext(auto.unwrap_or_default()))
+            .card(loaded(
+                card("Paired devices", "hi.smartPhone01", GatewayPage::Devices),
+                devices,
+            ))
+            .card(loaded(
+                card("GitHub", "hi.gitBranch", GatewayPage::GitHub),
+                github,
+            ))
+            .card(loaded(
+                card("SSH identities", "hi.fingerprint", GatewayPage::Ssh),
+                identities,
+            ))
     }
 
     fn connection_group(&self, endpoint: Option<&str>, active: bool, cx: &Context<Self>) -> Group {

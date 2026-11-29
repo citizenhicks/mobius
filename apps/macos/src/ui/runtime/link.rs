@@ -230,11 +230,17 @@ impl Workspace {
 fn gateway_page(page: PageTab) -> PageTab {
     use navigation::Section;
     match page {
-        PageTab::Gateway(_) | PageTab::Settings(_) | PageTab::AgentDefaults(_) => page,
+        PageTab::Gateway(_)
+        | PageTab::Settings(_)
+        | PageTab::Defaults
+        | PageTab::AgentDefaults(_)
+        | PageTab::Capability { bot: None, .. }
+        | PageTab::Empty(Section::Mobius) => page,
         PageTab::Event(_) | PageTab::Empty(Section::Events) => PageTab::Empty(Section::Events),
-        PageTab::Bot(_) | PageTab::BotSettings(..) | PageTab::Empty(Section::Bots) => {
-            PageTab::Empty(Section::Bots)
-        }
+        PageTab::Bot(_)
+        | PageTab::BotSettings(..)
+        | PageTab::Capability { bot: Some(_), .. }
+        | PageTab::Empty(Section::Bots) => PageTab::Empty(Section::Bots),
         PageTab::Provider(_)
         | PageTab::ProviderPart(..)
         | PageTab::ProviderDraft(_)

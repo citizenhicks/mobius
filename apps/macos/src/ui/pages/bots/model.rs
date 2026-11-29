@@ -11,15 +11,15 @@ use mobius_gateway::wire::ProviderConfig;
 use std::borrow::Cow;
 
 impl Workspace {
-    /// "GPT-6 · High", or the configured model id when the gateway does not offer it.
-    pub(super) fn model_summary<'a>(&self, provider: &'a ProviderConfig) -> Cow<'a, str> {
-        let Some(gateway) = self.client.state.gateway.as_ref() else {
-            return Cow::Borrowed(&provider.model);
-        };
-        configured_model(gateway, provider).map_or_else(
-            || Cow::Borrowed(provider.model.as_str()),
-            |choice| Cow::Owned(self.choice_summary(choice)),
-        )
+    /// The model's name alone, without its reasoning or a provider path, as a card says it.
+    pub(in crate::ui) fn model_name(&self, provider: &ProviderConfig) -> String {
+        let gateway = self.client.state.gateway.as_ref();
+        let name = gateway
+            .and_then(|gateway| configured_model(gateway, provider))
+            .map_or(Cow::Borrowed(provider.model.as_str()), |choice| {
+                Cow::Owned(self.model_identity(choice).0)
+            });
+        name.rsplit('/').next().unwrap_or_default().to_owned()
     }
 
     /// "GPT-6 · High", or just "GPT-6" when the route has no variant.

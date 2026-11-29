@@ -1,15 +1,18 @@
-//! The card grid a page of sections opens onto, and the zoom between a card and its page
-//! (`docs/DESIGN.md`, Cards). Settings and a provider share it.
+//! The app's one tile: the card grid a page of sections opens onto, and the zoom between a
+//! card and its page (`docs/DESIGN.md`, Cards).
 
-use super::controls::{palette, status_dot};
+use super::controls::{palette, toggle};
 use super::motion::{SMOOTH_FPS, now, sampled, spring};
-use super::tokens::{alpha, glyph, inset, radius, space};
-use super::{Handler, Type, Typography, heading, icon};
+use super::tokens::{alpha, glyph, height, inset, radius, space};
+use super::{Handler, Shape, Spinner, Type, Typography, breathing, heading, icon, text_tooltip};
+use crate::ui::theme::Palette;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClickEvent, Div, Hsla, Motion, MotionExt as _,
-    MotionFrame, Pixels, Role, SharedString, Window, canvas, div, px, quad, size,
+    MotionFrame, Pixels, Role, SharedString, Stateful, Window, canvas, div, px, quad, size,
 };
+use gpui_component::Disableable as _;
+use gpui_component::switch::Switch;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,23 +26,126 @@ const TRAVEL: f32 = 1000.;
 /// Where each card was last painted, by card id, so its page can zoom out of it.
 pub type CardRects = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
 
-/// What leads a card's summary.
+/// What a card's bottom-left corner shows: a dot or a glyph, never text.
 pub enum CardMark {
-    /// A status dot in a tone.
+    /// A state in a tone, as a breathing status dot.
     Dot(Hsla),
-    /// The section's last test.
-    Tested { passed: bool },
+    /// The last check passed.
+    Passed,
+    /// The section needs attention.
+    Warning,
+    /// The last check failed.
+    Failed,
+    /// Something is running there now.
+    Running,
 }
 
-/// One section of a page: its glyph in the accent, its title, and a two-line summary.
+/// A card's mark, and the words a tooltip and a screen reader give it.
+struct CardStatus {
+    mark: CardMark,
+    label: SharedString,
+}
+
+impl CardStatus {
+    /// The mark under its tooltip; `card` is the card's id.
+    fn render(self, card: &str, p: &Palette) -> Stateful<Div> {
+        let glyph = |name, tone: Hsla| {
+            icon(name, p)
+                .size(glyph::INLINE)
+                .text_color(tone)
+                .into_any_element()
+        };
+        let mark = match self.mark {
+            CardMark::Dot(tone) => {
+                breathing(div().size(glyph::DOT).pill_corners().bg(tone)).into_any_element()
+            }
+            CardMark::Passed => glyph("hi.checkCircle", p.signal),
+            CardMark::Warning => glyph("hi.warning", p.warning),
+            CardMark::Failed => glyph("hi.warning", p.danger),
+            CardMark::Running => Spinner::new(glyph::INLINE).into_any_element(),
+        };
+        div()
+            .id(SharedString::from(format!("{card}:status")))
+            .tooltip(text_tooltip(self.label))
+            .child(mark)
+    }
+}
+
+/// A card's own on/off setting.
+struct CardSwitch {
+    on: bool,
+    /// Shown but inert: a setting the card reports and cannot change.
+    locked: bool,
+    on_change: Handler<bool>,
+}
+
+impl CardSwitch {
+    /// The app's switch, named by the card's `title`; `card` is the card's id.
+    fn render(self, card: &str, title: &SharedString, disabled: bool, cx: &App) -> Switch {
+        let on_change = self.on_change;
+        toggle(
+            SharedString::from(format!("{card}:switch")),
+            SharedString::clone(title),
+            self.on,
+            cx,
+        )
+        .disabled(disabled || self.locked)
+        .on_click(move |on, window, cx| {
+            // The card beneath opens on a click; this one was the switch's.
+            cx.stop_propagation();
+            on_change(on, window, cx);
+        })
+    }
+}
+
+/// A card's bottom row: its mark under the glyph, beside its subtext at the trailing edge.
+fn footer(status: Option<Stateful<Div>>, subtext: Option<SharedString>, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_end()
+        .gap(space::S)
+        // As wide as the glyph above and as tall as the subtext's last line, so the mark
+        // centres under the one and on the other.
+        .child(
+            div()
+                .w(glyph::HERO)
+                .h(Type::Caption.line_height())
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(status),
+        )
+        // Room for two lines; one line sits on the bottom.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(Type::Caption.line_height() * 2.)
+                .flex()
+                .flex_col()
+                .justify_end()
+                .text_right()
+                .typography(Type::Caption)
+                .text_color(p.muted)
+                .children(
+                    subtext.map(|text| div().w_full().text_ellipsis().line_clamp(2).child(text)),
+                ),
+        )
+}
+
+/// One section of a page: its glyph in the accent beside its title, a row for its switch,
+/// then its status mark under the glyph beside its optional subtext at the trailing edge.
+/// Title and subtext take up to two lines each; a subtext is one short fact that fits.
 #[derive(IntoElement)]
 #[must_use]
 pub struct Card {
     id: SharedString,
     title: SharedString,
     glyph: SharedString,
-    summary: SharedString,
-    mark: Option<CardMark>,
+    subtext: Option<SharedString>,
+    status: Option<CardStatus>,
+    switch: Option<CardSwitch>,
     disabled: bool,
     rects: Option<CardRects>,
     on_click: Option<Handler<ClickEvent>>,
@@ -50,26 +156,59 @@ impl Card {
         id: impl Into<SharedString>,
         title: impl Into<SharedString>,
         glyph: impl Into<SharedString>,
-        summary: impl Into<SharedString>,
     ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
             glyph: glyph.into(),
-            summary: summary.into(),
-            mark: None,
+            subtext: None,
+            status: None,
+            switch: None,
             disabled: false,
             rects: None,
             on_click: None,
         }
     }
 
-    pub fn mark(mut self, mark: Option<CardMark>) -> Self {
-        self.mark = mark;
+    /// One short fact about the section, at the bottom's trailing edge.
+    pub fn subtext(mut self, subtext: impl Into<SharedString>) -> Self {
+        self.subtext = Some(subtext.into());
         self
     }
 
-    /// Stepped back and not clickable: a section this page does not have.
+    /// The bottom-left mark; `label` says what it means.
+    pub fn status(mut self, mark: CardMark, label: impl Into<SharedString>) -> Self {
+        self.status = Some(CardStatus {
+            mark,
+            label: label.into(),
+        });
+        self
+    }
+
+    /// The switch at the middle row's trailing edge. Toggling it reports here and never
+    /// opens the card.
+    pub fn switch(
+        mut self,
+        on: bool,
+        on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.switch = Some(CardSwitch {
+            on,
+            locked: false,
+            on_change: Rc::new(on_change),
+        });
+        self
+    }
+
+    /// Shows the switch but keeps it inert, while the card still opens.
+    pub fn switch_locked(mut self, locked: bool) -> Self {
+        if let Some(switch) = &mut self.switch {
+            switch.locked = locked;
+        }
+        self
+    }
+
+    /// Stepped back and inert, its switch too: a section this page does not have.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -93,36 +232,32 @@ impl Card {
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
-        let mark = self.mark.map(|mark| match mark {
-            CardMark::Dot(tone) => status_dot(tone).into_any_element(),
-            CardMark::Tested { passed } => {
-                let (name, tone) = if passed {
-                    ("hi.checkCircle", p.signal)
-                } else {
-                    ("hi.warning", p.danger)
-                };
-                icon(name, &p)
-                    .size(glyph::INLINE)
-                    .flex_shrink_0()
-                    .text_color(tone)
-                    .into_any_element()
-            }
+        let mut label = self.title.to_string();
+        if let Some(subtext) = &self.subtext {
+            label = format!("{label} · {subtext}");
+        }
+        let status = self.status.map(|status| {
+            label = format!("{label} · {}", status.label);
+            status.render(&self.id, &p)
         });
-        let label = SharedString::from(format!("{} · {}", self.title, self.summary));
+        let switch = self
+            .switch
+            .map(|switch| switch.render(&self.id, &self.title, self.disabled, cx));
         let id = SharedString::clone(&self.id);
         let card = crate::ui::backdrop::surface(div().id(self.id).relative(), p.card, cx)
             .size_full()
             .flex()
             .flex_col()
-            .gap(space::L)
+            .gap(space::S)
             .p(inset::CARD)
             .border_1()
             .border_color(p.separator)
             .child(
+                // Room for a two-line title, so every card is the same height.
                 div()
+                    .h(Type::Headline.line_height() * 2.)
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap(space::S)
                     .child(
                         icon(&self.glyph, &p)
@@ -130,19 +265,25 @@ impl RenderOnce for Card {
                             .flex_shrink_0()
                             .text_color(p.accent),
                     )
-                    .child(heading(self.title).min_w_0().truncate()),
+                    .child(
+                        heading(self.title)
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .text_ellipsis()
+                            .line_clamp(2),
+                    ),
             )
+            // Kept when empty, so every card in a grid is the same height.
             .child(
                 div()
-                    .h(Type::Caption.line_height() * 2.)
+                    .h(height::MINI)
                     .flex()
-                    .items_start()
-                    .gap(space::XS)
-                    .typography(Type::Caption)
-                    .text_color(p.muted)
-                    .children(mark)
-                    .child(div().flex_1().min_w_0().line_clamp(2).child(self.summary)),
+                    .items_center()
+                    .justify_end()
+                    .children(switch),
             )
+            .child(footer(status, self.subtext, &p))
             .when_some(self.rects, |card, rects| {
                 let id = SharedString::clone(&id);
                 card.child(
@@ -298,5 +439,50 @@ impl CardZoom {
             .child(surface.absolute().inset_0())
             .child(layer().child(page).with_motion(self.opacity(true)))
             .child(div().absolute().inset_0().occlude())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Card;
+    use crate::ui::theme::{Accent, Colors, Palette};
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, TestAppContext, Window, div, point, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct OneCard {
+        on: Rc<Cell<bool>>,
+        opened: Rc<Cell<usize>>,
+    }
+
+    impl Render for OneCard {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (on, opened) = (Rc::clone(&self.on), Rc::clone(&self.opened));
+            div().w(px(300.)).child(
+                Card::new("card", "Title", "hi.gear")
+                    .switch(self.on.get(), move |next, _, _| on.set(*next))
+                    .on_click(move |_, _, _| opened.set(opened.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_cards_switch_toggles_without_opening_the_card(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Palette::new(true, Accent::default(), Colors::default()).install(cx);
+        });
+        let (on, opened) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let (_, cx) = cx.add_window_view(|_, _| OneCard {
+            on: Rc::clone(&on),
+            opened: Rc::clone(&opened),
+        });
+        // The switch: 36 by 20 in the middle row, inside the card's inset and hairline.
+        cx.simulate_click(point(px(265.), px(75.)), Modifiers::default());
+        assert!(on.get(), "the click landed on the switch");
+        assert_eq!(opened.get(), 0);
+        cx.simulate_click(point(px(150.), px(30.)), Modifiers::default());
+        assert_eq!(opened.get(), 1);
     }
 }

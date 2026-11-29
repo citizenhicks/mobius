@@ -216,17 +216,6 @@ impl Workspace {
                     self.open_page(PageTab::Empty(section), window, cx);
                 }
             }
-            Section::Mobius => {
-                let first = self
-                    .client
-                    .state
-                    .gateway
-                    .as_ref()
-                    .and_then(|gateway| gateway.provider_instances.first())
-                    .map(|provider| provider.selection.instance.clone()); // rules-allow: the page owns its provider id while the gateway keeps its own
-                let page = first.map_or(PageTab::Providers, PageTab::Provider);
-                self.open_page(page, window, cx);
-            }
             Section::Chats => {
                 if let Some(id) = self
                     .client
@@ -240,7 +229,7 @@ impl Workspace {
                     self.new_chat(window, cx);
                 }
             }
-            Section::Settings | Section::Events => {
+            Section::Mobius | Section::Settings | Section::Events => {
                 self.open_page(PageTab::Empty(section), window, cx);
             }
         }

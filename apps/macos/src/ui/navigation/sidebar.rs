@@ -10,7 +10,9 @@ impl Workspace {
     /// while one of its pages is open.
     pub(in crate::ui) fn disclosed_item(&self) -> Option<&str> {
         match self.primary_page()? {
-            PageTab::Bot(id) | PageTab::BotSettings(id, _) => Some(id),
+            PageTab::Bot(id)
+            | PageTab::BotSettings(id, _)
+            | PageTab::Capability { bot: Some(id), .. } => Some(id),
             page => pages::harness::MobiusGroup::of(page).map(pages::harness::MobiusGroup::key),
         }
     }

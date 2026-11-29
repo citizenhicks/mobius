@@ -29,6 +29,7 @@ struct CloudStatus: Encodable, Equatable {
     var subscription: String?
     var allowanceRenewsOn: String?
     var accessEndsOn: String?
+    var accessEndsAt: Int?
     var allowanceLeft: Bool?
     var age: Age?
     var gateway: String?
@@ -167,6 +168,7 @@ final class NativeCloud: NSObject {
             $0.subscription = account.subscription
             $0.allowanceRenewsOn = account.allowanceRenewsOn
             $0.accessEndsOn = account.accessEndsOn
+            $0.accessEndsAt = account.accessEndsAt
             $0.allowanceLeft = account.allowanceLeft
             $0.age = account.ageEligible.map { $0 ? .eligible : .underage } ?? ageAnswer
         }

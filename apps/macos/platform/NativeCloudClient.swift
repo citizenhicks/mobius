@@ -316,6 +316,8 @@ struct CloudAccount: Equatable {
     var allowanceRenewsOn: String? = nil
     /// When access ends for a plan that does not renew.
     var accessEndsOn: String? = nil
+    /// The same moment in Unix seconds, so the app can tell an ending plan from a distant one.
+    var accessEndsAt: Int? = nil
     /// Some of this billing period's AI allowance is still unspent.
     var allowanceLeft: Bool? = nil
     /// Cloud's age decision, apart from the subscription; nil until one is recorded.
@@ -518,6 +520,8 @@ final class CloudClient {
                 ? (account.luna?.resetsAt ?? account.subscription?.billingPeriodEndsAt).map(day)
                 : nil,
             accessEndsOn: renews ? nil : account.subscription?.accessEndsAt.map(day),
+            accessEndsAt: renews
+                ? nil : account.subscription?.accessEndsAt.map { Int($0.timeIntervalSince1970) },
             allowanceLeft: account.luna.map { $0.remainingMicrousd > 0 },
             ageEligible: account.ageEligibility?.eligible)
     }

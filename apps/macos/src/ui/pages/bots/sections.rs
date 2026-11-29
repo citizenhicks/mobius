@@ -4,11 +4,11 @@ use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::chat::ModelTarget;
 use crate::ui::primitives::{
-    BotMood, EmptyState, Group, Page, PageHeader, Row, Section, StackedField, Type,
-    Typography as _, face, lively_face, page, shape_picker, space, swatch_picker, text_field,
+    BotMood, CardGrid, CardMark, EmptyState, Group, Page, PageHeader, Row, Section, StackedField,
+    Type, Typography as _, face, lively_face, page, shape_picker, space, swatch_picker, text_field,
     textarea, width,
 };
-use crate::ui::router::AgentSection;
+use crate::ui::router::{AgentSection, PageTab};
 use crate::ui::theme::Accent;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -16,8 +16,9 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 use gpui_component::input::NumberInput;
-use mobius_gateway::wire::{BotShape, HarnessKind, ProviderTint};
+use mobius_gateway::wire::{AgentComposition, BotShape, HarnessKind, ProviderTint};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The system prompt editor's height, or its minimum when it fills the page.
 const PROMPT_HEIGHT: Pixels = px(240.);
@@ -55,6 +56,74 @@ impl Workspace {
         .when(fill, Page::fill)
         .child(self.agent_settings_sections(PAGE, &Rc::new(scope), &[section], window, cx))
         .into_any_element()
+    }
+
+    /// Agent defaults' landing page: one card per section, then one per capability.
+    pub(in crate::ui) fn render_defaults(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope = AgentScope::Defaults;
+        self.ensure_draft(&scope, window, cx);
+        let defaults = self.client.state.gateway.as_ref().and_then(|gateway| {
+            let defaults = gateway.agent_catalog.bot_defaults.as_ref()?;
+            Some(&defaults.config)
+        });
+        let header = PageHeader::new("Agent defaults")
+            .subtitle("The prompt, model, and capabilities new möbius Bots start from.");
+        page("agent-defaults", header)
+            .child(self.agent_cards(&scope, &AgentSection::DEFAULTS, defaults, cx))
+            .children(self.capabilities_grid(&scope, cx))
+            .into_any_element()
+    }
+
+    /// The capability cards of `scope` under their heading, once it has a möbius draft.
+    pub(super) fn capabilities_grid(
+        &self,
+        scope: &AgentScope,
+        cx: &Context<Self>,
+    ) -> Option<Section> {
+        let cards = self.capability_cards(scope, cx)?;
+        Some(Section::new(AgentSection::Capabilities.label()).child(cards))
+    }
+
+    /// One card per settings section of `scope` but Capabilities, whose every capability
+    /// has its own card: the model's name, and a mark on unsaved edits. Each opens its section.
+    pub(super) fn agent_cards(
+        &self,
+        scope: &AgentScope,
+        sections: &[AgentSection],
+        config: Option<&AgentComposition>,
+        cx: &Context<Self>,
+    ) -> CardGrid {
+        let draft = self.bots.drafts.get(scope);
+        let edits = draft.map(|draft| (draft, draft.composed(cx)));
+        let mut grid = CardGrid::new();
+        for &section in sections {
+            if section == AgentSection::Capabilities {
+                continue;
+            }
+            let page = match scope {
+                AgentScope::Defaults => PageTab::AgentDefaults(section),
+                AgentScope::Bot(id) => PageTab::BotSettings(Arc::clone(id), section),
+            };
+            let mut card = self.page_card(page, section.label(), section.glyph(), cx);
+            if let (AgentSection::Model, Some(config)) = (section, config) {
+                card = card.subtext(self.model_name(&config.provider));
+            }
+            if let Some((draft, composed)) = &edits
+                && composed.differs_in(&draft.base, section)
+            {
+                card = if draft.rejected.is_some() {
+                    card.status(CardMark::Failed, "Rejected")
+                } else {
+                    card.status(CardMark::Warning, "Unsaved changes")
+                };
+            }
+            grid = grid.card(card);
+        }
+        grid
     }
 
     /// The agent settings as a self-contained body; its tab toolbar carries status and Save.
@@ -106,7 +175,7 @@ impl Workspace {
         body.into_any_element()
     }
 
-    fn agent_unavailable(&self, scope: &AgentScope) -> EmptyState {
+    pub(super) fn agent_unavailable(&self, scope: &AgentScope) -> EmptyState {
         let detail = if !self.client.link.is_ready() {
             "Connect to a gateway first."
         } else if matches!(scope, AgentScope::Bot(_)) {

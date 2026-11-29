@@ -927,52 +927,55 @@ impl Workspace {
 
     /// Settings' landing page: one card per section, each with what is set there now.
     pub(in crate::ui) fn render_settings_grid(&self, cx: &Context<Self>) -> AnyElement {
+        #[cfg(feature = "snapshot")]
+        if self.config.card_variants {
+            return crate::ui::snapshot::card_variants(cx);
+        }
         let version = format!("möbius v{}", env!("CARGO_PKG_VERSION"));
         let mut grid = CardGrid::new();
         for (label, glyph, page) in self.settings_sections() {
-            let (mark, summary) = self.settings_summary(&page, cx);
-            grid = grid.card(
-                Card::new(page_key(&page), label, glyph, summary)
-                    .mark(mark)
-                    .rects(&self.config.card_rects)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
-                    })),
+            let subtext = self.settings_subtext(&page);
+            let (gateway, account) = (
+                matches!(page, PageTab::Gateway(_)),
+                page == PageTab::Settings(SettingsPage::Account),
             );
+            let mut card = self.page_card(page, label, glyph, cx);
+            if let Some(subtext) = subtext {
+                card = card.subtext(subtext);
+            }
+            if gateway {
+                let tone = self.client.link.tone().color(&self.palette);
+                card = card.status(CardMark::Dot(tone), self.link_word());
+            }
+            if account {
+                let now = chrono::Utc::now().timestamp();
+                let state = cloud::Subscription::of(&self.config.cloud, now);
+                card = card.status(CardMark::Dot(state.tone(&self.palette)), state.label());
+            }
+            grid = grid.card(card);
         }
         page("settings", PageHeader::new("Settings").subtitle(version))
             .child(grid)
             .into_any_element()
     }
 
-    /// What a section's card says: its live state where this window already holds it.
-    fn settings_summary(&self, page: &PageTab, cx: &App) -> (Option<CardMark>, String) {
-        let summary = match page {
-            PageTab::Gateway(_) => {
-                let (tone, summary) = self.gateway_summary();
-                return (Some(CardMark::Dot(tone)), summary);
-            }
+    /// The one quick fact a section's card carries, where it has one.
+    fn settings_subtext(&self, page: &PageTab) -> Option<String> {
+        match page {
+            PageTab::Gateway(_) => Some(self.gateway_name()),
             PageTab::Settings(SettingsPage::Account) => {
                 let cloud = &self.config.cloud;
-                match (&cloud.email, cloud.signed_in) {
+                Some(match (&cloud.email, cloud.signed_in) {
                     (Some(email), true) => email.clone(), // rules-allow: the card owns the text it shows
                     (None, true) => "Signed in".into(),
-                    (_, false) => "Account, legal and support".into(),
-                }
+                    (_, false) => "Not signed in".into(),
+                })
             }
-            PageTab::Settings(SettingsPage::Appearance) => {
-                format!("{} · {}", self.appearance.label(), self.accent.label())
-            }
-            PageTab::Settings(SettingsPage::Security) => "Permissions and computer control".into(),
-            PageTab::Settings(SettingsPage::Data) => "Storage on this Mac and the gateway".into(),
-            PageTab::Settings(SettingsPage::Usage) => "Tokens and activity by model".into(),
-            PageTab::Settings(SettingsPage::Shortcuts) => Self::shortcut_summary(cx),
             PageTab::Settings(SettingsPage::WhatsNew) => {
-                format!("möbius v{}", env!("CARGO_PKG_VERSION"))
+                Some(format!("v{}", env!("CARGO_PKG_VERSION")))
             }
-            _ => String::new(),
-        };
-        (None, summary)
+            _ => None,
+        }
     }
 }
 

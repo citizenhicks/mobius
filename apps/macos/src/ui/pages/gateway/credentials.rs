@@ -22,30 +22,6 @@ impl Workspace {
         );
     }
 
-    /// The Gateway page's rows for GitHub and SSH, each opening its page.
-    pub(super) fn credential_rows(&self, cx: &Context<Self>) -> [Row; 2] {
-        let github = Self::gateway_row(
-            "credential:github",
-            "GitHub",
-            "hi.gitBranch",
-            GatewayPage::GitHub,
-            cx,
-        )
-        .subtitle(self.github_summary());
-        let ssh = Self::gateway_row(
-            "credential:ssh",
-            "SSH identities",
-            "hi.fingerprint",
-            GatewayPage::Ssh,
-            cx,
-        );
-        let ssh = match &self.client.state.ssh_identities {
-            Some(identities) => ssh.value(identities.len().to_string()),
-            None => ssh,
-        };
-        [github, ssh]
-    }
-
     fn github_summary(&self) -> String {
         match &self.client.state.git_credential {
             _ if !self.client.link.is_ready() => "Connect to check this host.".into(),

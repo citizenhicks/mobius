@@ -1,6 +1,7 @@
 //! A Bot's overview: face, description, routines, run history, chats and configuration.
 
 use super::menu::more_menu;
+use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::navigation::Section as Rail;
 use crate::ui::primitives::{
@@ -12,7 +13,7 @@ use crate::ui::theme::Accent;
 use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Window};
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
-use mobius_gateway::wire::{BotRecord, HarnessConfig, SessionActivityState};
+use mobius_gateway::wire::{BotRecord, SessionActivityState};
 use std::sync::Arc;
 
 const CHATS_PAGE: usize = 5;
@@ -20,7 +21,7 @@ const CHATS_PAGE: usize = 5;
 impl Workspace {
     /// The Bots landing: the first Bot by name, or the empty state.
     pub(in crate::ui) fn render_bots(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -42,11 +43,14 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn render_bot(
-        &self,
+        &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The capability cards' switches edit the Bot's draft.
+        let scope = AgentScope::Bot(id.into());
+        self.ensure_draft(&scope, window, cx);
         let Some(bot) = self.client.state.bot(id) else {
             return page("bot", PageHeader::new("Bot unavailable"))
                 .child(
@@ -68,6 +72,7 @@ impl Workspace {
         .child(self.runs_section(id, cx))
         .child(self.chats_section(bot, cx))
         .child(self.configuration_section(bot, cx))
+        .children(self.capabilities_grid(&scope, cx))
         .into_any_element()
     }
 
@@ -128,7 +133,8 @@ impl Workspace {
         })
     }
 
-    /// More (Rename…, Delete Bot…), Edit, New routine and New chat.
+    /// The draft's status and Save, then More (Rename…, Delete Bot…), Edit, New routine
+    /// and New chat.
     pub(in crate::ui) fn bot_page_actions(&self, id: &str, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(bot) = self.client.state.bot(id) else {
             return Vec::new();
@@ -145,7 +151,8 @@ impl Workspace {
             self.bot_manage_actions(bot),
             cx,
         );
-        vec![
+        let mut actions = self.agent_status_actions(&AgentScope::Bot(Arc::clone(&bot.id)), cx);
+        actions.extend([
             more,
             toolbar_button("bot-edit", "Edit Bot", "hi.slidersHorizontal", cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -165,7 +172,8 @@ impl Workspace {
                     this.new_chat_for(Arc::clone(&chat), window, cx);
                 }))
                 .into_any_element(),
-        ]
+        ]);
+        actions
     }
 
     /// The Bot's chats, most recent first; each row opens its chat.
@@ -203,54 +211,14 @@ impl Workspace {
         Section::new("Conversations").child(group)
     }
 
-    /// One row per settings section with its current value; each opens that section.
+    /// One card per settings section; each opens that section.
     fn configuration_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
-        let color = SharedString::new_static(Accent::from(bot.tint).label());
-        let not_set = |text: SharedString| {
-            if text.is_empty() {
-                "Not set".into()
-            } else {
-                text
-            }
-        };
-        let values: Vec<SharedString> = match &bot.config.config {
-            HarnessConfig::Mobius(config) => {
-                let enabled = self.client.state.gateway.as_ref().map_or(0, |gateway| {
-                    gateway
-                        .agent_catalog
-                        .middleware_features
-                        .iter()
-                        .filter(|feature| {
-                            feature.required || config.middleware.enabled(&feature.id)
-                        })
-                        .count()
-                });
-                vec![
-                    color,
-                    not_set(single_line(&config.system_prompt)),
-                    self.model_summary(&config.provider).into(),
-                    format!("{enabled} enabled").into(),
-                ]
-            }
-            HarnessConfig::Codex(_) | HarnessConfig::Claude(_) => vec![color],
-        };
-        let mut group = Group::new();
-        for (&section, value) in AgentSection::for_harness(bot.harness).iter().zip(values) {
-            let id = Arc::clone(&bot.id);
-            group = group.child(
-                Row::new(
-                    SharedString::from(format!("bot-config:{}", section.label())),
-                    section.label(),
-                )
-                .leading(Leading::glyph(section.glyph()))
-                .value(value)
-                .disclosure()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_page(PageTab::BotSettings(Arc::clone(&id), section), window, cx);
-                })),
-            );
-        }
-        Section::new("Configuration").child(group)
+        Section::new("Configuration").child(self.agent_cards(
+            &AgentScope::Bot(Arc::clone(&bot.id)),
+            AgentSection::for_harness(bot.harness),
+            bot.config.config.mobius().map(Arc::as_ref),
+            cx,
+        ))
     }
 
     /// Where Bot pages go when their Bot disappears.

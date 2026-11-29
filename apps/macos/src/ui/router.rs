@@ -1,9 +1,6 @@
 //! Typed routes and page dispatch.
 
-use super::{
-    AnyElement, Arc, Context, IntoElement, ParentElement, SharedString, Styled, Window, Workspace,
-    div, navigation, pages,
-};
+use super::{AnyElement, Arc, Context, SharedString, Window, Workspace, navigation, pages};
 use mobius::SessionId;
 use mobius_gateway::wire::{HarnessKind, ProviderModelKind};
 use navigation::Section;
@@ -17,7 +14,14 @@ pub(super) enum PageTab {
     Empty(Section),
     Bot(Arc<str>),
     BotSettings(Arc<str>, AgentSection),
+    /// The agent defaults' card grid.
+    Defaults,
     AgentDefaults(AgentSection),
+    /// One capability's settings, for the Bot `bot` or for the agent defaults.
+    Capability {
+        bot: Option<Arc<str>>,
+        feature: String,
+    },
     Providers,
     Provider(String),
     /// One card of the provider setup with this instance id, saved or not.
@@ -37,8 +41,12 @@ impl PageTab {
         match self {
             Self::Draft | Self::Chat(_) => Some(Section::Chats),
             Self::Empty(section) => Some(*section),
-            Self::Bot(_) | Self::BotSettings(..) => Some(Section::Bots),
-            Self::AgentDefaults(_)
+            Self::Bot(_) | Self::BotSettings(..) | Self::Capability { bot: Some(_), .. } => {
+                Some(Section::Bots)
+            }
+            Self::Defaults
+            | Self::AgentDefaults(_)
+            | Self::Capability { bot: None, .. }
             | Self::Providers
             | Self::Provider(_)
             | Self::ProviderPart(..)
@@ -289,6 +297,11 @@ impl Workspace {
             PageTab::Extensions => self.render_extensions(cx),
             PageTab::Empty(Section::Events) => self.render_events(cx),
             PageTab::Empty(Section::Settings) => self.render_settings_grid(cx),
+            PageTab::Empty(Section::Mobius) => self.render_mobius(cx),
+            PageTab::Defaults => self.render_defaults(window, cx),
+            PageTab::Capability { bot, feature } => {
+                self.render_capability(bot, &feature, window, cx)
+            }
             PageTab::Bot(id) => self.render_bot(&id, window, cx),
             PageTab::BotSettings(id, section) => {
                 self.render_agent_page(pages::bots::AgentScope::Bot(id), section, window, cx)
@@ -303,7 +316,6 @@ impl Workspace {
             PageTab::Gateway(page) => self.render_gateway(&page, window, cx),
             PageTab::Settings(page) => self.render_settings(page, window, cx),
             PageTab::Event(id) => self.render_event(&id),
-            PageTab::Empty(_) => not_yet_available(),
         }
     }
 
@@ -345,15 +357,4 @@ impl Workspace {
             _ => self.refresh_for_page(page, cx),
         }
     }
-}
-
-/// Placeholder for routes whose package has not shipped a page yet.
-pub(super) fn not_yet_available() -> AnyElement {
-    div()
-        .flex_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child("Not yet available")
-        .into_any_element()
 }

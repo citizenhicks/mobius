@@ -1,6 +1,5 @@
 use crate::gateway::TranscriptEntry;
 use crate::ui::Workspace;
-use crate::ui::navigation::Section as Rail;
 use crate::ui::pages::SUBSCRIPTIONS;
 use crate::ui::primitives::icon_button;
 use crate::ui::primitives::{Shape as _, Type, Typography as _, height, space};
@@ -231,7 +230,7 @@ impl Workspace {
     ) {
         match action {
             IssueAction::ManageSubscription => cx.open_url(SUBSCRIPTIONS),
-            IssueAction::OpenProviders => self.select_section(Rail::Mobius, window, cx),
+            IssueAction::OpenProviders => self.open_providers(window, cx),
         }
     }
 

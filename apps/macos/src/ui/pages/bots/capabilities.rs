@@ -1,11 +1,16 @@
 //! The Capabilities section: one switch per capability, with its settings and extensions
 //! disclosed beneath it.
 
+use super::sections::PAGE;
 use super::settings::{AgentDraft, AgentScope};
 use crate::ui::Workspace;
-use crate::ui::primitives::{Group, Row, chevron, inline_button, palette, toggle};
+use crate::ui::pages::page_key;
+use crate::ui::primitives::{
+    Card, CardGrid, CardMark, Group, PageHeader, Row, chevron, inline_button, page, palette, toggle,
+};
+use crate::ui::router::PageTab;
 use gpui::{
-    AnyElement, App, Context, Div, IntoElement as _, ParentElement as _, SharedString, div,
+    AnyElement, App, Context, Div, IntoElement as _, ParentElement as _, SharedString, Window, div,
 };
 use gpui_component::Disableable as _;
 use mobius::protocol::{
@@ -15,6 +20,10 @@ use mobius::protocol::{
 use mobius_gateway::wire::{AgentComposition, ExtensionKind, ExtensionRecord, ReadyPayload};
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// Every capability's card: the gateway's catalog gives a capability no glyph of its own.
+const GLYPH: &str = "hi.slidersHorizontal";
 
 /// Why a capability cannot be switched on, if it cannot.
 fn unavailable(
@@ -124,6 +133,102 @@ impl Workspace {
             }
         }
         section.child(group)
+    }
+
+    /// One card per capability of `scope`'s draft: its switch edits the draft, a warning
+    /// says what it still needs, and it opens its own page when it has settings.
+    pub(super) fn capability_cards(
+        &self,
+        scope: &AgentScope,
+        cx: &Context<Self>,
+    ) -> Option<CardGrid> {
+        let draft = self.bots.drafts.get(scope)?;
+        let gateway = self.client.state.gateway.as_ref()?;
+        let config = draft.mobius()?;
+        let bot = match scope {
+            AgentScope::Defaults => None,
+            AgentScope::Bot(id) => Some(id),
+        };
+        let mut grid = CardGrid::new();
+        for feature in &gateway.agent_catalog.middleware_features {
+            let enabled = feature.required || config.middleware.enabled(&feature.id);
+            let blocked = unavailable(gateway, config, feature);
+            let locked = feature.required || blocked.is_some() && !enabled;
+            let unmet = enabled
+                .then(|| unmet_requirement(config, feature))
+                .flatten();
+            let warning = blocked.or_else(|| unmet.map(|requirement| requirement.reason.clone())); // rules-allow: the mark owns its label
+            let page = PageTab::Capability {
+                bot: bot.map(Arc::clone),
+                feature: feature.id.clone(), // rules-allow: the page tab owns the ID it names
+            };
+            let (owner, id) = (AgentScope::clone(scope), feature.id.clone()); // rules-allow: the 'static switch listener owns its copy of the feature ID
+            let label = feature.label.as_str();
+            // Only a capability with settings or extensions has a page to open.
+            let card = if has_details(gateway, feature) {
+                self.page_card(page, label, GLYPH, cx)
+            } else {
+                Card::new(page_key(&page), label, GLYPH)
+            };
+            let mut card = card
+                .switch(
+                    enabled,
+                    cx.listener(move |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.update_draft(
+                            &owner,
+                            |draft| {
+                                if let Some(config) = draft.mobius_mut() {
+                                    config.middleware.set_enabled(id.as_str(), on);
+                                }
+                            },
+                            cx,
+                        );
+                    }),
+                )
+                .switch_locked(locked);
+            if let Some(warning) = warning {
+                card = card.status(CardMark::Warning, warning);
+            }
+            grid = grid.card(card);
+        }
+        Some(grid)
+    }
+
+    /// One capability's own page: its settings and extensions. Status and Save are page
+    /// actions, as on a settings section.
+    pub(in crate::ui) fn render_capability(
+        &mut self,
+        bot: Option<Arc<str>>,
+        feature: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope = Rc::new(bot.map_or(AgentScope::Defaults, AgentScope::Bot));
+        self.ensure_draft(&scope, window, cx);
+        let key = SharedString::from(format!("capability:{}:{feature}", scope.key()));
+        let draft = self.bots.drafts.get(scope.as_ref());
+        let gateway = self.client.state.gateway.as_ref();
+        let found = draft.zip(gateway).and_then(|(draft, gateway)| {
+            let features = &gateway.agent_catalog.middleware_features;
+            let feature = features.iter().find(|candidate| candidate.id == feature)?;
+            Some((draft, gateway, feature, draft.mobius()?))
+        });
+        let Some((draft, gateway, feature, config)) = found else {
+            return page(key, PageHeader::new("Capability"))
+                .child(self.agent_unavailable(&scope))
+                .into_any_element();
+        };
+        let enabled = feature.required || config.middleware.enabled(&feature.id);
+        let mut group = Group::new();
+        for setting in settings(feature) {
+            group = group.child(self.setting_row(PAGE, &scope, draft, feature, setting, cx));
+        }
+        for extension in extensions(gateway, feature) {
+            group = group.child(Self::extension_row(&scope, config, extension, enabled, cx));
+        }
+        let header = PageHeader::new(feature.label.as_str()).subtitle(feature.description.as_str());
+        page(key, header).child(group).into_any_element()
     }
 
     /// The feature's settings and active extensions, joined for its row.

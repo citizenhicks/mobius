@@ -36,7 +36,7 @@ fn cloud(
     this.set_cloud_status(status);
 }
 
-fn signed_in(subscribed: bool) -> CloudStatus {
+pub(super) fn signed_in(subscribed: bool) -> CloudStatus {
     CloudStatus {
         signed_in: true,
         name: subscribed.then(|| "Ada Lovelace".into()),
@@ -301,7 +301,7 @@ fn fixture_setups() -> [serde_json::Value; 4] {
 
 /// The local gateway's provider setups and the catalogs they use, in memory; never
 /// connected or saved. Mirrors the configured state, so the editor shows real data.
-fn provider_fixture(this: &mut Workspace) {
+pub(super) fn provider_fixture(this: &mut Workspace) {
     use serde_json::json;
     let sol_levels = SOL_LEVELS;
     let providers = provider_statuses();
@@ -362,7 +362,7 @@ fn configurable(
 }
 
 /// The first live setup whose model IDs are typed in, such as OpenRouter.
-fn custom_setup(this: &Workspace) -> Option<String> {
+pub(super) fn custom_setup(this: &Workspace) -> Option<String> {
     let gateway = this.client.state.gateway.as_ref()?;
     gateway
         .provider_instances
@@ -409,10 +409,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         this.rename_gateway_dialog(GatewayRef::Local, window, cx);
     }),
     ("providers-edit", |this, window, cx| {
-        this.select_section(Section::Mobius, window, cx);
+        this.open_providers(window, cx);
     }),
     ("providers-add-dialog", |this, window, cx| {
-        this.select_section(Section::Mobius, window, cx);
+        this.open_providers(window, cx);
         this.add_provider_dialog(window, cx);
     }),
     ("providers-draft", |this, window, cx| {

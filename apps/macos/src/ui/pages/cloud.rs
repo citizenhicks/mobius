@@ -52,6 +52,66 @@ fn stage_toast(stage: CloudStage) -> Option<&'static str> {
 }
 
 /// The saved-gateway key for an endpoint, so a grant matches what pairing stores.
+/// How the Cloud subscription stands, as the Account card's dot says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Subscription {
+    NotSignedIn,
+    None,
+    Active,
+    EndsSoon,
+    PaymentIssue,
+    Ended,
+    Error,
+}
+
+/// A plan that ends within this many seconds is about to expire.
+const ENDS_SOON: i64 = 7 * 24 * 60 * 60;
+
+impl Subscription {
+    /// The state of `status` at `now`, in Unix seconds.
+    pub(super) fn of(status: &CloudStatus, now: i64) -> Self {
+        let label = status.subscription.as_deref();
+        let left = status.access_ends_at.map(|end| end - now);
+        if status.error.is_some() {
+            Self::Error
+        } else if !status.signed_in {
+            Self::NotSignedIn
+        } else if matches!(label, Some("Expired" | "Revoked")) || left.is_some_and(|left| left <= 0)
+        {
+            Self::Ended
+        } else if !status.subscribed {
+            Self::None
+        } else if label.is_some_and(|label| label != "Active") {
+            Self::PaymentIssue
+        } else if left.is_some_and(|left| left <= ENDS_SOON) {
+            Self::EndsSoon
+        } else {
+            Self::Active
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::NotSignedIn => "Not signed in",
+            Self::None => "No subscription",
+            Self::Active => "Subscription active",
+            Self::EndsSoon => "Subscription ends soon",
+            Self::PaymentIssue => "Payment issue",
+            Self::Ended => "Subscription ended",
+            Self::Error => "Account error",
+        }
+    }
+
+    pub(super) fn tone(self, p: &Palette) -> Hsla {
+        match self {
+            Self::NotSignedIn | Self::None => p.muted,
+            Self::Active => p.signal,
+            Self::EndsSoon | Self::PaymentIssue => p.warning,
+            Self::Ended | Self::Error => p.danger,
+        }
+    }
+}
+
 fn saved_key(endpoint: &str) -> String {
     endpoint
         .parse::<Endpoint>()
@@ -405,6 +465,24 @@ fn cloud_loading_rows() -> Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_ending_within_seven_days_is_ending_soon_and_a_past_one_has_ended() {
+        let ending = |left: i64| {
+            let status = CloudStatus {
+                signed_in: true,
+                subscribed: true,
+                subscription: Some("Active".into()),
+                access_ends_at: Some(1_000_000 + left),
+                ..CloudStatus::default()
+            };
+            Subscription::of(&status, 1_000_000)
+        };
+        assert_eq!(ending(ENDS_SOON + 1), Subscription::Active);
+        assert_eq!(ending(ENDS_SOON), Subscription::EndsSoon);
+        assert_eq!(ending(1), Subscription::EndsSoon);
+        assert_eq!(ending(0), Subscription::Ended);
+    }
 
     #[test]
     fn connect_visibility_follows_the_services_age_gate_and_subscription() {

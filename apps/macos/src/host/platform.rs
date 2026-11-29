@@ -367,6 +367,8 @@ pub struct CloudStatus {
     pub allowance_renews_on: Option<String>,
     /// "Nov 3": when access ends for a plan that does not renew.
     pub access_ends_on: Option<String>,
+    /// The same moment in Unix seconds.
+    pub access_ends_at: Option<i64>,
     /// Some of this billing period's AI allowance is still unspent.
     pub allowance_left: Option<bool>,
     pub age: Option<CloudAge>,
