@@ -1,4 +1,5 @@
 pub(super) use crate::frontend::response::wait_ready;
+use crate::frontend::terminal::redraw_screen;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -176,7 +177,7 @@ pub(super) async fn handle_key(
         }
         state.sync_selection(DashboardFocus::Bots);
         state.sync_selection(DashboardFocus::Chats);
-        terminal.clear()?;
+        redraw_screen(terminal)?;
         request_snapshot(sender).await?;
         return Ok(false);
     }
@@ -200,7 +201,7 @@ pub(super) async fn handle_key(
                 .await
                 .err()
                 .map(|error| error.to_string());
-            terminal.clear()?;
+            redraw_screen(terminal)?;
             request_snapshot(sender).await?;
         }
         KeyCode::Char('r') => {

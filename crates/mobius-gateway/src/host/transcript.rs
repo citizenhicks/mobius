@@ -182,7 +182,7 @@ impl TranscriptReducer {
         sequence: u64,
         recorded_at_ms: i64,
         event: &Event,
-        blocks: Vec<RenderedBlock>,
+        mut blocks: Vec<RenderedBlock>,
     ) -> Vec<TranscriptOp> {
         let base = match self.last_event {
             Some((last, next)) if last == sequence => next,
@@ -194,6 +194,17 @@ impl TranscriptReducer {
         self.last_event = Some((sequence, base.saturating_add(reserved)));
         let mut step = Step::new(sequence, base, recorded_at_ms);
         let submission = event.submission_id.as_deref();
+        if let EventMsg::Message(message) = &event.msg
+            && message.author.is_external_report()
+            && let Some(rendered) = blocks.iter_mut().find(|rendered| {
+                rendered.block.format == FrontendBlockFormat::PlainText
+                    && rendered.block.text == message.text
+            })
+            && let Some(text) = crate::bots::report_transcript_text(&message.text)
+        {
+            rendered.block.text = text;
+            rendered.block.format = FrontendBlockFormat::Markdown;
+        }
         let rendered = !blocks.is_empty();
         match &event.msg {
             EventMsg::SessionConfigured(_) => self.resumed |= self.follows_turn,
@@ -538,6 +549,11 @@ impl TranscriptReducer {
         let target = self.own(message.message_target);
         let mut message = message.clone(); // rules-allow: the journal record keeps its event and the item owns the message it shows
         message.message_target = target;
+        if message.author.is_external_report()
+            && let Some(text) = crate::bots::report_transcript_text(&message.text)
+        {
+            message.text = text;
+        }
         let resumed = opens && std::mem::take(&mut self.resumed);
         let item = self.set(step, id, 0, TranscriptItemContent::Message { message });
         item.state = TranscriptItemState::Complete;

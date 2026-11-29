@@ -1,5 +1,6 @@
 //! Gateway-scoped extension catalog and lifecycle controls.
 
+use crate::frontend::terminal::redraw_screen;
 use std::sync::Arc;
 
 use mobius::Result;
@@ -360,7 +361,7 @@ pub(in crate::frontend) async fn run(
     events: &mut GatewayEvents,
     gateway: &mut ReadyPayload,
 ) -> Result<()> {
-    terminal.clear()?;
+    redraw_screen(terminal)?;
     let mut state = ExtensionsState::new(gateway);
     let mut events = ScreenEvents::new(events);
     let mut dirty = true;

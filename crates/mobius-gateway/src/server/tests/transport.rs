@@ -500,6 +500,11 @@ async fn assert_watch_sample(events: &mut GatewayEvents, setup: &str, event: &st
                 sample.preview.contains("Ingress check"),
                 "inspector should show sender data"
             );
+            let preview: serde_json::Value = serde_json::from_str(&sample.preview).unwrap();
+            assert!(
+                preview.as_object().unwrap().keys().is_sorted(),
+                "the preview preserves canonical key order even for an ignored event"
+            );
             return;
         }
     }

@@ -205,7 +205,7 @@ impl Workspace {
                     &id,
                     |sub| {
                         if let BotAction::Report { instruction, .. } = &mut sub.binding.action {
-                            instruction.clone_from(&text);
+                            *instruction = text;
                         }
                     },
                     cx,

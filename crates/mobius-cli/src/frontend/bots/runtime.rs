@@ -1,3 +1,4 @@
+use crate::frontend::terminal::redraw_screen;
 use std::sync::Arc;
 
 use mobius::Result;
@@ -23,7 +24,7 @@ pub(in crate::frontend) async fn run(
     preferred_bot_id: Option<&str>,
     protected_bot_id: Option<&str>,
 ) -> Result<Option<mobius::SessionId>> {
-    terminal.clear()?;
+    redraw_screen(terminal)?;
     let mut state = BotsState::new(gateway, preferred_bot_id, protected_bot_id);
     request_routines(sender, &mut state).await?;
     let mut events = ScreenEvents::new(events);
@@ -82,7 +83,7 @@ pub(in crate::frontend) async fn run(
                             ).await {
                                 state.fail(error.to_string());
                             }
-                            terminal.clear()?;
+                            redraw_screen(terminal)?;
                             state.clamp(gateway);
                         }
                         Action::Send {

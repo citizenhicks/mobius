@@ -2,7 +2,7 @@ use crate::auth::credential_matches;
 use crate::bots::watches::Receiver;
 use crate::wire::{ReceiverAuth, ReceiverField, SignedContent, WebhookReceiverConfig};
 use base64::engine::general_purpose::STANDARD;
-use hmac::{Hmac, Mac as _};
+use hmac::Hmac;
 use hyper::HeaderMap;
 use serde_json::Value;
 use sha2::Sha256;
@@ -133,6 +133,7 @@ pub(super) fn authenticated(
 
 fn signature(receiver: &Receiver, headers: &HeaderMap, body: &[u8], now: i64) -> Option<bool> {
     use base64::Engine as _;
+    use hmac::Mac as _;
     use subtle::ConstantTimeEq as _;
     let ReceiverAuth::HmacSha256 {
         header: name,

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
+use sha2::Sha256;
 
 use super::events::{record_for_receiver, stable_id};
 use super::storage::BotStorage;
@@ -23,6 +24,7 @@ use crate::{Error, Result};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Receipt {
     Accepted,
+    Filtered,
     Duplicate,
     Unknown,
     Conflict,
@@ -196,7 +198,8 @@ impl BotStorage {
         now: i64,
     ) -> Result<Receipt> {
         let mut data = data;
-        let fingerprint = payload_digest(&mut data);
+        data.sort_all_objects();
+        let fingerprint = payload_digest(&data)?;
         self.transaction(|tx| admit(tx, routine, &digest(bearer), key, fingerprint, data, now))
     }
 }
@@ -492,10 +495,12 @@ fn replay_receipt(
     }))
 }
 
-// A draft receipt retains only a bounded fingerprint, never the producer's test payload.
-pub(crate) fn payload_digest(data: &mut Value) -> [u8; 32] {
-    data.sort_all_objects();
-    digest(&data.to_string())
+// A receipt retains only a bounded fingerprint of the key-sorted payload.
+pub(crate) fn payload_digest(data: &Value) -> Result<[u8; 32]> {
+    use sha2::Digest as _;
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, data)?;
+    Ok(hash.finalize().into())
 }
 
 #[derive(Clone, Copy)]
@@ -515,6 +520,7 @@ pub(crate) struct Receiver {
     pub revision: Option<String>,
     pub config: WebhookReceiverConfig,
     pub signing_key: Option<String>,
+    pub is_draft: bool,
 }
 
 impl BotStorage {
@@ -562,10 +568,10 @@ impl BotStorage {
     ) -> Result<Option<Receiver>> {
         let row = conn
             .query_row(
-                "SELECT r.digest,p.revision,p.config,p.signing_key FROM
-            (SELECT digest FROM watch_credentials WHERE routine_id=?1
+                "SELECT r.digest,p.revision,p.config,p.signing_key,r.is_draft FROM
+            (SELECT digest,0 AS is_draft FROM watch_credentials WHERE routine_id=?1
                AND (?3 OR NOT EXISTS(SELECT 1 FROM disconnected_watches WHERE routine_id=?1)) UNION ALL
-             SELECT digest FROM watch_setups WHERE id=?1 AND expires_at>?2 AND digest IS NOT NULL
+             SELECT digest,1 AS is_draft FROM watch_setups WHERE id=?1 AND expires_at>?2 AND digest IS NOT NULL
                AND (?3 OR EXISTS(SELECT 1 FROM watch_profiles WHERE id=?1))) r
              LEFT JOIN watch_profiles p ON p.id=?1",
                 params![id, now, matches!(sender, Sender::Local)],
@@ -575,15 +581,17 @@ impl BotStorage {
                         r.get(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get(3)?,
+                        r.get(4)?,
                     ))
                 },
             )
             .optional()?;
-        row.map(|(digest, revision, config, signing_key)| {
+        row.map(|(digest, revision, config, signing_key, is_draft)| {
             Ok(Receiver {
                 digest,
                 revision,
                 signing_key,
+                is_draft,
                 config: config
                     .map(|json| serde_json::from_str(&json))
                     .transpose()?
@@ -632,9 +640,9 @@ impl BotStorage {
             if revision != receiver.revision {
                 return Ok((Receipt::Unknown, false));
             }
-            let draft: bool = tx.query_row(
+            let draft = receiver.is_draft && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM watch_setups WHERE id=?1 AND expires_at>?2 AND digest=?3)",
-                params![id, now, receiver.digest], |r| r.get(0),
+                params![id, now, receiver.digest], |r| r.get::<_, bool>(0),
             )?;
             let enabled: Option<bool> = tx.query_row(
                 "SELECT b.enabled FROM watch_credentials c JOIN hook_bindings b
@@ -647,14 +655,14 @@ impl BotStorage {
             let result = if sample.matched {
                 admit(tx, id, &receiver.digest, key, fingerprint, data, now)?
             } else {
-                Receipt::Accepted
+                Receipt::Filtered
             };
-            let captured = draft && result == Receipt::Accepted;
+            let captured = draft && matches!(result, Receipt::Accepted | Receipt::Filtered);
             if captured {
                 save_sample(tx, &sample)?;
             } else if let Some(enabled) = enabled {
                 let (status, code) = match result {
-                    Receipt::Accepted if !sample.matched => ("filtered", 200),
+                    Receipt::Filtered => ("filtered", 200),
                     Receipt::Accepted if !enabled => ("paused", 200),
                     Receipt::Accepted => ("accepted", 200),
                     Receipt::Duplicate => ("duplicate", 200),

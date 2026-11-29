@@ -174,6 +174,7 @@ fn signed_senders_accept_the_original_bytes_and_enforce_their_timestamp() {
     for (name, config, key, fields, timestamped) in cases {
         assert!(valid(&config), "{name}");
         let receiver = Receiver {
+            is_draft: false,
             config,
             signing_key: Some(key.into()),
             digest: [0; 32],

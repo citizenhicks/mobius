@@ -2,7 +2,7 @@
 use super::payload::{preview, project};
 use super::verify;
 use crate::bots::BotStore;
-use crate::bots::watches::{Receipt, payload_digest};
+use crate::bots::watches::{Receipt, Receiver, payload_digest};
 use crate::server::transport::ConnectionContext;
 use crate::wire::{
     ReceiverAuth, ReceiverChallenge, ReceiverPreset, WatchSample, WebhookReceiverConfig,
@@ -186,7 +186,7 @@ async fn receive(
         }
         return Ok(empty(StatusCode::NOT_FOUND));
     }
-    let mut data = match normalize(&head.headers, &raw) {
+    let data = match normalize(&head.headers, &raw) {
         Ok(data) => data,
         Err(code) => return Ok(empty(code)),
     };
@@ -232,29 +232,26 @@ async fn receive(
         return Ok(empty(StatusCode::BAD_REQUEST));
     }
     let key = key.map(str::to_owned);
-    let matched = (cfg.events.is_empty() || cfg.events.iter().any(|s| s == event_name))
-        && cfg.matches.iter().all(|(p, v)| data.pointer(p) == Some(v));
-    let event_name = event_name.to_owned();
-    let fingerprint = payload_digest(&mut data);
-    let projected = project(cfg, data);
+    let headers_summary = verify::header(&head.headers, "content-type")
+        .and_then(|header| header.split(';').next())
+        .filter(|_| receiver.is_draft)
+        .map(|mime| format!("{mime} · {} bytes", raw.len()));
     let sample = WatchSample {
         setup_id: id.to_owned(),
-        event_name,
+        event_name: event_name.to_owned(),
         received_at: now,
-        headers_summary: verify::header(&head.headers, "content-type")
-            .and_then(|h| h.split(';').next())
-            .map(|mime| format!("{mime} · {} bytes", raw.len())),
-        preview: preview(&projected),
-        matched,
+        headers_summary,
+        preview: String::new(),
+        matched: false,
     };
+    // Keep JSON compaction and the SQLite transaction off the connection runtime.
     let result = tokio::task::spawn_blocking(move || {
-        bots.storage
-            .accept_verified(&receiver, key.as_deref(), fingerprint, projected, sample)
+        accept_delivery(&bots, &receiver, key.as_deref(), data, sample)
     })
     .await
     .map_err(|e| Error::Internal(e.to_string()))??;
     Ok(match result {
-        Receipt::Accepted if !matched => body(json!({"ignored":true}).to_string(), true),
+        Receipt::Filtered => body(r#"{"ignored":true}"#.to_owned(), true),
         Receipt::Accepted | Receipt::Duplicate => empty(StatusCode::OK),
         Receipt::Unknown => empty(StatusCode::NOT_FOUND),
         Receipt::Conflict => empty(StatusCode::CONFLICT),
@@ -330,27 +327,56 @@ pub(in crate::server) fn emit(
     if event.len() > 256 {
         return Err(Error::Invalid("Event name exceeds 256 bytes".into()));
     }
-    let matched = (config.events.is_empty() || config.events.contains(&event))
-        && config
-            .matches
-            .iter()
-            .all(|(p, v)| data.pointer(p) == Some(v));
-    let mut data = data;
-    let fingerprint = payload_digest(&mut data);
-    let data = project(config, data);
     let sample = WatchSample {
         setup_id: id.to_owned(),
         event_name: event,
         headers_summary: None,
-        preview: preview(&data),
+        preview: String::new(),
         received_at: now,
-        matched,
+        matched: false,
     };
-    let result = bots
-        .storage
-        .accept_verified(&receiver, Some(key), fingerprint, data, sample)?;
-    if !matches!(result, Receipt::Accepted | Receipt::Duplicate) {
+    let result = accept_delivery(bots, &receiver, Some(key), data, sample)?;
+    if !matches!(
+        result,
+        Receipt::Accepted | Receipt::Filtered | Receipt::Duplicate
+    ) {
         return Err(Error::Invalid(format!("Watch delivery failed: {result:?}")));
     }
     Ok(())
+}
+
+fn accept_delivery(
+    bots: &BotStore,
+    receiver: &Receiver,
+    key: Option<&str>,
+    mut data: Value,
+    mut sample: WatchSample,
+) -> Result<Receipt> {
+    let config = &receiver.config;
+    sample.matched = (config.events.is_empty() || config.events.contains(&sample.event_name))
+        && config
+            .matches
+            .iter()
+            .all(|(path, value)| data.pointer(path) == Some(value));
+    // Only a draft has an inspector. A draft may become saved during receipt processing,
+    // but a saved receiver cannot become a draft with the same identity.
+    let keep_data = sample.matched || receiver.is_draft;
+    if keep_data {
+        data.sort_all_objects();
+    }
+    let fingerprint = if sample.matched && key.is_some() {
+        payload_digest(&data)?
+    } else {
+        [0; 32]
+    };
+    let projected = if keep_data {
+        project(config, data)
+    } else {
+        Value::Null
+    };
+    if receiver.is_draft {
+        sample.preview = preview(&projected);
+    }
+    bots.storage
+        .accept_verified(receiver, key, fingerprint, projected, sample)
 }

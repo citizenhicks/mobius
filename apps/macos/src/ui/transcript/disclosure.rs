@@ -549,6 +549,14 @@ impl Workspace {
         let body = self.disclosure_shows(&id).then(|| {
             if diff {
                 self.inline_diff(&id, &block.text, scope, cx)
+            } else if block.format == FrontendBlockFormat::Markdown {
+                self.transcript_markdown(
+                    SharedString::from(format!("{id}:output")),
+                    event_detail(block),
+                    session,
+                    cx,
+                )
+                .into_any_element()
             } else {
                 output_body(&id, event_detail(block), &p)
             }

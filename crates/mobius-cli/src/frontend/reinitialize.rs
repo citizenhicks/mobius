@@ -1,5 +1,6 @@
 //! Confirmation before replacing existing gateway state.
 
+use crate::frontend::terminal::redraw_screen;
 use std::path::Path;
 
 use mobius::Result;
@@ -16,7 +17,7 @@ use super::theme::{Role, current};
 /// Returns an error if validation or an operation required by this function fails.
 pub async fn confirm(state_dir: &Path) -> Result<bool> {
     let (_guard, mut terminal) = open_screen()?;
-    terminal.clear()?;
+    redraw_screen(&mut terminal)?;
     let mut dirty = true;
     loop {
         if dirty {

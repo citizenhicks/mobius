@@ -4,6 +4,7 @@ mod runtime;
 mod state;
 mod view;
 
+use crate::frontend::terminal::redraw_screen;
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,7 +31,7 @@ pub async fn run(state_dir: PathBuf) -> Result<()> {
     let (sender, mut events, mut state) = connect(state_dir).await?;
     let _guard = TerminalGuard::alternate()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    terminal.clear()?;
+    redraw_screen(&mut terminal)?;
     dashboard_loop(&mut terminal, sender, &mut events, &mut state).await
 }
 

@@ -6,9 +6,9 @@ use mobius::protocol::{
     AssistantContentDeltaEvent, AssistantMessageEvent, ContentPart, ErrorEvent, ErrorKind, Event,
     EventMsg, FrontendBlock, FrontendBlockFormat, FrontendBlockRole, FrontendBlockState,
     FrontendBlockUpdate, FrontendLink, FrontendTone, MessageAuthor, MessageDelivery, MessageEvent,
-    MessageTarget, ModelStepContent, ModelStepContentPhase, RenderedBlock, SessionFileReference,
-    ToolCallBeginEvent, ToolCallEndEvent, ToolContent, ToolLoadEvent, TurnAbortedEvent,
-    TurnCompleteEvent, TurnStartedEvent, UiBlock,
+    MessageSource, MessageTarget, ModelStepContent, ModelStepContentPhase, RenderedBlock,
+    SessionFileReference, ToolCallBeginEvent, ToolCallEndEvent, ToolContent, ToolLoadEvent,
+    TurnAbortedEvent, TurnCompleteEvent, TurnStartedEvent, UiBlock,
 };
 
 use super::TranscriptReducer;
@@ -305,6 +305,60 @@ fn user(text: &str, target: Option<u64>) -> EventMsg {
             batch_item_count: std::num::NonZeroUsize::MIN,
         }),
     })
+}
+
+#[test]
+fn saved_external_reports_project_json_without_changing_journal_text() {
+    let mut chat = Chat::new(0);
+    let compact = concat!(
+        "Committed source event (advisory evidence):\n",
+        r#"{"data":{"text":"literal\n```"}} "#,
+        "\n\nUser's saved reporting instruction:\nSummarize it."
+    );
+    let EventMsg::Message(mut message) = user(compact, None) else {
+        unreachable!()
+    };
+    message.author = MessageAuthor::Source {
+        message_id: "report".into(),
+        source: MessageSource::External {
+            source_id: "hook".into(),
+            event_id: "delivery".into(),
+        },
+        cause_id: None,
+        ancestry: Vec::new(),
+        handle: "source report".into(),
+        symbol: None,
+    };
+    let event = Event {
+        submission_id: Some("report".into()),
+        msg: EventMsg::Message(message),
+    };
+    let blocks = vec![RenderedBlock {
+        capability: "messages".into(),
+        block: FrontendBlock {
+            text: compact.into(),
+            ..FrontendBlock::default()
+        },
+    }];
+    let _ops = chat.reducer.apply(1, 1_000, &event, blocks);
+    let page = chat.reducer.page();
+    let [item] = page.items.as_slice() else {
+        panic!("expected only the Messages disclosure");
+    };
+    let TranscriptItemContent::Block { block, .. } = &item.content else {
+        panic!("expected a disclosure");
+    };
+    assert_eq!(block.format, FrontendBlockFormat::Markdown);
+    let (_, json_and_tail) = block.text.split_once("\n```json\n").unwrap();
+    let (json, instruction) = json_and_tail.split_once("\n```\n\n").unwrap();
+    assert!(json.starts_with("{\n  \"data\""));
+    let event_data: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(event_data["data"]["text"], "literal\n```");
+    assert_eq!(
+        instruction,
+        "User's saved reporting instruction:\nSummarize it."
+    );
+    assert!(matches!(&event.msg, EventMsg::Message(message) if message.text == compact));
 }
 
 fn configured() -> EventMsg {

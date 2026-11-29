@@ -189,6 +189,9 @@ impl ClientView {
         writer: &mut (impl AsyncWrite + Unpin),
         catalog: SessionCatalogUpdate,
     ) -> Result<()> {
+        if self.skip.contains(&ReadySection::Sessions) {
+            return Ok(());
+        }
         let previous = self.sessions.take();
         let held = previous.as_deref().unwrap_or_default();
         let unchanged = unchanged_positions(held, &catalog.sessions);

@@ -11,9 +11,10 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::SelectState;
 use mobius_gateway::wire::{
-    HookKind, HookSelector, HookSource, Routine, RoutineAction, RoutineBinding, RoutineDestination,
-    RoutineSchedule, RoutineScheduleKind,
+    HookKind, HookSelector, HookSource, ReceiverPreset, Routine, RoutineAction, RoutineBinding,
+    RoutineDestination, RoutineSchedule, RoutineScheduleKind,
 };
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
@@ -52,7 +53,7 @@ pub(in crate::ui) struct RoutineForm {
     pub(super) preparing_watch: bool,
     pub(super) watch_source: Option<usize>,
     pub(super) watch_origin: Option<String>,
-    pub(super) watch_presets: std::sync::Arc<[mobius_gateway::wire::ReceiverPreset]>,
+    pub(super) watch_presets: Arc<[ReceiverPreset]>,
     pub(super) prepare_task: Option<gpui::Task<()>>,
     pub(super) mode: Mode,
     pub(super) unit: usize,
@@ -367,12 +368,12 @@ pub(super) fn edited_bindings(
 }
 
 impl RoutineForm {
-    pub(super) fn selector(&self, bot_id: &std::sync::Arc<str>, cx: &App) -> Option<HookSelector> {
+    pub(super) fn selector(&self, bot_id: &Arc<str>, cx: &App) -> Option<HookSelector> {
         if self.watch {
             let name = text(&self.inputs.event, cx);
             return (!name.is_empty() && name.len() <= 128).then(|| HookSelector::Event {
                 source: HookSource::Bot {
-                    bot_id: std::sync::Arc::clone(bot_id),
+                    bot_id: Arc::clone(bot_id),
                 },
                 kind: HookKind::CustomReceived,
                 routine_outcome: None,

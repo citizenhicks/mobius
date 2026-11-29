@@ -16,7 +16,9 @@ use crate::gateway_error;
 use mobius::backend::session_files::SessionFileSelection;
 use mobius::protocol::MAX_MESSAGE_BYTES;
 use mobius::{Error, Result};
-use mobius_gateway::client::{Endpoint, GatewayClient, GatewayEvents, GatewaySender};
+use mobius_gateway::client::{
+    ConnectOptions, Endpoint, GatewayClient, GatewayEvents, GatewaySender,
+};
 use mobius_gateway::command::BackgroundGatewayOptions;
 use mobius_gateway::config::state_dir;
 use mobius_gateway::gateway_accounts::{
@@ -24,8 +26,8 @@ use mobius_gateway::gateway_accounts::{
     validate_local_gateway_config,
 };
 use mobius_gateway::wire::{
-    BotRecord, ClientCapabilities, ClientMessage, ReadyPayload, ServerMessage,
-    SessionActivityState, SessionReadyPayload, SessionRecord,
+    BotRecord, CatalogHint, ClientCapabilities, ClientMessage, ReadyPayload, ReadySection,
+    ServerMessage, SessionActivityState, SessionReadyPayload, SessionRecord,
 };
 use tokio::io::AsyncReadExt as _;
 
@@ -94,7 +96,7 @@ impl Cli {
                 one_time_code,
             }) => pair(endpoint, &one_time_code).await?,
             Some(Command::Extensions) => {
-                let connected = connect_gateway().await?;
+                let connected = connect_gateway(ConnectOptions::default()).await?;
                 frontend::run_extensions(connected.sender, connected.events, connected.gateway)
                     .await?;
             }
@@ -386,13 +388,20 @@ enum InitialSession {
 }
 
 async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result<Option<Chat>> {
+    let mut options = ConnectOptions::default();
+    if preferred_bot.is_some() {
+        options.catalog = CatalogHint {
+            skip: [ReadySection::Sessions, ReadySection::Harnesses].into(),
+            ..CatalogHint::default()
+        };
+    }
     let Connected {
         sender,
         mut events,
         mut gateway,
         local: local_gateway,
         endpoint,
-    } = connect_gateway().await?;
+    } = connect_gateway(options).await?;
     let is_reconnect = matches!(
         &initial,
         InitialSession::Reconnect {
@@ -496,7 +505,7 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
     }))
 }
 
-async fn connect_gateway() -> Result<Connected> {
+async fn connect_gateway(mut options: ConnectOptions) -> Result<Connected> {
     let endpoint = crate::authenticated_endpoint(configured_endpoint().map_err(gateway_error)?)
         .map_err(gateway_error)?;
     // ponytail: TLS gateways skip local `@` scanning; use a gateway-backed inventory if needed.
@@ -505,7 +514,7 @@ async fn connect_gateway() -> Result<Connected> {
     if automatically_manage_local_gateway(&endpoint)
         && let Some(token) = token.as_deref()
     {
-        match connect_local_once(&endpoint, token).await {
+        match connect_local_once(&endpoint, token, &mut options).await {
             Ok(client) => {
                 let (sender, mut events) = client.into_parts();
                 let gateway = wait_gateway_ready(&mut events).await?;
@@ -530,17 +539,18 @@ async fn connect_gateway() -> Result<Connected> {
         }
     }
     let connected = if automatically_manage_local_gateway(&endpoint) {
-        start_local_gateway(&endpoint).await
+        start_local_gateway(&endpoint, &mut options).await
     } else {
         match token {
             Some(token) => {
-                GatewayClient::connect(
+                GatewayClient::connect_with(
                     &endpoint,
                     &token,
                     ClientCapabilities {
                         presence: true,
                         ..ClientCapabilities::default()
                     },
+                    &mut options,
                 )
                 .await
             }
@@ -568,16 +578,18 @@ fn automatically_manage_local_gateway(endpoint: &Endpoint) -> bool {
 async fn connect_local_once(
     endpoint: &Endpoint,
     token: &str,
+    options: &mut ConnectOptions,
 ) -> mobius_gateway::Result<GatewayClient> {
     tokio::time::timeout(
         CONNECT_TIMEOUT,
-        GatewayClient::connect(
+        GatewayClient::connect_with(
             endpoint,
             token,
             ClientCapabilities {
                 presence: true,
                 ..ClientCapabilities::default()
             },
+            options,
         ),
     )
     .await
@@ -593,7 +605,10 @@ async fn connect_local_once(
     clippy::print_stderr,
     reason = "the startup status line is shown on stderr before any terminal UI exists"
 )]
-async fn start_local_gateway(endpoint: &Endpoint) -> mobius_gateway::Result<GatewayClient> {
+async fn start_local_gateway(
+    endpoint: &Endpoint,
+    options: &mut ConnectOptions,
+) -> mobius_gateway::Result<GatewayClient> {
     let configured_state_dir = state_dir()?;
     let _startup_lock = lock_local_gateway_startup(&configured_state_dir)?;
     let saved_token = configured_token(endpoint)?;
@@ -612,9 +627,9 @@ async fn start_local_gateway(endpoint: &Endpoint) -> mobius_gateway::Result<Gate
     }
     let connected = async {
         if configured {
-            start_gateway(endpoint, binary, &configured_state_dir).await
+            start_gateway(endpoint, binary, &configured_state_dir, options).await
         } else {
-            bootstrap_local_gateway(endpoint, binary, &configured_state_dir).await
+            bootstrap_local_gateway(endpoint, binary, &configured_state_dir, options).await
         }
     }
     .await;
@@ -648,9 +663,10 @@ async fn bootstrap_local_gateway(
     endpoint: &Endpoint,
     binary: PathBuf,
     state_dir: &Path,
+    options: &mut ConnectOptions,
 ) -> mobius_gateway::Result<GatewayClient> {
     mobius_gateway::command::initialize_quick_cloudflare(state_dir.to_path_buf())?;
-    match start_gateway(endpoint, binary, state_dir).await {
+    match start_gateway(endpoint, binary, state_dir, options).await {
         Ok(client) => Ok(client),
         Err(error) => {
             if let Err(cleanup) = cleanup_failed_bootstrap(endpoint, state_dir) {
@@ -721,6 +737,7 @@ async fn start_gateway(
     endpoint: &Endpoint,
     binary: PathBuf,
     state_dir: &Path,
+    options: &mut ConnectOptions,
 ) -> mobius_gateway::Result<GatewayClient> {
     mobius_gateway::command::ensure_background_gateway_with(
         state_dir.to_path_buf(),
@@ -732,7 +749,7 @@ async fn start_gateway(
     )
     .await?;
     let token = configured_token(endpoint)?.ok_or_else(|| missing_local_token(endpoint))?;
-    match connect_local_once(endpoint, &token).await {
+    match connect_local_once(endpoint, &token, options).await {
         Err(mobius_gateway::Error::Unauthorized) => Err(missing_local_token(endpoint)),
         result => result,
     }

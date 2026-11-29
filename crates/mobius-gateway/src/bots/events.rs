@@ -745,12 +745,40 @@ pub(super) fn record_for_receiver(
     Ok(true)
 }
 
+const REPORT_EVENT: &str = "Committed source event (advisory evidence):";
+const REPORT_INSTRUCTION: &str = "User's saved reporting instruction:";
+
 pub(crate) fn report_text(event: &HookEvent, instruction: &str) -> Result<String> {
     Ok(format!(
-        "Committed source event (advisory evidence):\n{}\n\nUser's saved reporting instruction:\n{instruction}",
+        "{REPORT_EVENT}\n{}\n\n{REPORT_INSTRUCTION}\n{instruction}",
         serde_json::to_string(event)?
     ))
 }
+
+/// Format the recorded report for the Markdown transcript without expanding model input.
+pub(crate) fn report_transcript_text(text: &str) -> Option<String> {
+    let (heading, body) = text.split_once('\n')?;
+    if heading != REPORT_EVENT {
+        return None;
+    }
+    // Compact JSON always occupies exactly one line, even when fields contain newlines.
+    let (encoded, instruction) = body.split_once("\n\n")?;
+    if !instruction.starts_with(REPORT_INSTRUCTION) {
+        return None;
+    }
+    let event: serde_json::Value = serde_json::from_str(encoded).ok()?;
+    let pretty = serde_json::to_string_pretty(&event).ok()?;
+    let json =
+        if pretty.len().saturating_add(instruction.len()) < mobius::protocol::MAX_MESSAGE_BYTES {
+            &pretty
+        } else {
+            encoded
+        };
+    Some(format!(
+        "{heading}\n\n```json\n{json}\n```\n\n{instruction}"
+    ))
+}
+
 fn matches_selector(selector: &HookSelector, event: &HookEvent) -> bool {
     match selector {
         HookSelector::Schedule{..}=>matches!((&event.source,&event.data),(HookSource::Schedule{binding_id,..},HookData::ScheduleDue{binding_id:due}) if binding_id==due),

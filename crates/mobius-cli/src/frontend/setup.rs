@@ -1,5 +1,6 @@
 //! Gateway-native provider login and Bot setup wizard.
 
+use crate::frontend::terminal::redraw_screen;
 pub(in crate::frontend) use state::step_setting;
 mod form;
 mod runtime;
@@ -54,7 +55,7 @@ pub(in crate::frontend) async fn run_bot(
         (**runtime::mobius_composition(bot)?).clone(), // rules-allow: setup edits a snapshot while events update the gateway payload
         SaveTarget::Bot,
     )?;
-    terminal.clear()?;
+    redraw_screen(terminal)?;
 
     while edit(terminal, &mut state, sender, events, gateway).await? {
         match apply(terminal, &mut state, sender, events, gateway, bot_id).await {
@@ -115,7 +116,7 @@ async fn login(
     events: &mut GatewayEvents,
     gateway: &mut ReadyPayload,
 ) -> Result<bool> {
-    terminal.clear()?;
+    redraw_screen(terminal)?;
     while edit(terminal, &mut state, sender, events, gateway).await? {
         match apply_gateway(terminal, &mut state, sender, events, gateway).await {
             Ok(()) => return Ok(true),

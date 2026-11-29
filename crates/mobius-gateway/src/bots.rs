@@ -7,8 +7,8 @@ pub(crate) mod watches;
 #[cfg(test)]
 pub(crate) use events::event_selector;
 pub(crate) use events::{
-    MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, stable_id,
-    subscription_source,
+    MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, report_transcript_text,
+    stable_id, subscription_source,
 };
 
 use std::collections::BTreeSet;

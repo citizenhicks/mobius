@@ -52,12 +52,13 @@ fn menu<T: Copy + PartialEq + 'static>(
     set: fn(&mut RoutineForm, T),
     cx: &App,
 ) -> AnyElement {
-    let mut label = String::new();
+    let mut label = SharedString::default();
     let items = options
         .into_iter()
         .map(|(value, text)| {
+            let text = SharedString::from(text);
             if value == current {
-                label.clone_from(&text);
+                label = SharedString::clone(&text);
             }
             MenuChoice::new(
                 text,
@@ -336,18 +337,21 @@ fn routine_rows(
         )
     }));
     destinations.push((RoutineDestination::Run, "Start a separate run".to_owned()));
-    let mut current = "Reply in saved chat".to_owned();
+    let mut current = SharedString::from("Reply in saved chat");
     let choices = destinations
         .into_iter()
         .map(|(dest, label)| {
             let selected = dest == f.answer_in;
+            let label = SharedString::from(label);
             if selected {
-                current.clone_from(&label);
+                current = SharedString::clone(&label);
             }
             MenuChoice::new(
                 label,
                 selected,
-                edit(form, move |f, _: &ClickEvent| f.answer_in.clone_from(&dest)),
+                edit(form, move |f, _: &ClickEvent| {
+                    f.answer_in = dest.clone(); // rules-allow: the menu can be reused after the draft takes its destination
+                }),
             )
         })
         .collect();

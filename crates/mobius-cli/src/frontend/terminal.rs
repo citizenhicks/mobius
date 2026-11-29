@@ -99,6 +99,12 @@ pub(super) fn borrow_line<'a>(line: &'a Line<'_>) -> Line<'a> {
 /// The alternate-screen terminal every full-screen view draws on.
 pub(super) type Screen = Terminal<CrosstermBackend<io::Stdout>>;
 
+/// Clear and redraw the full viewport without querying the cursor while input is being read.
+pub(super) fn redraw_screen(terminal: &mut Screen) -> Result<()> {
+    terminal.resize(terminal.size()?.into())?;
+    Ok(())
+}
+
 /// Opens a full-screen view without mouse capture, so the terminal keeps native text selection.
 pub(super) fn open_screen() -> Result<(TerminalGuard, Screen)> {
     let mut guard = TerminalGuard::alternate()?;

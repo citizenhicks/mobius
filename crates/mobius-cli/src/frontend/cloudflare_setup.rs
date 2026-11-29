@@ -1,6 +1,7 @@
 //! First-run setup for account-free or stable Cloudflare Tunnel exposure.
 
 use crate::frontend::terminal::masked_credential as masked_token;
+use crate::frontend::terminal::redraw_screen;
 
 use mobius::{Error, Result};
 use mobius_gateway::config::{
@@ -104,7 +105,7 @@ fn configuration_error(error: mobius_gateway::Error) -> Error {
 pub async fn run() -> Result<Option<CloudflareInit>> {
     let (_guard, mut terminal) = open_screen()?;
     let mut state = State::new();
-    terminal.clear()?;
+    redraw_screen(&mut terminal)?;
     let mut dirty = true;
     loop {
         if dirty {

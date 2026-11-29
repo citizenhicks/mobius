@@ -1,6 +1,6 @@
 """Exercise the real gateway dashboard and provider editor in an isolated tmux terminal.
 
-Usage: python3 gateway_settings.py <empty evidence directory> <directory containing mobius-gateway>
+Usage: python3 gateway_settings.py <empty evidence directory> <directory containing mobius and mobius-gateway>
 Requires Python 3.11+ and tmux. All provider addresses and credentials belong to this fixture.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shlex
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -174,12 +175,39 @@ def provider_models(ui, config, calls):
         time.sleep(.03)
 
 
+def automation_navigation(ui, state, cli):
+    task = ui.root / "automation-test.txt"
+    task.write_text("Seed a chat for the automation navigation test.")
+    with (ui.root / "seed.log").open("w") as log:
+        subprocess.run([cli, "run", "mobius", task], cwd=ui.root, env=ui.env,
+                       check=True, timeout=30, stdout=log, stderr=subprocess.STDOUT)
+    with sqlite3.connect(f"file:{state}/checkpoints.sqlite3?mode=ro", uri=True) as db:
+        [(session,)] = db.execute(
+            "SELECT session_id FROM sessions WHERE first_user_message = ?", (task.read_text(),)
+        ).fetchall()
+    ui.launch("resume", session)
+    ui.wait("/ commands")
+    ui.type("/bot")
+    ui.key("Enter")
+    ui.wait("Load automations complete.")
+    ui.key(*["Down"] * 5, "Enter")
+    ui.wait("n new · enter open · e edit · space enable")
+    ui.key("n")
+    ui.wait("Create automation")
+    ui.close()
+
+
 def main(root, binaries):
     os.umask(0o077)
     state, binary, env, _, port = bootstrap(root, binaries)
     env.update(HOME=str(root), TERM="xterm-256color")
     with tempfile.TemporaryDirectory(prefix="mobius-ui-", dir="/tmp") as socket_dir, (root / "gateway.log").open("w") as log:
         ui = Terminal(Path(socket_dir) / "tmux.sock", env, root, binary)
+        project = root / "project"
+        project.mkdir()
+        cli = binaries / "mobius"
+        cli_ui = Terminal(ui.socket_path, env, project, str(cli))
+        cli_ui.trace = ui.trace
         gateway = subprocess.Popen([binary, "serve"], env=env, cwd=root, stdout=log, stderr=log)
         upstream = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
         upstream.calls = []
@@ -199,6 +227,8 @@ def main(root, binaries):
                 return tomllib.loads((state / "gateway.toml").read_text())
             settings(ui, config)
             provider_models(ui, config, upstream.calls)
+            ui.close()
+            automation_navigation(cli_ui, state, cli)
         finally:
             upstream.shutdown()
             upstream.server_close()
@@ -206,11 +236,13 @@ def main(root, binaries):
             ui.command("kill-server", check=False)
             gateway.terminate()
             gateway.wait(timeout=10)
-            with open(binary, "rb") as source:
-                digest = hashlib.file_digest(source, "sha256").hexdigest()
-            evidence = {"binary": binary, "sha256": digest, "actions": ui.trace}
+            hashes = {}
+            for path in (Path(binary), cli):
+                with path.open("rb") as source:
+                    hashes[str(path)] = hashlib.file_digest(source, "sha256").hexdigest()
+            evidence = {"sha256": hashes, "actions": ui.trace}
             (root / "terminal-trace.json").write_text(json.dumps(evidence, indent=2))
-    print("Passed gateway settings and provider model groups")
+    print("Passed gateway settings, provider model groups, and chat automation navigation")
 
 
 if __name__ == "__main__":

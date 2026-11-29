@@ -463,6 +463,8 @@ pub enum FrontendBlockFormat {
     /// Selects the plain text case.
     #[default]
     PlainText,
+    /// Displays Markdown in the block’s details.
+    Markdown,
     /// Selects the unified diff case.
     UnifiedDiff,
     /// Displays a generated image or its pending placeholder.
