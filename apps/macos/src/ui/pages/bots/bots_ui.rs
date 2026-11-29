@@ -14,8 +14,6 @@ pub(in crate::ui) struct BotsUi {
     pub(super) pending: BTreeMap<Arc<str>, Pending>,
     /// How many rows a "Show more" list shows, by list key.
     pub(super) shown: BTreeMap<SharedString, usize>,
-    /// Capabilities whose settings the user collapsed, by scope and feature.
-    pub(super) collapsed: BTreeSet<SharedString>,
 }
 
 /// A gateway request whose answer changes what a Bots page shows.

@@ -11,10 +11,7 @@ use crate::ui::primitives::{
 use crate::ui::router::{AgentSection, PageTab};
 use crate::ui::theme::Accent;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    AnyElement, Context, Div, IntoElement as _, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, div, px,
-};
+use gpui::{Context, Div, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px};
 use gpui_component::input::NumberInput;
 use mobius_gateway::wire::{AgentComposition, BotShape, HarnessKind, ProviderTint};
 use std::rc::Rc;
@@ -23,9 +20,8 @@ use std::sync::Arc;
 /// The system prompt editor's height, or its minimum when it fills the page.
 const PROMPT_HEIGHT: Pixels = px(240.);
 
-/// Picker surfaces: a settings page, and the chat side tab.
+/// Model picker for the settings page, wherever the page is presented.
 pub(super) const PAGE: &str = "agent-page";
-pub(super) const TAB: &str = "agent-tab";
 
 impl Workspace {
     /// A Bot settings or agent defaults page: one section; status and Save are page actions.
@@ -49,12 +45,21 @@ impl Workspace {
         };
         let header = PageHeader::new(section.label()).subtitle(subtitle);
         let fill = section == AgentSection::Prompt;
-        page(
+        let body = page(
             SharedString::from(format!("agent:{}:{}", scope.key(), section.label())),
             header,
         )
-        .fill(fill)
-        .child(self.agent_settings_sections(PAGE, &Rc::new(scope), &[section], window, cx))
+        .fill(fill);
+        if !self.bots.drafts.contains_key(&scope) {
+            return body.child(self.agent_unavailable(&scope));
+        }
+        let scope = Rc::new(scope);
+        match section {
+            AgentSection::Identity => body.child(self.identity_section(&scope, window, cx)),
+            AgentSection::Prompt => body.child(self.prompt_section(&scope, fill)),
+            AgentSection::Model => body.child(self.model_section(PAGE, &scope, cx)),
+            AgentSection::Capabilities => body.children(self.capability_cards(&scope, cx)),
+        }
     }
 
     /// Agent defaults' landing page: one card per section, then one per capability.
@@ -123,55 +128,6 @@ impl Workspace {
             grid = grid.card(card);
         }
         grid
-    }
-
-    /// The agent settings as a self-contained body; its tab toolbar carries status and Save.
-    pub(in crate::ui) fn agent_settings_body(
-        &mut self,
-        scope: AgentScope,
-        sections: &[AgentSection],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.ensure_draft(&scope, window, cx);
-        self.agent_settings_sections(TAB, &Rc::new(scope), sections, window, cx)
-    }
-
-    /// `surface` names where the sections show, so a picker opens only there; its pickers
-    /// share `scope`.
-    fn agent_settings_sections(
-        &self,
-        surface: &'static str,
-        scope: &Rc<AgentScope>,
-        sections: &[AgentSection],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.bots.drafts.contains_key(scope.as_ref()) {
-            return self.agent_unavailable(scope).into_any_element();
-        }
-        let fill = sections == [AgentSection::Prompt];
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(space::L)
-            .when(fill, |body| body.flex_1().min_h_0());
-        for section in sections {
-            let content = match section {
-                AgentSection::Identity => self.identity_section(scope, window, cx),
-                AgentSection::Prompt => self.prompt_section(scope, fill),
-                AgentSection::Model => self.model_section(surface, scope, cx),
-                AgentSection::Capabilities => self.capabilities_section(surface, scope, cx),
-            };
-            body = body.child(if sections.len() > 1 {
-                Section::new(section.label())
-                    .child(content)
-                    .into_any_element()
-            } else {
-                content.into_any_element()
-            });
-        }
-        body.into_any_element()
     }
 
     pub(super) fn agent_unavailable(&self, scope: &AgentScope) -> EmptyState {

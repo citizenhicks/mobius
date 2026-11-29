@@ -165,7 +165,7 @@ impl Workspace {
             ChatAction::Bot => {
                 if let Some(session) = &self.client.state.session {
                     let bot = Arc::clone(&session.session.context.owner_id);
-                    self.open_chat_detail(crate::ui::chat::ChatDetail::Bot(bot), window, cx);
+                    self.open_bot_settings_tab(bot, cx);
                 }
             }
             ChatAction::Computer => self.open_computer(window, cx),

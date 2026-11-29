@@ -376,8 +376,35 @@ impl Workspace {
                 ),
                 cx,
             ),
+            TabContent::BotSettings { bot, page } => {
+                let (header, body) = if let Some(route) = page {
+                    self.render_route(route.clone(), window, cx) // rules-allow: the tab retains its route while it renders
+                } else {
+                    let (header, body) = self.bot_settings_page(bot, window, cx).into_parts();
+                    (Some(header), body)
+                };
+                let actions =
+                    self.agent_status_actions(&pages::bots::AgentScope::Bot(Arc::clone(bot)), cx);
+                let bar = toolbar()
+                    .when(page.is_some(), |bar| {
+                        bar.child(
+                            toolbar_button(
+                                "bot-settings-back",
+                                "Back to Bot settings",
+                                back_icon(cx),
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_bot_tab_page(None, cx);
+                            })),
+                        )
+                    })
+                    .children(header)
+                    .children(actions);
+                document(bar, body, cx)
+            }
             TabContent::Detail { detail, .. } => {
-                let body = self.detail_tab_body(detail, window, cx);
+                let body = self.detail_tab_body(detail, cx);
                 let actions = self.detail_tab_actions(detail, cx);
                 document(
                     (!actions.is_empty()).then(|| toolbar().child(spacer()).children(actions)),

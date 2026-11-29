@@ -54,8 +54,8 @@ use primitives::{
     text_field, text_tooltip, textarea, toggle, toolbar_button, unavailable, width, workspace_item,
 };
 use router::{
-    AgentSection, GatewayPage, GatewayRef, PageTab, ProviderPart, SettingsPage, activate_page,
-    host, is_cloud, selected_after_close,
+    GatewayPage, GatewayRef, PageTab, ProviderPart, SettingsPage, activate_page, host, is_cloud,
+    selected_after_close,
 };
 use runtime::LinkTone;
 use std::collections::BTreeMap;
@@ -94,7 +94,12 @@ enum TabContent {
     Browser,
     /// The remote gateway's desktop, rendered by stock noVNC in its own CEF page.
     Desktop,
-    /// A chat's Bot settings or widget content, opened from its pill.
+    /// A Bot’s settings in this chat, optionally drilled into a tile.
+    BotSettings {
+        bot: Arc<str>,
+        page: Option<PageTab>,
+    },
+    /// A chat's attention or widget content, opened from its pill.
     Detail {
         detail: chat::ChatDetail,
         glyph: &'static str,

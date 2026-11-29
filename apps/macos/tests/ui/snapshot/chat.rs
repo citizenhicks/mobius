@@ -263,7 +263,14 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         open_chat(this, window, cx);
         Workspace::when_chat_ready(window, cx, |this, window, cx| {
             if let Some(id) = bot_tab(this, window, cx) {
-                this.snapshot_agent_model_picker(&Rc::new(AgentScope::Bot(id)), true, cx);
+                this.set_bot_tab_page(
+                    Some(PageTab::BotSettings(
+                        Arc::clone(&id),
+                        crate::ui::router::AgentSection::Model,
+                    )),
+                    cx,
+                );
+                this.snapshot_agent_model_picker(&Rc::new(AgentScope::Bot(id)), cx);
             }
         });
     }),
@@ -684,11 +691,11 @@ pub(super) const CLICKS: &[&str] = &[
 /// Opens the chat's Bot settings in a side tab beside the composer.
 fn bot_tab(
     this: &mut Workspace,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Arc<str>> {
     let id = Arc::clone(&this.composer_bot()?.id);
-    this.open_chat_detail(ChatDetail::Bot(Arc::clone(&id)), window, cx);
+    this.open_bot_settings_tab(Arc::clone(&id), cx);
     Some(id)
 }
 

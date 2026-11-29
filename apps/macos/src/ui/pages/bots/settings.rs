@@ -494,16 +494,11 @@ impl Workspace {
     pub(in crate::ui) fn snapshot_agent_model_picker(
         &mut self,
         scope: &Rc<AgentScope>,
-        tab: bool,
+
         cx: &mut Context<Self>,
     ) {
-        let surface = if tab {
-            super::sections::TAB
-        } else {
-            super::sections::PAGE
-        };
         let target = crate::ui::chat::ModelTarget::Draft(Rc::clone(scope));
-        self.snapshot_model_picker(surface, target, cx);
+        self.snapshot_model_picker(super::sections::PAGE, target, cx);
     }
 
     /// Opens the Voice capability's model picker on the settings page, on its list when `list`.
@@ -559,6 +554,7 @@ impl Workspace {
         &mut self,
         scope: &Rc<AgentScope>,
         list: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(gateway) = self.client.state.gateway.as_ref() else {
@@ -578,13 +574,19 @@ impl Workspace {
         let Some((feature, setting)) = found else {
             return;
         };
-        let key = format!("{}:{}", scope.key(), feature.id);
+        let page = crate::ui::router::PageTab::Capability {
+            bot: match scope.as_ref() {
+                AgentScope::Bot(id) => Some(Arc::clone(id)),
+                AgentScope::Defaults => None,
+            },
+            feature: feature.id.clone(), // rules-allow: navigation and the model picker retain separate route IDs
+        };
         let target = crate::ui::chat::ModelTarget::Setting {
             scope: Rc::clone(scope),
             feature: feature.id.clone(), // rules-allow: the picker target owns the IDs it names
             setting: setting.id.clone(), // rules-allow: the picker target owns the IDs it names
         };
-        self.bots.collapsed.remove(key.as_str());
+        self.open_page(page, window, cx);
         self.snapshot_model_picker(super::sections::PAGE, target, cx);
         self.show_models(list, cx);
     }

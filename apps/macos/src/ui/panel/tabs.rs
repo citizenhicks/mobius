@@ -19,11 +19,12 @@ impl ContentTab {
             TabContent::Routine(_) => "hi.workflowSquare01",
             TabContent::Launcher => "hi.plus",
             TabContent::File(_) => FileKind::for_name(&self.title).glyph,
-            TabContent::Terminal(_) => "hi.terminalWindow",
+            TabContent::Terminal(_) => TerminalDoc::GLYPH,
             TabContent::AgentBrowser => agent_browser::GLYPH,
             TabContent::Browser if self.id.starts_with("browser:chat:") => desktop::GLYPH,
             TabContent::Browser => browser::GLYPH,
             TabContent::Desktop => desktop::GLYPH,
+            TabContent::BotSettings { .. } => "bot.face",
             TabContent::Detail { glyph, .. } => glyph,
             TabContent::Loading { .. } | TabContent::Failed(_) => "hi.fileText",
         }
@@ -290,6 +291,39 @@ impl Workspace {
         match id.map(Arc::clone) {
             Some(id) => self.open_page(PageTab::Content(id), window, cx),
             None => self.open_launcher(cx),
+        }
+    }
+
+    pub(in crate::ui) fn open_bot_settings_tab(&mut self, bot: Arc<str>, cx: &mut Context<Self>) {
+        let owner = TabOwner::of(&self.page_tabs);
+        let title = self.client.state.bot(&bot).map_or_else(
+            || "Bot".into(),
+            |record| SharedString::from(Arc::clone(&record.name)),
+        );
+        let id = format!("{owner:?}:bot-settings:{bot}").into();
+        self.open_content_for(
+            owner,
+            ContentTab {
+                id,
+                title,
+                content: TabContent::BotSettings { bot, page: None },
+            },
+            cx,
+        );
+    }
+
+    /// Navigate within the active settings document, keeping its chat and tab identity.
+    pub(in crate::ui) fn set_bot_tab_page(
+        &mut self,
+        page: Option<PageTab>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(PageTab::Content(id)) = self.page_tabs.get(self.active_page)
+            && let Some(tab) = self.content.tabs.get_mut(id)
+            && let TabContent::BotSettings { page: current, .. } = &mut Rc::make_mut(tab).content
+        {
+            *current = page;
+            cx.notify();
         }
     }
 

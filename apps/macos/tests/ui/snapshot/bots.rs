@@ -490,13 +490,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     ("bots-model-picker", |this, window, cx| {
         settings(this, AgentSection::Model, window, cx);
         if let Some(id) = bot(this) {
-            this.snapshot_agent_model_picker(&Rc::new(AgentScope::Bot(id)), false, cx);
+            this.snapshot_agent_model_picker(&Rc::new(AgentScope::Bot(id)), cx);
         }
     }),
     ("bots-capabilities", |this, window, cx| {
-        if let Some(id) = bot(this) {
-            this.disclose_first_capability(&AgentScope::Bot(id));
-        }
         settings(this, AgentSection::Capabilities, window, cx);
     }),
     ("bots-defaults-prompt", |this, window, cx| {
@@ -504,7 +501,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     }),
     ("bots-defaults-model", |this, window, cx| {
         this.open_page(PageTab::AgentDefaults(AgentSection::Model), window, cx);
-        this.snapshot_agent_model_picker(&Rc::new(AgentScope::Defaults), false, cx);
+        this.snapshot_agent_model_picker(&Rc::new(AgentScope::Defaults), cx);
     }),
     ("bots-defaults-capabilities", |this, window, cx| {
         this.open_page(
@@ -597,7 +594,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     ("bots-media-chat", |this, window, cx| {
         media_fixture(this);
         settings(this, AgentSection::Model, window, cx);
-        this.snapshot_agent_model_picker(&media_scope(), false, cx);
+        this.snapshot_agent_model_picker(&media_scope(), cx);
     }),
     ("bots-media-voice", |this, window, cx| {
         media_voice(this, false, window, cx);
@@ -621,7 +618,14 @@ fn media_scope() -> Rc<AgentScope> {
 /// The offline media catalog's Voice capability with its picker open.
 fn media_voice(this: &mut Workspace, list: bool, window: &mut Window, cx: &mut Context<Workspace>) {
     media_fixture(this);
-    settings(this, AgentSection::Capabilities, window, cx);
+    this.open_page(
+        PageTab::Capability {
+            bot: bot(this),
+            feature: "voice".into(),
+        },
+        window,
+        cx,
+    );
     this.snapshot_voice_picker(&media_scope(), list, cx);
 }
 
@@ -629,7 +633,7 @@ fn media_voice(this: &mut Workspace, list: bool, window: &mut Window, cx: &mut C
 fn media_image(this: &mut Workspace, list: bool, window: &mut Window, cx: &mut Context<Workspace>) {
     media_fixture(this);
     settings(this, AgentSection::Capabilities, window, cx);
-    this.snapshot_setting_picker(&media_scope(), list, cx);
+    this.snapshot_setting_picker(&media_scope(), list, window, cx);
 }
 
 /// The Model section after picking another model, which waits for Save.
@@ -647,7 +651,7 @@ fn model_unsaved(
     this.snapshot_reset_draft(&scope);
     this.snapshot_draft_model(&scope, window, cx);
     if picker {
-        this.snapshot_agent_model_picker(&scope, false, cx);
+        this.snapshot_agent_model_picker(&scope, cx);
     }
 }
 
@@ -663,6 +667,6 @@ fn subagent_model(
     if let Some(id) = bot(this) {
         let scope = Rc::new(AgentScope::Bot(id));
         this.snapshot_reset_draft(&scope);
-        this.snapshot_setting_picker(&scope, list, cx);
+        this.snapshot_setting_picker(&scope, list, window, cx);
     }
 }

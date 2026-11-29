@@ -5,14 +5,16 @@ use super::*;
 use crate::host::platform::TerminalLaunch;
 use std::path::{Path, PathBuf};
 
-const GLYPH: &str = "hi.terminalWindow";
-
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) struct TerminalDoc {
     shell: String,
     folder: PathBuf,
     /// The shell's exit status once it ended: its code, or `None` when unknown.
     exited: Option<Option<i32>>,
+}
+
+impl TerminalDoc {
+    pub(in crate::ui) const GLYPH: &str = "hi.terminal";
 }
 
 /// The user's login shell, as the terminal launches it.
@@ -124,7 +126,7 @@ impl Workspace {
         let p = self.palette;
         let folder = doc.folder.to_string_lossy().into_owned();
         let bar = toolbar()
-            .child(path_label(&folder, GLYPH, cx))
+            .child(path_label(&folder, TerminalDoc::GLYPH, cx))
             .child(spacer())
             .when_some(doc.exited, |bar, status| {
                 let id = tab_id.to_owned();

@@ -274,7 +274,18 @@ impl Workspace {
             None => card,
         };
         card.on_click(cx.listener(move |this, _, window, cx| {
-            this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
+            let route = page.clone(); // rules-allow: each click opens an owned route
+            match (
+                this.active_content().map(|tab| &tab.content),
+                this.card_grid(&route),
+            ) {
+                (Some(TabContent::BotSettings { bot, .. }), Some(PageTab::Bot(owner)))
+                    if *bot == owner =>
+                {
+                    this.set_bot_tab_page(Some(route), cx);
+                }
+                _ => this.open_page(route, window, cx),
+            }
         }))
     }
 

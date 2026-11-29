@@ -4,6 +4,7 @@ use super::menus::{
     CloseTab, Hide, HideOthers, Minimize, NewTab, NewTerminal, OpenSettings, Quit, ShowAll,
     StopTurn, ToggleSidePanel, ToggleSplit, Zoom,
 };
+use crate::ui::panel::TerminalDoc;
 use crate::ui::{Back, Forward, NewChat, OpenFile, Search, ToggleSide};
 use gpui::{Action, Keystroke, OperatingSystem};
 use std::collections::BTreeMap;
@@ -153,7 +154,7 @@ pub(in crate::ui) const SHORTCUTS: &[Shortcut] = &[
     entry("new_terminal", "New Terminal", File, Some("ctrl-`"), || {
         Box::new(NewTerminal)
     })
-    .palette("hi.terminalWindow"),
+    .palette(TerminalDoc::GLYPH),
     entry("open_file", "Open File…", File, Some("cmd-o"), || {
         Box::new(OpenFile)
     })

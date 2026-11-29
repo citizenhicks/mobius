@@ -67,8 +67,7 @@ impl Workspace {
         .child(self.routines_section(bot, cx))
         .child(self.runs_section(id, cx))
         .child(self.chats_section(bot, cx))
-        .child(self.configuration_section(bot, cx))
-        .children(self.capabilities_grid(&scope, cx))
+        .children(self.configuration_sections(bot, &scope, cx))
     }
 
     /// Thinking while one of its chats runs, watching while one waits for approval.
@@ -206,14 +205,34 @@ impl Workspace {
         Section::new("Conversations").child(group)
     }
 
-    /// One card per settings section; each opens that section.
-    fn configuration_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
-        Section::new("Configuration").child(self.agent_cards(
-            &AgentScope::Bot(Arc::clone(&bot.id)),
+    pub(in crate::ui) fn bot_settings_page(
+        &mut self,
+        id: &Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Page {
+        let scope = AgentScope::Bot(Arc::clone(id));
+        self.ensure_draft(&scope, window, cx);
+        let body = page("chat-bot-settings", PageHeader::new("Bot settings"));
+        match self.client.state.bot(id) {
+            Some(bot) => body.children(self.configuration_sections(bot, &scope, cx)),
+            None => body.child(self.agent_unavailable(&scope)),
+        }
+    }
+
+    fn configuration_sections(
+        &self,
+        bot: &BotRecord,
+        scope: &AgentScope,
+        cx: &Context<Self>,
+    ) -> impl Iterator<Item = Section> {
+        let configuration = Section::new("Configuration").child(self.agent_cards(
+            scope,
             AgentSection::for_harness(bot.harness),
             bot.config.config.mobius().map(Arc::as_ref),
             cx,
-        ))
+        ));
+        std::iter::once(configuration).chain(self.capabilities_grid(scope, cx))
     }
 
     /// Where Bot pages go when their Bot disappears.

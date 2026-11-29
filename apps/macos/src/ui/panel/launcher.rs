@@ -3,7 +3,8 @@
 use super::{
     AnyElement, Card, CardDetail, CardGrid, ContentTab, Context, Div, FluentBuilder,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, TabContent, Workspace, desktop, div, document, heading, preview_glyph, space,
+    Styled, TabContent, TerminalDoc, Workspace, desktop, div, document, heading, preview_glyph,
+    space,
 };
 use mobius_gateway::wire::GitDiffScope;
 use std::rc::Rc;
@@ -85,7 +86,7 @@ impl Workspace {
             tool(
                 "launch-terminal",
                 "Terminal",
-                "hi.terminalWindow",
+                TerminalDoc::GLYPH,
                 self.terminal_availability().err(),
             )
             .on_click(cx.listener(|this, _, window, cx| this.open_terminal(window, cx))),

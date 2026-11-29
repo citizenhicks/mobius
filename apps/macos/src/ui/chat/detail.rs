@@ -12,8 +12,6 @@ pub(in crate::ui) enum ChatDetail {
     Context(SessionId),
     /// Pending approvals and contributed questions for a chat.
     Attention(SessionId),
-    /// A Bot's full settings.
-    Bot(Arc<str>),
     /// A gateway widget's content in a chat, such as its tasks or subagents.
     Widget { session: SessionId, key: String },
 }
@@ -30,12 +28,6 @@ impl Workspace {
                 self.open_session_tab(detail, "Attention", "hi.mousePointerClick", cx);
             }
             ChatDetail::Context(session) => self.toggle_session_card(session, cx),
-            ChatDetail::Bot(id) => {
-                let title = self
-                    .target_bot(&ModelTarget::Bot(Arc::clone(id)))
-                    .map_or_else(|| "Bot".to_owned(), |bot| bot.name.to_string());
-                self.open_session_tab(detail, title, "bot.face", cx);
-            }
             ChatDetail::Widget { key, .. } => {
                 let (title, glyph) = self.footer_widget_items().remove(key).map_or_else(
                     || ("Details".to_owned(), "hi.info"),
@@ -51,11 +43,10 @@ impl Workspace {
         }
     }
 
-    /// A detail tab's body: a Bot's settings or a widget's content.
+    /// The selected chat's attention or widget content.
     pub(in crate::ui) fn detail_tab_body(
         &mut self,
         detail: &ChatDetail,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match detail {
@@ -63,19 +54,6 @@ impl Workspace {
                 if self.client.state.selected_session_id.as_ref() == Some(session) =>
             {
                 self.attention_body(cx)
-            }
-            ChatDetail::Bot(id) => {
-                let harness = self
-                    .client
-                    .state
-                    .bot(id)
-                    .map_or(mobius_gateway::wire::HarnessKind::Mobius, |bot| bot.harness);
-                self.agent_settings_body(
-                    crate::ui::pages::bots::AgentScope::Bot(Arc::clone(id)),
-                    AgentSection::for_harness(harness),
-                    window,
-                    cx,
-                )
             }
             ChatDetail::Widget { session, key }
                 if self.client.state.selected_session_id.as_ref() == Some(session) =>
@@ -89,15 +67,13 @@ impl Workspace {
         }
     }
 
-    /// A detail tab's toolbar actions: a Bot's status and Save, or a widget's list actions.
+    /// The selected widget's toolbar actions.
     pub(in crate::ui) fn detail_tab_actions(
         &self,
         detail: &ChatDetail,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         match detail {
-            ChatDetail::Bot(id) => self
-                .agent_status_actions(&crate::ui::pages::bots::AgentScope::Bot(Arc::clone(id)), cx),
             ChatDetail::Widget { session, key }
                 if self.client.state.selected_session_id.as_ref() == Some(session) =>
             {
