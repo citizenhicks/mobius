@@ -32,7 +32,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn github_page(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn github_page(&self, cx: &Context<Self>) -> Page {
         let available = matches!(self.client.state.git_credential, Some((true, _)));
         let mut row =
             Row::new("github-credential", "GitHub credential").subtitle(self.github_summary());
@@ -64,10 +64,9 @@ impl Workspace {
             PageHeader::new("GitHub").subtitle(format!("github.com · {status}")),
         )
         .child(group)
-        .into_any_element()
     }
 
-    pub(super) fn ssh_page(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn ssh_page(&self, cx: &Context<Self>) -> Page {
         let mut group = Group::new().footer(
             "Add the public key to GitHub or another SSH remote. The private key stays on the gateway host.",
         );
@@ -129,7 +128,6 @@ impl Workspace {
             PageHeader::new("SSH identities").subtitle(subtitle),
         )
         .child(group)
-        .into_any_element()
     }
 
     pub(super) fn create_ssh_identity_button(&self, cx: &Context<Self>) -> AnyElement {

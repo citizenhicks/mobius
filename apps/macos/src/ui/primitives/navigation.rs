@@ -46,6 +46,7 @@ pub struct SidebarRow {
     meta: Option<SharedString>,
     subtitle: Option<SharedString>,
     flush: bool,
+    indent: Pixels,
     status: Option<AnyElement>,
     selected: bool,
     muted: bool,
@@ -67,6 +68,7 @@ impl SidebarRow {
             meta: None,
             subtitle: None,
             flush: false,
+            indent: px(0.),
             status: None,
             selected: false,
             muted: false,
@@ -156,6 +158,11 @@ impl SidebarRow {
 
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn indent(mut self, indent: Pixels) -> Self {
+        self.indent = indent;
         self
     }
 
@@ -250,7 +257,8 @@ impl RenderOnce for SidebarRow {
                 Some(_) => row.h_auto().py(space::XS),
                 None => row.h(height::REGULAR),
             })
-            .px(space::S)
+            .pl(space::S + self.indent)
+            .pr(space::S)
             .accessibility_label(label)
             .selected(self.selected)
             .disabled(self.disabled)

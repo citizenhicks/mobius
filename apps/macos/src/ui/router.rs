@@ -1,6 +1,8 @@
 //! Typed routes and page dispatch.
 
-use super::{AnyElement, Arc, Context, SharedString, Window, Workspace, navigation, pages};
+use super::{
+    AnyElement, Arc, Context, PageHeader, SharedString, Window, Workspace, navigation, pages,
+};
 use mobius::SessionId;
 use mobius_gateway::wire::{HarnessKind, ProviderModelKind};
 use navigation::Section;
@@ -207,7 +209,7 @@ impl AgentSection {
     pub(super) fn glyph(self) -> &'static str {
         match self {
             Self::Identity => "hi.userFocus",
-            Self::Prompt => "hi.text",
+            Self::Prompt => "hi.note01",
             Self::Model => "hi.aiScan",
             Self::Capabilities => "hi.slidersHorizontal",
         }
@@ -262,34 +264,22 @@ impl Workspace {
             .find(|endpoint| is_loopback(endpoint))
     }
 
-    pub(super) fn render_page(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let page = self.page_tabs.get(self.active_page).cloned(); // rules-allow: each page renders through the workspace mutably
-        let Some(page) = page else {
-            return self.render_chat(window, cx);
-        };
-        self.render_route(page, window, cx)
-    }
-
     pub(super) fn render_route(
         &mut self,
         page: PageTab,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match page {
+    ) -> (Option<PageHeader>, AnyElement) {
+        let page = match page {
             PageTab::Chat(_) if self.active_session_ready() => {
                 let chat = self.chat_page(window, cx);
-                self.with_closing_pane(chat, window, cx)
+                return (None, self.with_closing_pane(chat, window, cx));
             }
             PageTab::Chat(_) | PageTab::Draft | PageTab::Empty(Section::Chats) => {
                 let chat = self.render_chat(window, cx);
-                self.with_closing_pane(chat, window, cx)
+                return (None, self.with_closing_pane(chat, window, cx));
             }
-            PageTab::Content(_) => self.content_page(window, cx),
+            PageTab::Content(_) => return (None, self.content_page(window, cx)),
             PageTab::Contribution(key) if key == pages::memory::PAGE => self.render_memory(cx),
             PageTab::Contribution(key) => self.render_contribution(&key, cx),
             PageTab::Empty(Section::Bots) => self.render_bots(window, cx),
@@ -316,7 +306,9 @@ impl Workspace {
             PageTab::Gateway(page) => self.render_gateway(&page, window, cx),
             PageTab::Settings(page) => self.render_settings(page, window, cx),
             PageTab::Event(id) => self.render_event(&id),
-        }
+        };
+        let (header, body) = page.into_parts();
+        (Some(header), body)
     }
 
     /// The titlebar names chats and documents only; every other page shows its own heading.

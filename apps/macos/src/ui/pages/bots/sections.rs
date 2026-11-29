@@ -4,9 +4,9 @@ use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::chat::ModelTarget;
 use crate::ui::primitives::{
-    BotMood, CardGrid, CardMark, EmptyState, Group, Page, PageHeader, Row, Section, StackedField,
-    Type, Typography as _, face, lively_face, page, shape_picker, space, swatch_picker, text_field,
-    textarea, width,
+    BotMood, CardDetail, CardGrid, CardMark, EmptyState, Group, Page, PageHeader, Row, Section,
+    StackedField, Type, Typography as _, face, lively_face, page, shape_picker, space,
+    swatch_picker, text_field, textarea, width,
 };
 use crate::ui::router::{AgentSection, PageTab};
 use crate::ui::theme::Accent;
@@ -35,7 +35,7 @@ impl Workspace {
         section: AgentSection,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         self.ensure_draft(&scope, window, cx);
         let subtitle = match &scope {
             AgentScope::Defaults => {
@@ -53,9 +53,8 @@ impl Workspace {
             SharedString::from(format!("agent:{}:{}", scope.key(), section.label())),
             header,
         )
-        .when(fill, Page::fill)
+        .fill(fill)
         .child(self.agent_settings_sections(PAGE, &Rc::new(scope), &[section], window, cx))
-        .into_any_element()
     }
 
     /// Agent defaults' landing page: one card per section, then one per capability.
@@ -63,7 +62,7 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let scope = AgentScope::Defaults;
         self.ensure_draft(&scope, window, cx);
         let defaults = self.client.state.gateway.as_ref().and_then(|gateway| {
@@ -75,7 +74,6 @@ impl Workspace {
         page("agent-defaults", header)
             .child(self.agent_cards(&scope, &AgentSection::DEFAULTS, defaults, cx))
             .children(self.capabilities_grid(&scope, cx))
-            .into_any_element()
     }
 
     /// The capability cards of `scope` under their heading, once it has a möbius draft.
@@ -110,7 +108,8 @@ impl Workspace {
             };
             let mut card = self.page_card(page, section.label(), section.glyph(), cx);
             if let (AgentSection::Model, Some(config)) = (section, config) {
-                card = card.subtext(self.model_name(&config.provider));
+                let model = self.model_name(&config.provider);
+                card = card.detail(CardDetail::Subtext(model.into()));
             }
             if let Some((draft, composed)) = &edits
                 && composed.differs_in(&draft.base, section)

@@ -20,7 +20,7 @@ fn mono_field(label: &'static str, value: impl Into<SharedString>, muted: Hsla) 
 
 impl Workspace {
     /// The Extensions landing: the first extension by name, or the empty state.
-    pub(in crate::ui) fn render_extensions(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_extensions(&self, cx: &Context<Self>) -> Page {
         let first = self.first_extension_id();
         if let Some(id) = first {
             return self.render_extension(&id);
@@ -29,23 +29,19 @@ impl Workspace {
             .primary()
             .disabled(!self.client.link.is_ready())
             .on_click(cx.listener(|this, _, window, cx| this.install_extension_dialog(window, cx)));
-        page("extensions", PageHeader::new("Extensions"))
-            .child(
-                EmptyState::new("hi.squaresFour", "No extensions installed")
-                    .detail("Portable plugins this gateway can use in a chat.")
-                    .action(install),
-            )
-            .into_any_element()
+        page("extensions", PageHeader::new("Extensions")).child(
+            EmptyState::new("hi.squaresFour", "No extensions installed")
+                .detail("Portable plugins this gateway can use in a chat.")
+                .action(install),
+        )
     }
 
-    pub(in crate::ui) fn render_extension(&self, id: &str) -> AnyElement {
+    pub(in crate::ui) fn render_extension(&self, id: &str) -> Page {
         let Some(extension) = self.extension(id) else {
-            return page("extension", PageHeader::new("Extension unavailable"))
-                .child(
-                    EmptyState::new("hi.squaresFour", "Extension unavailable")
-                        .detail("It is no longer installed on this gateway."),
-                )
-                .into_any_element();
+            return page("extension", PageHeader::new("Extension unavailable")).child(
+                EmptyState::new("hi.squaresFour", "Extension unavailable")
+                    .detail("It is no longer installed on this gateway."),
+            );
         };
         let p = self.palette;
         let mut body = page(
@@ -89,7 +85,7 @@ impl Workspace {
                 ),
             );
         }
-        body.into_any_element()
+        body
     }
 
     fn package_group(&self, extension: &ExtensionRecord) -> Group {

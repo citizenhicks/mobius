@@ -138,7 +138,7 @@ impl Workspace {
         page: SettingsPage,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         match page {
             SettingsPage::Account => self.account_settings(cx),
             SettingsPage::Appearance => self.appearance_settings(window, cx),
@@ -148,7 +148,6 @@ impl Workspace {
             SettingsPage::Usage => self.usage_settings(cx),
             SettingsPage::WhatsNew => whats_new(),
         }
-        .into_any_element()
     }
 
     fn account_settings(&self, cx: &Context<Self>) -> Page {
@@ -908,25 +907,20 @@ impl Workspace {
         sections
     }
 
-    /// The Settings list (WP5): one row per section; the Gateway row stays selected on
-    /// every gateway page.
+    /// The Settings sections and the active section’s child destinations.
     pub(in crate::ui) fn settings_list(&self, cx: &Context<Self>) -> AnyElement {
         let mut list = crate::ui::navigation::sidebar_list();
-        let on_gateway = matches!(self.primary_page(), Some(PageTab::Gateway(_)));
         for (label, glyph, page) in self.settings_sections() {
-            let gateway = matches!(page, PageTab::Gateway(_));
-            let row = self.page_row(label, label, Leading::glyph(glyph), page, cx);
-            list = list.child(if gateway {
-                row.selected(on_gateway)
-            } else {
-                row
-            });
+            let children = self.submenu_rows(&page, cx);
+            list = list
+                .child(self.page_row(label, label, Leading::glyph(glyph), page, cx))
+                .children(children);
         }
         list.into_any_element()
     }
 
     /// Settings' landing page: one card per section, each with what is set there now.
-    pub(in crate::ui) fn render_settings_grid(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_settings_grid(&self, cx: &Context<Self>) -> Page {
         #[cfg(feature = "snapshot")]
         if self.config.card_variants {
             return crate::ui::snapshot::card_variants(cx);
@@ -941,7 +935,7 @@ impl Workspace {
             );
             let mut card = self.page_card(page, label, glyph, cx);
             if let Some(subtext) = subtext {
-                card = card.subtext(subtext);
+                card = card.detail(CardDetail::Subtext(subtext.into()));
             }
             if gateway {
                 let tone = self.client.link.tone().color(&self.palette);
@@ -954,9 +948,7 @@ impl Workspace {
             }
             grid = grid.card(card);
         }
-        page("settings", PageHeader::new("Settings").subtitle(version))
-            .child(grid)
-            .into_any_element()
+        page("settings", PageHeader::new("Settings").subtitle(version)).child(grid)
     }
 
     /// The one quick fact a section's card carries, where it has one.

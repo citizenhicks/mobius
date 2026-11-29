@@ -5,8 +5,8 @@ use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::navigation::Section as Rail;
 use crate::ui::primitives::{
-    BotMood, EmptyState, Group, Leading, PageHeader, Row, Section, ago, button, face, lively_face,
-    page, single_line, toolbar_button,
+    BotMood, EmptyState, Group, Leading, Page, PageHeader, Row, Section, ago, button, face,
+    lively_face, page, single_line, toolbar_button,
 };
 use crate::ui::router::{AgentSection, PageTab};
 use crate::ui::theme::Accent;
@@ -24,7 +24,7 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let first = self.first_bot_id();
         if let Some(id) = first {
             return self.render_bot(&id, window, cx);
@@ -33,13 +33,11 @@ impl Workspace {
             .primary()
             .disabled(!self.client.link.is_ready())
             .on_click(cx.listener(|this, _, window, cx| this.create_bot_dialog(window, cx)));
-        page("bots", PageHeader::new("Bots"))
-            .child(
-                EmptyState::new("bot.face", "No Bots yet")
-                    .detail("Durable agents and their routines.")
-                    .action(create),
-            )
-            .into_any_element()
+        page("bots", PageHeader::new("Bots")).child(
+            EmptyState::new("bot.face", "No Bots yet")
+                .detail("Durable agents and their routines.")
+                .action(create),
+        )
     }
 
     pub(in crate::ui) fn render_bot(
@@ -47,17 +45,15 @@ impl Workspace {
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         // The capability cards' switches edit the Bot's draft.
         let scope = AgentScope::Bot(id.into());
         self.ensure_draft(&scope, window, cx);
         let Some(bot) = self.client.state.bot(id) else {
-            return page("bot", PageHeader::new("Bot unavailable"))
-                .child(
-                    EmptyState::new("bot.face", "Bot unavailable")
-                        .detail("This Bot is no longer available."),
-                )
-                .into_any_element();
+            return page("bot", PageHeader::new("Bot unavailable")).child(
+                EmptyState::new("bot.face", "Bot unavailable")
+                    .detail("This Bot is no longer available."),
+            );
         };
         page(
             SharedString::from(format!("bot:{id}")),
@@ -73,7 +69,6 @@ impl Workspace {
         .child(self.chats_section(bot, cx))
         .child(self.configuration_section(bot, cx))
         .children(self.capabilities_grid(&scope, cx))
-        .into_any_element()
     }
 
     /// Thinking while one of its chats runs, watching while one waits for approval.
@@ -109,7 +104,7 @@ impl Workspace {
             tint,
             bot.shape,
             self.bot_mood(&bot.id),
-            face::FORM,
+            face::SIDEBAR,
             window,
             cx,
         );

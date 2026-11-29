@@ -344,7 +344,7 @@ impl Workspace {
         }
     }
 
-    pub(in crate::ui) fn render_memory(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_memory(&self, cx: &Context<Self>) -> Page {
         let memories = self.client.state.memories.as_deref();
         if let (Some(memories), Some(open)) = (memories, &self.memory.open)
             && let Some((index, memory)) = memories
@@ -403,7 +403,7 @@ impl Workspace {
                 }
             }
         };
-        page("memory", header).child(body).into_any_element()
+        page("memory", header).child(body)
     }
 
     /// The sidebar while the Memory page is open: the List and Graph picker, then the wiki
@@ -710,7 +710,7 @@ impl Workspace {
         index: usize,
         memory: &MemoryRecord,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let back = inline_button("memory-back", "All pages", "hi.arrowLeft", cx).on_click(
             cx.listener(|this, _, _, cx| {
                 this.memory.open = None;
@@ -777,7 +777,7 @@ impl Workspace {
                     .child(Section::new(title).child(Group::new().child(rows.into_any_element())));
             }
         }
-        page("memory", header).child(body).into_any_element()
+        page("memory", header).child(body)
     }
 
     fn memory_scope(memory: &MemoryRecord) -> String {

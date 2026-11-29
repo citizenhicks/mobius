@@ -38,8 +38,6 @@ pub(in crate::ui) struct ConfigUi {
     shortcuts: shortcuts::ShortcutsUi,
     pub(in crate::ui) color_edits: [Option<settings::ColorEdit>; 2],
     pub(in crate::ui) backdrop: crate::ui::backdrop::BackdropUi,
-    /// Where the card grid on screen last painted each card, by `page_key`.
-    card_rects: CardRects,
     /// The page the last frame showed, and whether it arrived by a card's zoom.
     shown_page: Option<(PageTab, bool)>,
     zoom: Option<PageZoom>,
@@ -50,6 +48,7 @@ pub(in crate::ui) struct ConfigUi {
 
 /// A page in flight between its card and its place.
 struct PageZoom {
+    card: SharedString,
     flight: CardZoom,
     grid: PageTab,
     page: PageTab,
@@ -262,11 +261,49 @@ impl Workspace {
         glyph: impl Into<SharedString>,
         cx: &Context<Self>,
     ) -> Card {
-        Card::new(page_key(&page), title, glyph)
-            .rects(&self.config.card_rects)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
-            }))
+        let key = page_key(&page);
+        let flight = self
+            .config
+            .zoom
+            .as_ref()
+            .filter(|zoom| zoom.card == key)
+            .map(|zoom| &zoom.flight);
+        let card = Card::new(key, title, glyph);
+        let card = match flight {
+            Some(flight) => card.zoom(flight),
+            None => card,
+        };
+        card.on_click(cx.listener(move |this, _, window, cx| {
+            this.open_page(page.clone(), window, cx); // rules-allow: the click handler is Fn and each open owns its page
+        }))
+    }
+
+    /// Children stay visible when one of them is the active page.
+    fn submenu_open(&self, parent: &PageTab) -> bool {
+        self.primary_page()
+            .is_some_and(|page| page == parent || self.card_grid(page).as_ref() == Some(parent))
+    }
+
+    /// Present a page's actual destination cards inside the open sidebar branch.
+    fn submenu_rows(&self, parent: &PageTab, cx: &Context<Self>) -> Vec<SidebarRow> {
+        if !self.submenu_open(parent) {
+            return Vec::new();
+        }
+        let cards = match parent {
+            PageTab::Gateway(GatewayPage::Machine(gateway))
+                if self.is_current(gateway) && self.client.link.is_ready() =>
+            {
+                Some(self.gateway_cards(cx))
+            }
+            PageTab::Provider(_) | PageTab::ProviderDraft(_) => {
+                self.open_provider_cards(parent, cx)
+            }
+            PageTab::Bot(_) | PageTab::Defaults => self.agent_submenu_cards(parent, cx),
+            _ => None,
+        };
+        cards
+            .zip(self.primary_page())
+            .map_or_default(|(cards, page)| cards.sidebar_rows(&page_key(page), space::L))
     }
 
     /// The grid a card's page zooms out of and back into.
@@ -301,17 +338,29 @@ impl Workspace {
         } else {
             return None;
         };
+        let now = motion::now();
+        let remaining = self
+            .config
+            .zoom
+            .as_ref()
+            .filter(|zoom| {
+                zoom.grid == *grid && zoom.page == *page && zoom.flight.opening != opening
+            })
+            .map_or(CardZoom::DURATION, |zoom| {
+                now.saturating_duration_since(zoom.flight.since)
+                    .min(CardZoom::DURATION)
+            });
         let landing = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CardZoom::duration()).await;
+            cx.background_executor().timer(remaining).await;
             if let Err(error) = this.update(cx, |_, cx| cx.notify()) {
                 tracing::trace!(%error, "a card's zoom landed after its window closed");
             }
         });
         Some(PageZoom {
+            card: page_key(page),
             flight: CardZoom {
-                card: page_key(page),
                 opening,
-                since: motion::now(),
+                since: now - (CardZoom::DURATION - remaining),
             },
             grid: grid.clone(), // rules-allow: the flight renders both pages while the route keeps its own
             page: page.clone(), // rules-allow: the flight renders both pages while the route keeps its own
@@ -325,10 +374,10 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (Option<PageHeader>, AnyElement) {
         let page = self.page_tabs.get(self.active_page).cloned(); // rules-allow: each page renders through the workspace mutably
         let Some(page) = page else {
-            return self.render_page(window, cx);
+            return (None, self.render_chat(window, cx));
         };
         let zoomed = match self.config.shown_page.take() {
             Some((shown, arrived)) if shown == page => arrived,
@@ -343,42 +392,40 @@ impl Workspace {
             .config
             .zoom
             .as_ref()
-            .is_some_and(|zoom| zoom.flight.landed())
+            .is_some_and(|zoom| cx.reduce_motion() || zoom.flight.landed())
         {
             self.config.zoom = None;
         }
         let key = page_key(&page);
         let frame = |body: AnyElement| div().size_full().min_h_0().flex().flex_col().child(body);
-        let body = self.render_route(page.clone(), window, cx); // rules-allow: the body renders while the frame remembers which page it showed
+        let (header, body) = self.render_route(page.clone(), window, cx); // rules-allow: the body renders while the frame remembers which page it showed
         self.config.shown_page = Some((page, zoomed));
-        let Some(zoom) = self.config.zoom.take() else {
+        let Some(zoom) = &self.config.zoom else {
             // A page that flew in is already there; under the fade's id it keeps its state.
-            return if zoomed {
-                frame(body).id(key).into_any_element()
-            } else {
-                motion::fade_in(frame(body), key, motion::QUICK, cx)
-            };
+            return (
+                header,
+                if zoomed {
+                    frame(body).id(key).into_any_element()
+                } else {
+                    motion::fade_in(frame(body), key, motion::QUICK, cx)
+                },
+            );
         };
         let (other, other_key) = if zoom.flight.opening {
             (&zoom.grid, page_key(&zoom.grid))
         } else {
             (&zoom.page, page_key(&zoom.page))
         };
-        let other = self.render_route(other.clone(), window, cx); // rules-allow: the flight keeps its page while it renders
+        let flight = zoom.flight;
+        let (_, other) = self.render_route(other.clone(), window, cx); // rules-allow: the flight keeps its page while it renders
         let (other, body) = (frame(other).id(other_key), frame(body).id(key));
-        let (grid, card) = if zoom.flight.opening {
+        let (grid, card) = if flight.opening {
             (other, body)
         } else {
             (body, other)
         };
-        let layers = zoom.flight.layers(
-            grid.into_any_element(),
-            card.into_any_element(),
-            &self.config.card_rects,
-            cx,
-        );
-        self.config.zoom = Some(zoom);
-        layers.into_any_element()
+        let layers = flight.layers(grid.into_any_element(), card.into_any_element());
+        (header, layers.into_any_element())
     }
 }
 

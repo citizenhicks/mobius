@@ -5,7 +5,7 @@ use crate::ui::chat::ModelTarget;
 use crate::ui::pages::bots::{SettingInputs, input_row, input_value, setting_inputs};
 use crate::ui::pages::harness::{Choice, option_menu};
 use crate::ui::primitives::{
-    Group, Leading, MenuChoice, PageHeader, Row, Section, menu_select, page,
+    Group, Leading, MenuChoice, Page, PageHeader, Row, Section, menu_select, page,
 };
 use gpui::Subscription;
 use gpui::{
@@ -28,10 +28,10 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let page = page("gateway-routing", PageHeader::new("Auto routing"));
         let Some(gateway) = &self.client.state.gateway else {
-            return page.into_any_element();
+            return page;
         };
         let catalog = &gateway.agent_catalog;
         let routing = &catalog.auto_routing;
@@ -109,7 +109,6 @@ impl Workspace {
                 ),
             ),
         )
-        .into_any_element()
     }
 
     /// One row per Auto routing setting, in the schema's order.

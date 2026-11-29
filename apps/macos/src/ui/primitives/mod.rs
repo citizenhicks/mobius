@@ -24,7 +24,7 @@ mod tokens;
 #[cfg(feature = "snapshot")]
 pub(crate) use bot_face::glide_parity;
 pub(crate) use bot_face::{BotFace, BotFaceView, BotMood, lively_face};
-pub(crate) use cards::{Card, CardGrid, CardMark, CardRects, CardZoom};
+pub(crate) use cards::{Card, CardDetail, CardGrid, CardMark, CardSwitch, CardZoom};
 pub(crate) use controls::*;
 pub(crate) use dialog::{
     EditKind, TextEdit, WorkspaceDialogPart, dialog_actions, dialog_body, labelled,

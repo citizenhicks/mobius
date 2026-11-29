@@ -14,9 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use mobius_gateway::wire::BotShape;
 use std::rc::Rc;
 
-/// A destination page: its own scroll position, the H1 aligned with the first sidebar row,
-/// and a 720 column whose sections are 32 apart.
-#[derive(IntoElement)]
+/// A destination owns its toolbar header and independently scrolling content.
 pub struct Page {
     id: ElementId,
     header: PageHeader,
@@ -35,8 +33,8 @@ pub fn page(key: impl Into<ElementId>, header: PageHeader) -> Page {
 
 impl Page {
     /// Fits the window instead of scrolling; a `flex_1` child takes the spare height.
-    pub fn fill(mut self) -> Self {
-        self.fill = true;
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
         self
     }
 }
@@ -47,13 +45,13 @@ impl ParentElement for Page {
     }
 }
 
-impl RenderOnce for Page {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+impl Page {
+    pub fn into_parts(self) -> (PageHeader, AnyElement) {
         let fill = self.fill;
         let column = |element: Div| {
             element.when(fill, |element| element.flex().flex_col().flex_1().min_h_0())
         };
-        div()
+        let body = div()
             .id(self.id)
             .flex_1()
             .min_h_0()
@@ -67,7 +65,7 @@ impl RenderOnce for Page {
             .child(
                 column(div())
                     .px(space::L)
-                    .pt(height::SIDEBAR_HEADER)
+                    .pt(space::L)
                     .pb(if fill { space::L } else { space::L * 2. })
                     .child(
                         column(div())
@@ -76,16 +74,11 @@ impl RenderOnce for Page {
                             .mx_auto()
                             .flex()
                             .flex_col()
-                            .child(self.header)
-                            .child(
-                                column(div())
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::L)
-                                    .children(self.children),
-                            ),
+                            .gap(space::L)
+                            .children(self.children),
                     ),
-            )
+            );
+        (self.header, body.into_any_element())
     }
 }
 
@@ -117,29 +110,20 @@ impl PageHeader {
 }
 
 impl RenderOnce for PageHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = palette(cx);
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap(space::S)
-            .mb(space::L)
             .children(self.leading)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(heading(self.title))
-                    .children(self.subtitle.map(|subtitle| {
-                        div()
-                            .mt(space::XS)
-                            .typography(Type::Caption)
-                            .text_color(p.muted)
-                            .child(subtitle)
-                    })),
-            )
+            .child(crate::ui::chrome::title_stack(
+                "page-title",
+                self.title,
+                self.subtitle,
+                None::<SharedString>,
+            ))
     }
 }
 

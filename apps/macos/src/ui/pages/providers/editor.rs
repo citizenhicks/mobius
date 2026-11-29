@@ -276,7 +276,7 @@ impl Workspace {
         })
     }
     /// The setup's page: General and one card per model group.
-    pub(super) fn provider_editor(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn provider_editor(&self, cx: &Context<Self>) -> Page {
         let Some(editor) = &self.provider_setup.editor else {
             return self.provider_unavailable();
         };
@@ -290,10 +290,29 @@ impl Workspace {
                 "Not configured"
             }
         });
+        page(
+            SharedString::from(format!("provider:{id}")),
+            PageHeader::new(title).subtitle(format!("{} · {status}", editor.definition.label)),
+        )
+        .child(self.provider_cards(editor, cx))
+    }
+    pub(in crate::ui::pages) fn open_provider_cards(
+        &self,
+        parent: &PageTab,
+        cx: &Context<Self>,
+    ) -> Option<CardGrid> {
+        let editor = self.provider_setup.editor.as_ref()?;
+        (self.provider_grid(&editor.selection.instance).as_ref() == Some(parent))
+            .then(|| self.provider_cards(editor, cx))
+    }
+
+    fn provider_cards(&self, editor: &ProviderDraft, cx: &Context<Self>) -> CardGrid {
+        let id = &editor.selection.instance;
+        let live = self.provider_record(id).filter(|_| !editor.is_new);
         let card = |part: ProviderPart, title: &str, glyph: &'static str, summary: String| {
             let page = PageTab::ProviderPart(id.clone(), part); // rules-allow: the page tab owns its id
             self.page_card(page, title.to_owned(), glyph, cx)
-                .subtext(summary)
+                .detail(CardDetail::Subtext(summary.into()))
         };
         let general = &editor.definition.general_section;
         let mut grid = CardGrid::new().card(card(
@@ -318,13 +337,9 @@ impl Workspace {
                 GroupTest::Failed(_) => card.status(CardMark::Failed, "Test failed"),
             });
         }
-        page(
-            SharedString::from(format!("provider:{id}")),
-            PageHeader::new(title).subtitle(format!("{} · {status}", editor.definition.label)),
-        )
-        .child(grid)
-        .into_any_element()
+        grid
     }
+
     /// One card's page of the setup `id`, its editor built from the live record on
     /// first sight.
     pub(in crate::ui) fn render_provider_part(
@@ -333,7 +348,7 @@ impl Workspace {
         part: ProviderPart,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         if self.provider_grid(id).is_none() && !self.open_provider_editor(id, window, cx) {
             return self.provider_unavailable();
         }
@@ -354,7 +369,6 @@ impl Workspace {
                 )
                 .children(self.device_code_group())
                 .child(general)
-                .into_any_element()
             }
             ProviderPart::Models(kind) => {
                 let Some(group) = editor.group(kind) else {
@@ -388,7 +402,7 @@ impl Workspace {
                 if let Some(scope) = &schema.test_description {
                     section = section.description(scope.to_string());
                 }
-                page.child(section.child(models)).into_any_element()
+                page.child(section.child(models))
             }
         }
     }

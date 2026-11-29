@@ -1,10 +1,9 @@
 //! The new-tab launcher: tools, this chat's transcripts and its files.
 
 use super::{
-    AnyElement, ContentTab, Context, Div, ElementId, FluentBuilder, InteractiveElement,
-    IntoElement, Palette, ParentElement, Shape, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, TabContent, Type, Typography, Workspace, desktop, div, document, glyph, heading,
-    height, icon, preview_glyph, space, text_tooltip,
+    AnyElement, Card, CardDetail, CardGrid, ContentTab, Context, Div, FluentBuilder,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, TabContent, Workspace, desktop, div, document, heading, preview_glyph, space,
 };
 use mobius_gateway::wire::GitDiffScope;
 use std::rc::Rc;
@@ -36,12 +35,10 @@ impl Workspace {
             let (session, preview) = (session?.share(), Rc::clone(preview));
             let glyph = preview_glyph(preview.source.symbol.as_ref());
             Some(
-                launcher_card(
+                Card::new(
                     SharedString::from(format!("launch-preview:{}", preview.source.id)),
+                    preview.source.title.to_string(),
                     glyph,
-                    &preview.source.title,
-                    true,
-                    &self.palette,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_preview_tab(&session, Rc::clone(&preview), cx);
@@ -59,67 +56,45 @@ impl Workspace {
             .flex_col()
             .gap(space::S)
             .child(heading("Tools"))
-            .child(div().grid().grid_cols(2).gap(space::S).children(tools))
+            .child(CardGrid::paired(tools))
             .when(!transcripts.is_empty(), |body| {
                 body.child(div().pt(space::L).child(heading("Transcripts")))
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(2)
-                            .gap(space::S)
-                            .children(transcripts),
-                    )
+                    .child(CardGrid::paired(transcripts))
             })
             .children(files)
             .into_any_element()
     }
 
-    fn launcher_tools(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    fn launcher_tools(&self, cx: &Context<Self>) -> Vec<Card> {
         let workspace =
             self.active_session_ready() && self.client.state.workspace_session_id().is_some();
-        let terminal = self.terminal_availability().err();
-        let computer = self.computer_title();
-        [
-            ("launch-files", "hi.folder", "Files", workspace, 0),
-            ("launch-changes", "hi.plusMinus02", "Changes", workspace, 1),
-            (
-                "launch-terminal",
-                "hi.terminalWindow",
-                "Terminal",
-                terminal.is_none(),
-                2,
-            ),
-            ("launch-open", "hi.folderOpen", "Open local file…", true, 3),
-            (
-                "launch-computer",
-                desktop::GLYPH,
-                computer.as_str(),
-                self.computer_available(),
-                6,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, glyph, label, enabled, action)| {
-            // Why a disabled tool is unavailable, shown on hover.
-            let unavailable = match action {
-                0 | 1 => Some("This conversation has no project workspace"),
-                2 => terminal,
-                _ => None,
-            };
-            launcher_card(id, glyph, label, enabled, &self.palette)
-                .when_some(unavailable.filter(|_| !enabled), |card, reason| {
-                    card.tooltip(text_tooltip(reason.into()))
+        let unavailable = (!workspace).then_some("This conversation has no project workspace");
+        let tool = |id, title, glyph, reason: Option<&'static str>| {
+            Card::new(id, title, glyph)
+                .disabled(reason.is_some())
+                .when_some(reason, |card, why| {
+                    card.detail(CardDetail::Subtext(why.into()))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| match action {
-                    0 if enabled => this.open_workspace_files(cx),
-                    1 if enabled => this.open_git_diff(GitDiffScope::Unstaged, cx),
-                    2 if enabled => this.open_terminal(window, cx),
-                    6 if enabled => this.open_computer(window, cx),
-                    0 | 1 | 2 | 6 => {}
-                    _ => this.choose_file(window, cx),
-                }))
-        })
-        .collect()
+        };
+        vec![
+            tool("launch-files", "Files", "hi.folder", unavailable)
+                .on_click(cx.listener(|this, _, _, cx| this.open_workspace_files(cx))),
+            tool("launch-changes", "Changes", "hi.plusMinus02", unavailable).on_click(
+                cx.listener(|this, _, _, cx| this.open_git_diff(GitDiffScope::Unstaged, cx)),
+            ),
+            tool(
+                "launch-terminal",
+                "Terminal",
+                "hi.terminalWindow",
+                self.terminal_availability().err(),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_terminal(window, cx))),
+            Card::new("launch-open", "Open local file…", "hi.folderOpen")
+                .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+            Card::new("launch-computer", self.computer_title(), desktop::GLYPH)
+                .disabled(!self.computer_available())
+                .on_click(cx.listener(|this, _, window, cx| this.open_computer(window, cx))),
+        ]
     }
 
     /// What was sent to the Bot and what it sent back: a click opens one, a right click
@@ -142,35 +117,4 @@ impl Workspace {
                 .child(div().flex().flex_wrap().gap(space::S).children(files))
         })
     }
-}
-
-fn launcher_card(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: &str,
-    enabled: bool,
-    p: &Palette,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(space::S)
-        .h(height::TOUCH)
-        .px(space::S)
-        .control_corners()
-        .bg(p.control)
-        .border_1()
-        .border_color(p.separator)
-        .typography(Type::Body)
-        .map(|card| {
-            if enabled {
-                card.cursor_pointer()
-                    .hover(|style| style.bg(p.control.blend(p.hover)))
-            } else {
-                card.opacity(0.5)
-            }
-        })
-        .child(icon(glyph, p).size(glyph::INLINE))
-        .child(div().min_w_0().truncate().child(label.to_owned()))
 }

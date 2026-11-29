@@ -115,6 +115,19 @@ pub fn known_symbol_icon(symbol: Option<&FrontendSymbol>) -> Option<&'static str
         ("task", "hi.checkCircle"),
         ("terminal", "hi.squareTerminal"),
         ("voice", "hi.audioWave01"),
+        ("capability", "hi.squaresFour"),
+        ("clock", "hi.hangingClock"),
+        ("collapse", "hi.collapse"),
+        ("dashboard_square_02", "hi.dashboardSquare02"),
+        ("document", "hi.doc"),
+        ("file_download", "hi.fileDownload"),
+        ("file_upload", "hi.fileUpload"),
+        ("message_square_text", "hi.messageSquareText"),
+        ("microphone", "hi.mic01"),
+        ("note", "hi.note01"),
+        ("pointer_click", "hi.mousePointerClick"),
+        ("repair", "hi.repair"),
+        ("user_group", "hi.user-group-02"),
     ];
     let name = symbol?.as_str();
     SYMBOLS

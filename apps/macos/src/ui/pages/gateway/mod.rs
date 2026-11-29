@@ -56,7 +56,7 @@ impl Workspace {
         page: &GatewayPage,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         match page {
             GatewayPage::Machine(gateway) => self.machine_page(gateway, cx),
             GatewayPage::Devices => self.devices_page(cx),

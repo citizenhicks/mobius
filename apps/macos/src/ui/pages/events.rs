@@ -274,7 +274,7 @@ impl Workspace {
     }
 
     /// The Event Centre landing: nothing selected yet.
-    pub(in crate::ui) fn render_events(&self, _cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_events(&self, _cx: &mut Context<Self>) -> Page {
         let count = self
             .event_candidates()
             .map(|item| item.id)
@@ -294,7 +294,6 @@ impl Workspace {
             PageHeader::new("Event Centre").subtitle("Approvals and results"),
         )
         .child(empty)
-        .into_any_element()
     }
 
     /// Opens what the event is about: its chat, extension or Bot.
@@ -313,14 +312,12 @@ impl Workspace {
         ]
     }
 
-    pub(in crate::ui) fn render_event(&self, id: &str) -> AnyElement {
+    pub(in crate::ui) fn render_event(&self, id: &str) -> Page {
         let Some(item) = self.event_candidates().find(|item| item.id == id) else {
-            return page("event", PageHeader::new("Event"))
-                .child(
-                    EmptyState::new("hi.bell", "Event unavailable")
-                        .detail("It was resolved or is no longer reported by the gateway."),
-                )
-                .into_any_element();
+            return page("event", PageHeader::new("Event")).child(
+                EmptyState::new("hi.bell", "Event unavailable")
+                    .detail("It was resolved or is no longer reported by the gateway."),
+            );
         };
         let when = if item.occurred_at > 0 {
             ago(item.occurred_at)
@@ -337,7 +334,6 @@ impl Workspace {
         group = group.child(Row::new("event-detail", "Detail").subtitle(item.detail));
         page(SharedString::from(format!("event:{id}")), header)
             .child(Section::new("Details").child(group))
-            .into_any_element()
     }
 
     /// The Event Centre list (WP5): Mark all read, then Needs action and Recent.

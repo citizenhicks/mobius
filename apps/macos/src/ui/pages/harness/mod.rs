@@ -111,20 +111,20 @@ impl Workspace {
                 .children(self.sidebar_disclosure(key, || match group {
                     MobiusGroup::Providers => self.provider_rows(cx),
                     MobiusGroup::Extensions => self.extension_rows(cx),
-                    MobiusGroup::Defaults => self.defaults_rows(cx),
+                    MobiusGroup::Defaults => self.submenu_rows(&PageTab::Defaults, cx),
                 }));
         }
         list.into_any_element()
     }
 
     /// The möbius landing page: one card per group, each with what the gateway holds there.
-    pub(in crate::ui) fn render_mobius(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_mobius(&self, cx: &Context<Self>) -> Page {
         let mut grid = CardGrid::new();
         for group in MobiusGroup::ALL {
             let page = self.group_page(group);
             let mut card = self.page_card(page, group.title(), group.glyph(), cx);
             if let Some(subtext) = self.group_subtext(group) {
-                card = card.subtext(subtext);
+                card = card.detail(CardDetail::Subtext(subtext.into()));
             }
             if let Some(warning) = self.group_warning(group) {
                 card = card.status(CardMark::Warning, warning);
@@ -133,7 +133,7 @@ impl Workspace {
         }
         let header = PageHeader::new(name(HarnessKind::Mobius))
             .subtitle("Providers, extensions and what new Bots start from");
-        page("mobius", header).child(grid).into_any_element()
+        page("mobius", header).child(grid)
     }
 
     /// What a group's card says: how much the gateway holds there.

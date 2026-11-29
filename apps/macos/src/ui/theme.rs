@@ -535,7 +535,7 @@ impl Palette {
         colors.sidebar_border = self.separator;
         colors.sidebar_accent = self.accent_soft;
         colors.sidebar_accent_foreground = self.accent;
-        colors.switch = self.line;
+        colors.switch = if self.is_dark { self.line } else { self.muted };
         colors.switch_thumb = white;
         colors.tab = self.chrome;
         colors.tab_bar = self.chrome;

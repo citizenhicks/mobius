@@ -191,21 +191,18 @@ impl Workspace {
             })
     }
 
-    pub(in crate::ui) fn render_contribution(&self, key: &str, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_contribution(&self, key: &str, cx: &Context<Self>) -> Page {
         let Some((title, body)) = self.contribution_parts(key, cx) else {
-            return page("contribution", PageHeader::new("Contribution"))
-                .child(EmptyState::new(
-                    "hi.setup01",
-                    "This item is no longer available on the gateway.",
-                ))
-                .into_any_element();
+            return page("contribution", PageHeader::new("Contribution")).child(EmptyState::new(
+                "hi.setup01",
+                "This item is no longer available on the gateway.",
+            ));
         };
         page(
             SharedString::from(format!("contribution:{key}")),
             PageHeader::new(title),
         )
         .child(body)
-        .into_any_element()
     }
 
     /// A contributed list's own actions, for the page header or a chat side tab's toolbar.

@@ -123,9 +123,6 @@ pub mod height {
     pub const PRIMARY: Pixels = px(32.);
     /// A sidebar group label: 8 above a BodyMedium line.
     pub const GROUP_LABEL: Pixels = px(8. + 20.);
-    /// Top padding 8, title row 36, switcher 20, bottom padding 8; pages start their
-    /// title here so it lines up with the first sidebar row.
-    pub const SIDEBAR_HEADER: Pixels = px(8. + 36. + 20. + 8.);
     /// A scrolled list inside a card or popover: eight touch rows (SwiftUI).
     pub const LIST_MAX: Pixels = px(44. * 8.);
     /// A scrolled list inside a dialog or the command palette.

@@ -7,7 +7,12 @@ use gpui_component::Disableable;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 impl Workspace {
-    pub(super) fn chrome(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn chrome(
+        &self,
+        header: Option<PageHeader>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // A closed sidebar leaves room for New chat beside its toggle.
         let closed = !self.navigation_visible;
         let width =
@@ -61,7 +66,7 @@ impl Workspace {
                     }),
             )
             .when(!has_content || split.is_some(), |bar| {
-                bar.child(self.page_header(window, cx))
+                bar.child(self.page_header(header, window, cx))
             })
             .children(self.document_strip(split, window, cx))
             .into_any_element()
@@ -93,7 +98,12 @@ impl Workspace {
 
     /// The page's titlebar zone: the chat title with its subtitle and the chat menu, or
     /// the page's own actions, then the side-pane toggle.
-    fn page_header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn page_header(
+        &self,
+        header: Option<PageHeader>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let primary = self.primary_page();
         let actions = primary.map_or_default(|page| self.page_actions(page, cx));
         let conversation = self.active_conversation_bot().is_some();
@@ -102,7 +112,7 @@ impl Workspace {
             .filter(|tab| !matches!(tab, PageTab::Draft))
             .map_or_default(|tab| self.page_title(tab));
         let chat = matches!(primary, Some(PageTab::Chat(_) | PageTab::Draft));
-        let chat_title = chat && !conversation;
+        let has_header = header.is_some();
         // Running, finished unread, or waiting on an approval or question, as in the sidebar.
         let status = match primary {
             Some(PageTab::Chat(id)) if !conversation => self.chat_status(id),
@@ -129,16 +139,16 @@ impl Workspace {
             .pr(space::S)
             .gap(space::XS)
             // A chat's rule continues the floating sidebar card's edge, a gap inside the zone.
-            .when(chat_title, |bar| {
+            .when(has_header || chat && !conversation, |bar| {
                 bar.child(
                     divider(&self.palette)
                         .when(self.navigation_visible, |rule| rule.ml(-space::S))
                         .mr(space::XS),
                 )
             })
-            .when(!title.is_empty() && !chat_title, |bar| bar.pl(space::S))
             .children(status)
-            .when(!conversation, |bar| {
+            .children(header)
+            .when(!conversation && !has_header, |bar| {
                 bar.child(title_stack(
                     "page-title",
                     SharedString::clone(&title),

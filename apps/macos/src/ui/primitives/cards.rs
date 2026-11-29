@@ -2,30 +2,25 @@
 //! card and its page (`docs/DESIGN.md`, Cards).
 
 use super::controls::{palette, toggle};
-use super::motion::{SMOOTH_FPS, now, sampled, spring};
-use super::tokens::{alpha, glyph, height, inset, radius, space};
-use super::{Handler, Shape, Spinner, Type, Typography, breathing, heading, icon, text_tooltip};
+use super::motion::{SMOOTH_FPS, now, sampled};
+use super::tokens::{alpha, glyph, height, inset, space};
+use super::{
+    Handler, Leading, Shape, SidebarRow, Spinner, Type, Typography, breathing, heading, icon,
+    text_tooltip,
+};
 use crate::ui::theme::Palette;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ClickEvent, Div, Hsla, Motion, MotionExt as _,
-    MotionFrame, Pixels, Role, SharedString, Stateful, Window, canvas, div, px, quad, size,
+    AnyElement, App, ClickEvent, Div, Hsla, Motion, MotionExt as _, MotionFrame, Pixels, Role,
+    SharedString, Stateful, Window, div, ease_in_out, size,
 };
 use gpui_component::Disableable as _;
 use gpui_component::switch::Switch;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Cards across the page column.
 const COLUMNS: usize = 3;
-/// The spring rests within half a unit, so a flight's progress is solved over a thousand.
-const TRAVEL: f32 = 1000.;
-
-/// Where each card was last painted, by card id, so its page can zoom out of it.
-pub type CardRects = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
-
 /// What a card's bottom-left corner shows: a dot or a glyph, never text.
 pub enum CardMark {
     /// A state in a tone, as a breathing status dot.
@@ -71,21 +66,36 @@ impl CardStatus {
     }
 }
 
-/// A card's own on/off setting.
-struct CardSwitch {
+/// A card's own on/off setting. Toggling it reports to `on_change` and never opens the card.
+pub struct CardSwitch {
     on: bool,
-    /// Shown but inert: a setting the card reports and cannot change.
     locked: bool,
     on_change: Handler<bool>,
 }
 
 impl CardSwitch {
+    pub fn new(on: bool, on_change: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            on,
+            locked: false,
+            on_change: Rc::new(on_change),
+        }
+    }
+
+    /// Shown but inert, while the card still opens: a setting the card reports and cannot
+    /// change.
+    #[must_use]
+    pub fn locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
     /// The app's switch, named by the card's `title`; `card` is the card's id.
-    fn render(self, card: &str, title: &SharedString, disabled: bool, cx: &App) -> Switch {
+    fn render(self, card: &str, title: SharedString, disabled: bool, cx: &App) -> Switch {
         let on_change = self.on_change;
         toggle(
             SharedString::from(format!("{card}:switch")),
-            SharedString::clone(title),
+            title,
             self.on,
             cx,
         )
@@ -98,56 +108,64 @@ impl CardSwitch {
     }
 }
 
-/// A card's bottom row: its mark under the glyph, beside its subtext at the trailing edge.
-fn footer(status: Option<Stateful<Div>>, subtext: Option<SharedString>, p: &Palette) -> Div {
+/// The one thing a card's bottom-right corner holds.
+pub enum CardDetail {
+    /// One short fact about the section, worded to fit.
+    Subtext(SharedString),
+    /// The card's own on/off setting.
+    Switch(CardSwitch),
+}
+
+/// A card's bottom row, tall enough for either detail so every card is the same height:
+/// its mark under the glyph, and its subtext or switch at the trailing edge.
+fn footer(status: Option<Stateful<Div>>, detail: Option<AnyElement>, switch: bool) -> Div {
+    let row = (Type::Caption.line_height() * 2.).max(height::MINI);
+    // The mark centres on the switch, or on the subtext's last line.
+    let beside = if switch {
+        height::MINI
+    } else {
+        Type::Caption.line_height()
+    };
     div()
+        .h(row)
         .flex()
         .items_end()
         .gap(space::S)
-        // As wide as the glyph above and as tall as the subtext's last line, so the mark
-        // centres under the one and on the other.
+        // As wide as the glyph above, so the mark centres under it.
         .child(
             div()
                 .w(glyph::HERO)
-                .h(Type::Caption.line_height())
+                .h(beside)
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .children(status),
         )
-        // Room for two lines; one line sits on the bottom.
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .h(Type::Caption.line_height() * 2.)
                 .flex()
                 .flex_col()
-                .justify_end()
-                .text_right()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .children(
-                    subtext.map(|text| div().w_full().text_ellipsis().line_clamp(2).child(text)),
-                ),
+                .items_end()
+                .children(detail),
         )
 }
 
-/// One section of a page: its glyph in the accent beside its title, a row for its switch,
-/// then its status mark under the glyph beside its optional subtext at the trailing edge.
-/// Title and subtext take up to two lines each; a subtext is one short fact that fits.
+/// One section of a page, in its four corners: its glyph in the accent, its title, its
+/// status mark under the glyph, and one detail at the bottom's trailing edge, a subtext
+/// or a switch. Title and subtext take up to two lines each.
 #[derive(IntoElement)]
 #[must_use]
 pub struct Card {
     id: SharedString,
     title: SharedString,
     glyph: SharedString,
-    subtext: Option<SharedString>,
     status: Option<CardStatus>,
-    switch: Option<CardSwitch>,
+    detail: Option<CardDetail>,
     disabled: bool,
-    rects: Option<CardRects>,
+    motion: Option<Motion>,
     on_click: Option<Handler<ClickEvent>>,
 }
 
@@ -161,18 +179,17 @@ impl Card {
             id: id.into(),
             title: title.into(),
             glyph: glyph.into(),
-            subtext: None,
             status: None,
-            switch: None,
+            detail: None,
             disabled: false,
-            rects: None,
+            motion: None,
             on_click: None,
         }
     }
 
-    /// One short fact about the section, at the bottom's trailing edge.
-    pub fn subtext(mut self, subtext: impl Into<SharedString>) -> Self {
-        self.subtext = Some(subtext.into());
+    /// The bottom-right corner: a subtext or a switch, never both.
+    pub fn detail(mut self, detail: CardDetail) -> Self {
+        self.detail = Some(detail);
         self
     }
 
@@ -185,38 +202,15 @@ impl Card {
         self
     }
 
-    /// The switch at the middle row's trailing edge. Toggling it reports here and never
-    /// opens the card.
-    pub fn switch(
-        mut self,
-        on: bool,
-        on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.switch = Some(CardSwitch {
-            on,
-            locked: false,
-            on_change: Rc::new(on_change),
-        });
-        self
-    }
-
-    /// Shows the switch but keeps it inert, while the card still opens.
-    pub fn switch_locked(mut self, locked: bool) -> Self {
-        if let Some(switch) = &mut self.switch {
-            switch.locked = locked;
-        }
-        self
-    }
-
     /// Stepped back and inert, its switch too: a section this page does not have.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// Records where the card paints, for the zoom into its page.
-    pub fn rects(mut self, rects: &CardRects) -> Self {
-        self.rects = Some(Rc::clone(rects));
+    /// Give the selected tile a little depth as its grid opens or returns.
+    pub fn zoom(mut self, flight: &CardZoom) -> Self {
+        self.motion = Some(flight.tile_motion());
         self
     }
 
@@ -233,16 +227,31 @@ impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
         let mut label = self.title.to_string();
-        if let Some(subtext) = &self.subtext {
+        if let Some(CardDetail::Subtext(subtext)) = &self.detail {
             label = format!("{label} · {subtext}");
         }
         let status = self.status.map(|status| {
-            label = format!("{label} · {}", status.label);
+            if !matches!(&self.detail, Some(CardDetail::Subtext(text)) if *text == status.label) {
+                label = format!("{label} · {}", status.label);
+            }
             status.render(&self.id, &p)
         });
-        let switch = self
-            .switch
-            .map(|switch| switch.render(&self.id, &self.title, self.disabled, cx));
+        let switch = matches!(self.detail, Some(CardDetail::Switch(_)));
+        let detail = self.detail.map(|detail| match detail {
+            CardDetail::Subtext(text) => div()
+                .w_full()
+                .text_right()
+                .typography(Type::Caption)
+                .text_color(p.muted)
+                .text_ellipsis()
+                .line_clamp(2)
+                .child(text)
+                .into_any_element(),
+            CardDetail::Switch(switch) => switch
+                .render(&self.id, label.as_str().into(), self.disabled, cx)
+                .into_any_element(),
+        });
+        #[cfg(feature = "snapshot")]
         let id = SharedString::clone(&self.id);
         let card = crate::ui::backdrop::surface(div().id(self.id).relative(), p.card, cx)
             .size_full()
@@ -274,35 +283,17 @@ impl RenderOnce for Card {
                             .line_clamp(2),
                     ),
             )
-            // Kept when empty, so every card in a grid is the same height.
-            .child(
-                div()
-                    .h(height::MINI)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .children(switch),
-            )
-            .child(footer(status, self.subtext, &p))
-            .when_some(self.rects, |card, rects| {
-                let id = SharedString::clone(&id);
-                card.child(
-                    canvas(
-                        move |bounds, _, _| {
-                            rects.borrow_mut().insert(id, bounds);
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            });
+            .child(footer(status, detail, switch));
         #[cfg(feature = "snapshot")]
         let card = card.child(crate::ui::snapshot::probe(format!("card:{id}")));
         if self.disabled {
-            return card.opacity(alpha::DIM);
+            return card
+                .role(Role::Group)
+                .aria_label(label)
+                .opacity(alpha::DIM)
+                .into_any_element();
         }
-        card.when_some(self.on_click, |card, handler| {
+        let card = card.when_some(self.on_click, |card, handler| {
             card.role(Role::Button)
                 .aria_label(label)
                 .focusable()
@@ -310,19 +301,61 @@ impl RenderOnce for Card {
                 .hover(|style| style.bg(p.hover))
                 .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
                 .on_click(move |event, window, cx| handler(event, window, cx))
-        })
+        });
+        match self.motion {
+            Some(motion) => card.with_motion(motion).into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 }
 
 /// Cards in rows of three, every card the same size.
-#[derive(IntoElement, Default)]
+#[derive(IntoElement)]
 pub struct CardGrid {
+    columns: usize,
     cards: Vec<Card>,
 }
 
 impl CardGrid {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            columns: COLUMNS,
+            cards: Vec::new(),
+        }
+    }
+
+    /// A chat side pane has room for two columns.
+    pub fn paired(cards: impl IntoIterator<Item = Card>) -> Self {
+        Self {
+            columns: 2,
+            cards: cards.into_iter().collect(),
+        }
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.cards.extend(other.cards);
+    }
+
+    /// Only destinations have a sidebar row. Its action and availability are the tile's.
+    pub fn sidebar_rows(self, selected: &str, indent: Pixels) -> Vec<SidebarRow> {
+        self.cards
+            .into_iter()
+            .filter_map(|card| {
+                let action = card.on_click?;
+                let current = card.id.as_str() == selected;
+                Some(
+                    SidebarRow::new(
+                        SharedString::from(format!("sidebar:{}", card.id)),
+                        card.title,
+                    )
+                    .leading(Leading::Glyph(card.glyph))
+                    .indent(indent)
+                    .selected(current)
+                    .disabled(card.disabled)
+                    .on_click(move |event, window, cx| action(event, window, cx)),
+                )
+            })
+            .collect()
     }
 
     pub fn card(mut self, card: Card) -> Self {
@@ -337,7 +370,7 @@ impl RenderOnce for CardGrid {
         let mut cards = self.cards.into_iter();
         while cards.len() > 0 {
             let mut row = div().flex().gap(space::S);
-            for _ in 0..COLUMNS {
+            for _ in 0..self.columns {
                 row = row.child(div().flex_1().min_w_0().children(cards.next()));
             }
             grid = grid.child(row);
@@ -346,105 +379,74 @@ impl RenderOnce for CardGrid {
     }
 }
 
-/// A page growing out of its card, or shrinking back into it. The card's surface travels
-/// between the card's rect and the pane's while it dissolves, the page fades in at rest
-/// and the grid fades out beneath them, all on the one spring. The page itself is not
-/// scaled: clipping stays where layout put it, so scaled content would be cut.
+/// The selected tile lifts slightly while its grid dissolves into the page.
+/// The page stays at its final layout so text remains sharp throughout.
+#[derive(Clone, Copy)]
 pub struct CardZoom {
-    /// The card's id in the grid.
-    pub card: SharedString,
     pub opening: bool,
     pub since: Instant,
 }
 
 impl CardZoom {
-    pub fn duration() -> Duration {
-        spring::settling_time(0., 0., TRAVEL)
-    }
+    pub const DURATION: Duration = Duration::from_millis(420);
 
     pub fn landed(&self) -> bool {
-        now() >= self.since + Self::duration()
+        now() >= self.since + Self::DURATION
     }
 
-    /// How much of the page shows at `at`: 0 at the card, 1 at the page.
-    fn shown(opening: bool, since: Instant, at: Instant) -> f32 {
-        let elapsed = sampled(at).saturating_duration_since(since);
-        let (value, _) = spring::at(0., 0., TRAVEL, elapsed);
-        let shown = value / TRAVEL;
-        if opening { shown } else { 1. - shown }
-    }
-
-    /// The page's opacity in flight, or the grid's beneath it.
-    fn opacity(&self, page: bool) -> Motion {
+    /// One reversible timeline for depth and both layers' opacity.
+    fn progress(&self) -> impl Fn(Instant) -> f32 + 'static {
         let (opening, since) = (self.opening, self.since);
-        Motion::opacity(move |at| {
-            let shown = Self::shown(opening, since, at);
-            if page { shown } else { 1. - shown }
+        move |at| {
+            let elapsed = sampled(at).saturating_duration_since(since);
+            let t = (elapsed.as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.);
+            ease_in_out(if opening { t } else { 1. - t })
+        }
+    }
+
+    fn tile_motion(&self) -> Motion {
+        let progress = self.progress();
+        Motion::new(move |at| {
+            let scale = 1. + 0.08 * progress(at);
+            MotionFrame {
+                scale: size(scale, scale),
+                ..MotionFrame::default()
+            }
         })
-        .until(since + Self::duration())
+        .until(self.since + Self::DURATION)
         .max_fps(SMOOTH_FPS)
     }
 
-    /// `grid` beneath `page` while the card's surface travels between them. Neither takes
-    /// clicks in flight; both are laid out as they will rest.
-    pub fn layers(&self, grid: AnyElement, page: AnyElement, rects: &CardRects, cx: &App) -> Div {
-        let p = palette(cx);
-        let (opening, since) = (self.opening, self.since);
-        let end = since + Self::duration();
-        let (card, rects) = (SharedString::clone(&self.card), Rc::clone(rects));
-        // Painted after the grid, so the card's rect is this frame's.
-        let surface = canvas(
-            |_, _, _| {},
-            move |pane, (), window, _| {
-                let Some(card) = rects.borrow().get(&card).copied() else {
-                    return;
-                };
-                if card.size.width <= px(0.) || card.size.height <= px(0.) {
-                    return;
-                }
-                let grow = size(
-                    pane.size.width / card.size.width - 1.,
-                    pane.size.height / card.size.height - 1.,
-                );
-                let travel = pane.origin - card.origin;
-                let motion = Motion::new(move |at| {
-                    let shown = Self::shown(opening, since, at);
-                    MotionFrame {
-                        offset: travel * shown,
-                        scale: size(1. + grow.width * shown, 1. + grow.height * shown),
-                        opacity: 1. - shown,
-                        ..MotionFrame::default()
-                    }
-                })
-                .until(end)
-                .max_fps(SMOOTH_FPS);
-                window.with_motion(motion, card.origin, |window| {
-                    window.paint_quad(quad(
-                        card,
-                        radius::TILE,
-                        p.card,
-                        inset::HAIRLINE,
-                        p.separator,
-                        BorderStyle::Solid,
-                    ));
-                });
-            },
-        );
-        let layer = || div().absolute().inset_0().flex().flex_col();
+    pub fn layers(&self, grid: AnyElement, page: AnyElement) -> Div {
+        let layer = |body, destination| {
+            let progress = self.progress();
+            let fade = Motion::opacity(move |at| {
+                let t = progress(at);
+                if destination { t } else { 1. - t }
+            })
+            .until(self.since + Self::DURATION)
+            .max_fps(SMOOTH_FPS);
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(body)
+                .with_motion(fade)
+        };
         div()
             .relative()
             .size_full()
             .min_h_0()
-            .child(layer().child(grid).with_motion(self.opacity(false)))
-            .child(surface.absolute().inset_0())
-            .child(layer().child(page).with_motion(self.opacity(true)))
+            .child(layer(grid, false))
+            .child(layer(page, true))
             .child(div().absolute().inset_0().occlude())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Card;
+    use super::{Card, CardDetail, CardSwitch};
     use crate::ui::theme::{Accent, Colors, Palette};
     use gpui::prelude::*;
     use gpui::{Context, Modifiers, TestAppContext, Window, div, point, px};
@@ -461,7 +463,10 @@ mod tests {
             let (on, opened) = (Rc::clone(&self.on), Rc::clone(&self.opened));
             div().w(px(300.)).child(
                 Card::new("card", "Title", "hi.gear")
-                    .switch(self.on.get(), move |next, _, _| on.set(*next))
+                    .detail(CardDetail::Switch(CardSwitch::new(
+                        self.on.get(),
+                        move |next, _, _| on.set(*next),
+                    )))
                     .on_click(move |_, _, _| opened.set(opened.get() + 1)),
             )
         }
@@ -478,8 +483,8 @@ mod tests {
             on: Rc::clone(&on),
             opened: Rc::clone(&opened),
         });
-        // The switch: 36 by 20 in the middle row, inside the card's inset and hairline.
-        cx.simulate_click(point(px(265.), px(75.)), Modifiers::default());
+        // The switch: 36 by 20 in the bottom-right corner, inside the card's inset and hairline.
+        cx.simulate_click(point(px(265.), px(87.)), Modifiers::default());
         assert!(on.get(), "the click landed on the switch");
         assert_eq!(opened.get(), 0);
         cx.simulate_click(point(px(150.), px(30.)), Modifiers::default());

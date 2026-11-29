@@ -251,7 +251,7 @@ impl Workspace {
             .as_deref()
     }
 
-    pub(in crate::ui) fn render_providers(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_providers(&self, cx: &Context<Self>) -> Page {
         let add = button("add-provider-page", "Add provider")
             .primary()
             .disabled(!self.client.link.is_ready())
@@ -267,7 +267,6 @@ impl Workspace {
                 .detail("Add a subscription or API provider so Bots have models to use.")
                 .action(add),
         )
-        .into_any_element()
     }
 
     /// An existing setup, its editor built from the live record on first sight.
@@ -276,7 +275,7 @@ impl Workspace {
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let current = self
             .provider_setup
             .editor
@@ -313,7 +312,7 @@ impl Workspace {
         service: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let current = self
             .provider_setup
             .editor
@@ -332,16 +331,14 @@ impl Workspace {
         self.provider_editor(cx)
     }
 
-    fn provider_unavailable(&self) -> AnyElement {
+    fn provider_unavailable(&self) -> Page {
         let empty = if self.client.state.gateway.is_none() {
             EmptyState::new("hi.plugsConnected", "Loading provider").loading()
         } else {
             EmptyState::new("hi.plugsConnected", "Provider unavailable")
                 .detail("It is no longer configured on this gateway.")
         };
-        page("provider", PageHeader::new("Provider"))
-            .child(empty)
-            .into_any_element()
+        page("provider", PageHeader::new("Provider")).child(empty)
     }
 
     pub(in crate::ui) fn add_provider_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -557,6 +554,7 @@ impl Workspace {
             let service =
                 definition.map_or(record.selection.provider.as_str(), |d| d.label.as_str());
             let page = PageTab::Provider(id.clone()); // rules-allow: the page tab owns the id
+            let children = self.submenu_rows(&page, cx);
             let mut row = self
                 .page_row(
                     format!("provider:{id}"),
@@ -566,15 +564,31 @@ impl Workspace {
                     cx,
                 )
                 .meta(service);
-            if matches!(self.primary_page(), Some(PageTab::ProviderPart(open, _)) if open == id) {
-                row = row.selected(true);
-            }
             if self.provider_usage_error(id).is_some() {
                 row = row.status(icon("hi.warning", &palette(cx)).size(glyph::MARK));
             } else if !record.configured {
                 row = row.status(icon("hi.key", &palette(cx)).size(glyph::MARK));
             }
             rows.push(row);
+            rows.extend(children);
+        }
+        if let Some(editor) = self
+            .provider_setup
+            .editor
+            .as_ref()
+            .filter(|editor| editor.is_new)
+            && let Some(parent) = self.provider_grid(&editor.selection.instance)
+            && self.submenu_open(&parent)
+        {
+            let children = self.submenu_rows(&parent, cx);
+            rows.push(self.page_row(
+                "draft-provider",
+                editor.definition.label.as_str(),
+                Leading::Gutter,
+                parent,
+                cx,
+            ));
+            rows.extend(children);
         }
         rows
     }

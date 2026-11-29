@@ -30,9 +30,9 @@ impl Workspace {
     }
 
     /// The connected gateway's paired devices, each with Unpair except this Mac's own.
-    pub(super) fn devices_page(&self, cx: &Context<Self>) -> AnyElement {
-        let header =
-            PageHeader::new("Devices").subtitle(format!("Paired with {}", self.gateway_name()));
+    pub(super) fn devices_page(&self, cx: &Context<Self>) -> Page {
+        let header = PageHeader::new("Paired devices")
+            .subtitle(format!("Paired with {}", self.gateway_name()));
         let page = page("gateway-devices", header);
         let Some((current, clients)) = self.sorted_clients() else {
             let empty = if self.client.link.is_ready() {
@@ -41,7 +41,7 @@ impl Workspace {
                 EmptyState::new("hi.smartPhone01", "Not connected")
                     .detail("Connect to this gateway to see the devices paired with it.")
             };
-            return page.child(empty).into_any_element();
+            return page.child(empty);
         };
         let mut group = Group::new()
             .footer("An unpaired device loses access and must pair again to reconnect.");
@@ -68,8 +68,7 @@ impl Workspace {
                 )
             });
         }
-        page.child(Section::new("Paired devices").child(group))
-            .into_any_element()
+        page.child(group)
     }
 
     fn unpair_device_dialog(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

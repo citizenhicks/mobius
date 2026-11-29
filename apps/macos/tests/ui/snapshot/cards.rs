@@ -9,10 +9,13 @@ use super::probes::{strip_after_capture, undo_after_capture};
 use crate::gateway::Link;
 use crate::host::platform::CloudStatus;
 use crate::ui::navigation::Section;
+use crate::ui::primitives::CardSwitch;
 use crate::ui::router::{AgentSection, GatewayPage, PageTab};
-use crate::ui::{Card, CardGrid, CardMark, PageHeader, Workspace, page, pages, palette};
+use crate::ui::{
+    Card, CardDetail, CardGrid, CardMark, Page, PageHeader, Workspace, page, pages, palette,
+};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Pixels, Size, Window, px, size};
+use gpui::{App, Context, Pixels, Size, Window, px, size};
 use mobius_gateway::wire::{
     ClientStatus, HarnessConfig, ProfileSnapshot, ProviderModelKind, ProviderUsage, RouteTarget,
     SshIdentityRecord,
@@ -287,45 +290,49 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     }),
 ];
 
-pub(in crate::ui) fn variants(cx: &App) -> AnyElement {
+pub(in crate::ui) fn variants(cx: &App) -> Page {
     let p = palette(cx);
     let card = |id: &'static str, title: &'static str, glyph: &'static str| {
         Card::new(id, title, glyph).on_click(|_, _, _| {})
     };
+    let subtext = |text: &'static str| CardDetail::Subtext(text.into());
+    let switch = |on: bool| CardSwitch::new(on, |_, _, _| {});
     let grid = CardGrid::new()
         .card(card("plain", "Plain", "hi.paintBoard"))
-        .card(card("subtext", "Subtext", "hi.info").subtext("v0.17.22"))
+        .card(card("subtext", "Subtext", "hi.info").detail(subtext("v0.17.22")))
         .card(
-            card("dot", "Status dot", "hi.cellTower")
-                .subtext("This Mac")
+            card("dot", "Dot and subtext", "hi.cellTower")
+                .detail(subtext("This Mac"))
                 .status(CardMark::Dot(p.signal), "Ready"),
         )
         .card(
             card("warning", "Warning", "hi.shield02").status(CardMark::Warning, "Unsaved changes"),
         )
         .card(
-            card("spinner", "Spinner", "hi.aiScan")
-                .subtext("3 models")
+            card("spinner", "Spinner and subtext", "hi.aiScan")
+                .detail(subtext("3 models"))
                 .status(CardMark::Running, "Testing"),
         )
-        .card(card("on", "Switch on", "hi.bell").switch(true, |_, _, _| {}))
-        .card(card("off", "Switch off", "hi.clock").switch(false, |_, _, _| {}))
+        .card(
+            card("passed", "Check and subtext", "hi.squareTerminal")
+                .detail(subtext("1 model"))
+                .status(CardMark::Passed, "Test passed"),
+        )
+        .card(card("on", "Switch on", "hi.bell").detail(CardDetail::Switch(switch(true))))
+        .card(card("off", "Switch off", "hi.clock").detail(CardDetail::Switch(switch(false))))
         .card(
             card("locked", "Switch locked", "hi.slidersHorizontal")
-                .switch(true, |_, _, _| {})
-                .switch_locked(true),
+                .detail(CardDetail::Switch(switch(true).locked(true))),
         )
         .card(
-            card("both", "Mark and switch", "hi.squareTerminal")
-                .subtext("1 model")
-                .status(CardMark::Passed, "Test passed")
-                .switch(true, |_, _, _| {}),
+            card("mark-switch", "Warning and switch", "hi.mic01")
+                .detail(CardDetail::Switch(switch(true)))
+                .status(CardMark::Warning, "Needs Web search set to Full."),
         )
         .card(
             card("disabled", "Disabled", "hi.slidersHorizontal")
-                .subtext("Not supported")
+                .detail(subtext("Not supported"))
                 .status(CardMark::Failed, "Test failed")
-                .switch(true, |_, _, _| {})
                 .disabled(true),
         )
         .card(card(
@@ -340,16 +347,17 @@ pub(in crate::ui) fn variants(cx: &App) -> AnyElement {
         ))
         .card(
             card("subtext-two", "Subtext wraps", "hi.hardDrives")
-                .subtext("A subtext that needs a second line to finish")
+                .detail(subtext("A subtext that needs a second line to finish"))
                 .status(CardMark::Dot(p.warning), "Reconnecting"),
         )
-        .card(card("subtext-cut", "Subtext cut", "hi.gitBranch").subtext(
-            "A subtext that runs on well past two full lines of the card and so is cut short",
-        ));
+        .card(
+            card("subtext-cut", "Subtext cut", "hi.gitBranch").detail(subtext(
+                "A subtext that runs on well past two full lines of the card and so is cut short",
+            )),
+        );
     page(
         "card-variants",
         PageHeader::new("Cards").subtitle("Every variant of the card"),
     )
     .child(grid)
-    .into_any_element()
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn machine_page(&self, gateway: &GatewayRef, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn machine_page(&self, gateway: &GatewayRef, cx: &Context<Self>) -> Page {
         let active = self.is_current(gateway);
         let endpoint = match gateway {
             GatewayRef::Local => self.local_endpoint(),
@@ -33,18 +33,18 @@ impl Workspace {
                 .child(self.gateway_cards(cx))
                 .child(self.pairing_section(address.as_deref(), cx));
         }
-        body.into_any_element()
+        body
     }
 
     /// The connected gateway's own pages, one card each with what it holds now; a record
     /// still loading shows the running mark instead.
-    fn gateway_cards(&self, cx: &Context<Self>) -> CardGrid {
+    pub(in crate::ui::pages) fn gateway_cards(&self, cx: &Context<Self>) -> CardGrid {
         let state = &self.client.state;
         let card = |title: &'static str, glyph: &'static str, page: GatewayPage| {
             self.page_card(PageTab::Gateway(page), title, glyph, cx)
         };
         let loaded = |card: Card, subtext: Option<String>| match subtext {
-            Some(subtext) => card.subtext(subtext),
+            Some(subtext) => card.detail(CardDetail::Subtext(subtext.into())),
             None => card.status(CardMark::Running, "Checking this host"),
         };
         let auto = state.gateway.as_ref().map(|gateway| {
@@ -76,15 +76,15 @@ impl Workspace {
                 0 => "No identities".into(),
                 count => counted(count, "identity", "identities"),
             });
-        let routing = card("Auto routing", "hi.slidersHorizontal", GatewayPage::Routing);
+        let routing = card("Auto routing", "hi.split", GatewayPage::Routing);
         CardGrid::new()
-            .card(routing.subtext(auto.unwrap_or_default()))
+            .card(loaded(routing, auto.map(str::to_owned)))
             .card(loaded(
                 card("Paired devices", "hi.smartPhone01", GatewayPage::Devices),
                 devices,
             ))
             .card(loaded(
-                card("GitHub", "hi.gitBranch", GatewayPage::GitHub),
+                card("GitHub", "hi.github", GatewayPage::GitHub),
                 github,
             ))
             .card(loaded(

@@ -6,7 +6,8 @@ use super::settings::{AgentDraft, AgentScope};
 use crate::ui::Workspace;
 use crate::ui::pages::page_key;
 use crate::ui::primitives::{
-    Card, CardGrid, CardMark, Group, PageHeader, Row, chevron, inline_button, page, palette, toggle,
+    Card, CardDetail, CardGrid, CardMark, CardSwitch, Group, Page, PageHeader, Row, chevron,
+    inline_button, page, palette, symbol_icon_or, toggle,
 };
 use crate::ui::router::PageTab;
 use gpui::{
@@ -22,8 +23,8 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Every capability's card: the gateway's catalog gives a capability no glyph of its own.
-const GLYPH: &str = "hi.slidersHorizontal";
+/// A capability whose symbol is missing or unknown to this app.
+const GLYPH: &str = "hi.squaresFour";
 
 /// Why a capability cannot be switched on, if it cannot.
 fn unavailable(
@@ -164,29 +165,29 @@ impl Workspace {
             };
             let (owner, id) = (AgentScope::clone(scope), feature.id.clone()); // rules-allow: the 'static switch listener owns its copy of the feature ID
             let label = feature.label.as_str();
+            let glyph = symbol_icon_or(feature.symbol.as_ref(), GLYPH);
             // Only a capability with settings or extensions has a page to open.
             let card = if has_details(gateway, feature) {
-                self.page_card(page, label, GLYPH, cx)
+                self.page_card(page, label, glyph, cx)
             } else {
-                Card::new(page_key(&page), label, GLYPH)
+                Card::new(page_key(&page), label, glyph)
             };
-            let mut card = card
-                .switch(
-                    enabled,
-                    cx.listener(move |this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.update_draft(
-                            &owner,
-                            |draft| {
-                                if let Some(config) = draft.mobius_mut() {
-                                    config.middleware.set_enabled(id.as_str(), on);
-                                }
-                            },
-                            cx,
-                        );
-                    }),
-                )
-                .switch_locked(locked);
+            let switch = CardSwitch::new(
+                enabled,
+                cx.listener(move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.update_draft(
+                        &owner,
+                        |draft| {
+                            if let Some(config) = draft.mobius_mut() {
+                                config.middleware.set_enabled(id.as_str(), on);
+                            }
+                        },
+                        cx,
+                    );
+                }),
+            );
+            let mut card = card.detail(CardDetail::Switch(switch.locked(locked)));
             if let Some(warning) = warning {
                 card = card.status(CardMark::Warning, warning);
             }
@@ -203,7 +204,7 @@ impl Workspace {
         feature: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Page {
         let scope = Rc::new(bot.map_or(AgentScope::Defaults, AgentScope::Bot));
         self.ensure_draft(&scope, window, cx);
         let key = SharedString::from(format!("capability:{}:{feature}", scope.key()));
@@ -215,9 +216,7 @@ impl Workspace {
             Some((draft, gateway, feature, draft.mobius()?))
         });
         let Some((draft, gateway, feature, config)) = found else {
-            return page(key, PageHeader::new("Capability"))
-                .child(self.agent_unavailable(&scope))
-                .into_any_element();
+            return page(key, PageHeader::new("Capability")).child(self.agent_unavailable(&scope));
         };
         let enabled = feature.required || config.middleware.enabled(&feature.id);
         let mut group = Group::new();
@@ -228,7 +227,7 @@ impl Workspace {
             group = group.child(Self::extension_row(&scope, config, extension, enabled, cx));
         }
         let header = PageHeader::new(feature.label.as_str()).subtitle(feature.description.as_str());
-        page(key, header).child(group).into_any_element()
+        page(key, header).child(group)
     }
 
     /// The feature's settings and active extensions, joined for its row.

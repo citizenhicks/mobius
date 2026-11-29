@@ -39,7 +39,7 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{ResizableState, Sizable, WindowExt};
 use mobius::SessionId;
 use primitives::{
-    BotFace, BotFaceView, BotMood, Card, CardGrid, CardMark, CardRects, CardZoom, EditKind,
+    BotFace, BotFaceView, BotMood, Card, CardDetail, CardGrid, CardMark, CardZoom, EditKind,
     EmptyState, Group, Handler, Leading, MenuChoice, Page, PageHeader, RailGlyph, Row, Section,
     Shape, SidebarRow, Spinner, StackedField, TextEdit, ToggleExt, Tone, Type, Typography,
     accent_tile_picker, ago, alpha, apple_toolbar_button, back_icon, breathing, button, button_row,
@@ -400,7 +400,7 @@ impl Render for Workspace {
         snapshot::count_render(0);
         self.track_panel_motion(window, cx);
         self.track_disclosure(window, cx);
-        let body = self.page_body(window, cx);
+        let (header, body) = self.page_body(window, cx);
         let body = self.workspace_body(body, cx);
         self.sync_window_background(window);
         div()
@@ -427,7 +427,7 @@ impl Render for Workspace {
             .text_size(Type::Body.size())
             .text_color(p.text)
             .child(backdrop::layer(&p, cx))
-            .child(self.chrome(window, cx))
+            .child(self.chrome(header, window, cx))
             .child(body)
             .children(self.toast_layer(cx))
     }

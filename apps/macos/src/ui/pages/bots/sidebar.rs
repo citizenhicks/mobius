@@ -1,8 +1,9 @@
 //! The Bots list, and the agent defaults and extensions rows of the möbius list (WP4).
 
+use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::navigation::sidebar_list;
-use crate::ui::primitives::{Leading, SidebarRow, glyph, icon, palette};
+use crate::ui::primitives::{CardGrid, Leading, SidebarRow, glyph, icon, palette};
 use crate::ui::router::{AgentSection, PageTab};
 use crate::ui::theme::Accent;
 use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
@@ -63,34 +64,42 @@ impl Workspace {
             PageTab::Bot(Arc::clone(id)),
             cx,
         );
-        let sections = AgentSection::for_harness(bot.harness)
-            .iter()
-            .map(|&section| {
-                self.page_row(
-                    format!("bot-{}:{id}", section.label()),
-                    section.label(),
-                    Leading::Gutter,
-                    PageTab::BotSettings(Arc::clone(id), section),
-                    cx,
-                )
-            });
-        std::iter::once(overview).chain(sections).collect()
+        let mut rows = vec![overview];
+        rows.extend(self.submenu_rows(&PageTab::Bot(Arc::clone(id)), cx));
+        rows
     }
 
-    /// The agent defaults' sections, text aligned with their group's name.
-    pub(in crate::ui) fn defaults_rows(&self, cx: &Context<Self>) -> Vec<SidebarRow> {
-        AgentSection::DEFAULTS
-            .into_iter()
-            .map(|section| {
-                self.page_row(
-                    format!("defaults-{}", section.label()),
-                    section.label(),
-                    Leading::Gutter,
-                    PageTab::AgentDefaults(section),
-                    cx,
+    pub(in crate::ui::pages) fn agent_submenu_cards(
+        &self,
+        page: &PageTab,
+        cx: &Context<Self>,
+    ) -> Option<CardGrid> {
+        let gateway = self.client.state.gateway.as_ref()?;
+        let (scope, sections, config) = match page {
+            PageTab::Bot(id) => {
+                let bot = self.client.state.bot(id)?;
+                (
+                    AgentScope::Bot(Arc::clone(id)),
+                    AgentSection::for_harness(bot.harness),
+                    bot.config.config.mobius().map(Arc::as_ref),
                 )
-            })
-            .collect()
+            }
+            PageTab::Defaults => (
+                AgentScope::Defaults,
+                AgentSection::DEFAULTS.as_slice(),
+                gateway
+                    .agent_catalog
+                    .bot_defaults
+                    .as_ref()
+                    .map(|d| &d.config),
+            ),
+            _ => return None,
+        };
+        let mut cards = self.agent_cards(&scope, sections, config, cx);
+        if let Some(capabilities) = self.capability_cards(&scope, cx) {
+            cards.extend(capabilities);
+        }
+        Some(cards)
     }
 
     /// Install extension, then the installed extensions by name.
