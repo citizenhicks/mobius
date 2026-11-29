@@ -102,30 +102,39 @@ fn provider(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 
 const BOT: &str = "fixture-mobius";
 /// A window tall enough for a Bot page down to its last capability card.
-const TALL: Size<Pixels> = size(px(1600.), px(1300.));
+const TALL: Size<Pixels> = size(px(1600.), px(1350.));
 
-/// The harness fixture with four capabilities: Memory on, Web search off with a setting,
-/// Planning required, and Voice on while Web search lacks what it needs.
+/// The harness fixture with eight capabilities, each with its gateway symbol but one:
+/// Tools and Messages required, Memory on, Web search off with a setting, and Voice on
+/// while Web search lacks what it needs.
 fn capabilities(this: &mut Workspace) {
     fixture(this);
     let Some(gateway) = &mut this.client.state.gateway else {
         return;
     };
     let catalog = &mut gateway.agent_catalog;
+    let feature = |id: &str, label: &str, symbol: &str, required: bool| {
+        json!({"id": id, "label": label, "symbol": symbol, "required": required,
+            "description": format!("The {label} capability."), "settings": []})
+    };
     let features = json!([
-        {"id": "memory", "label": "Memory", "required": false, "settings": [],
-            "description": "Remember short facts across this Bot's chats."},
-        {"id": "web", "label": "Web search", "required": false,
+        feature("tools", "Tools", "repair", true),
+        feature("messages", "Messages", "message_square_text", true),
+        feature("artifacts", "Artifacts", "file_download", false),
+        feature("intelligent_ui", "Intelligent UI", "dashboard_square_02", false),
+        feature("memory", "Memory", "brain", false),
+        {"id": "web", "label": "Web search", "symbol": "search", "required": false,
             "description": "Search the web and read what it finds.",
             "settings": [{"id": "results", "label": "Results", "composer": false,
                 "description": "How many results one search reads.",
                 "type": "integer", "min": 1, "max": 20, "step": 1}]},
-        {"id": "planning", "label": "Planning", "required": true, "settings": [],
-            "description": "Keeps a plan for longer work."},
-        {"id": "voice", "label": "Voice", "required": false, "settings": [],
-            "description": "Talk with this Bot.",
+        {"id": "voice", "label": "Voice", "symbol": "microphone", "required": false,
+            "description": "Talk with this Bot.", "settings": [],
             "requires": [{"middleware": "web", "setting": "mode", "value": "full",
                 "reason": "Needs Web search set to Full."}]},
+        // No symbol: the generic glyph.
+        {"id": "plugin", "label": "Plugin", "required": false, "settings": [],
+            "description": "A capability this app has no glyph for."},
     ]);
     match serde_json::from_value(features) {
         Ok(features) => catalog.middleware_features = features,

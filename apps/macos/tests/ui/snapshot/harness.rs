@@ -227,7 +227,7 @@ pub(super) fn fixture(this: &mut Workspace) {
     }
     this.client.state.gateway = catalog("typed offline harness catalog", |ready, agents| {
         agents["bot_defaults"] = serde_json::json!(defaults);
-        agents["middleware_features"] = serde_json::json!([{"id": "memory", "label": "Memory",
+        agents["middleware_features"] = serde_json::json!([{"id": "memory", "label": "Memory", "symbol": "brain",
                     "description": "Remember short facts across this Bot's chats.",
                     "required": false, "settings": []}]);
         agents["contributions"] = serde_json::json!([{"capability": "memory", "count": null,
