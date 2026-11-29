@@ -38,8 +38,7 @@ use crate::{Error, Result};
 
 pub(crate) const MIN_ROUTINE_INTERVAL_SECONDS: u64 = 60;
 
-const STATE_VERSION: u32 = 10;
-const STATE_FILE: &str = storage::STATE_FILE;
+pub(crate) use storage::{BOT_DATABASE, STATE_FILE};
 const STATE_LOCK_FILE: &str = "bots-state.lock";
 const ROUTINES_DIR: &str = "routines";
 const ROUTINE_SUBMISSION_PREFIX: &str =
@@ -338,10 +337,9 @@ impl ActiveRoutineRun {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BotState {
-    version: u32,
     bots: Vec<StoredBot>,
     routines: Vec<StoredRoutine>,
     pending_bot_deletion: Option<PendingBotDeletion>,
@@ -437,17 +435,6 @@ impl From<&BotRecord> for StoredBot {
             tint: bot.tint,
             shape: bot.shape,
             config: BotConfig::try_from(Arc::clone(&bot.config)).expect("valid test composition"),
-        }
-    }
-}
-
-impl Default for BotState {
-    fn default() -> Self {
-        Self {
-            version: STATE_VERSION,
-            bots: Vec::new(),
-            routines: Vec::new(),
-            pending_bot_deletion: None,
         }
     }
 }
@@ -1878,12 +1865,6 @@ fn validate_schedule(
 
 /// Checks each record read from disk; in-process records are built from checked input.
 fn validate_records(state: &BotState, routines_dir: &Path) -> Result<()> {
-    if state.version != STATE_VERSION {
-        return Err(Error::Internal(format!(
-            "unsupported Bot state version {}",
-            state.version
-        )));
-    }
     for bot in &state.bots {
         let parsed = Uuid::parse_str(&bot.id)
             .map_err(|error| Error::Internal(format!("invalid persisted Bot ID: {error}")))?;

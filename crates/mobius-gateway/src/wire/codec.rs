@@ -1,6 +1,6 @@
 use super::{
-    AsyncRead, AsyncWrite, DeserializeOwned, Duration, Error, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    Result, Serialize, ServerFrame, WRITE_TIMEOUT, WebSocketError,
+    AsyncRead, AsyncWrite, DeserializeOwned, Duration, Error, MAX_FRAME_BYTES, Result, Serialize,
+    ServerFrame, WIRE, WRITE_TIMEOUT, WebSocketError,
 };
 use tokio::io::AsyncReadExt as _;
 use tokio::io::AsyncWriteExt as _;
@@ -255,10 +255,10 @@ fn retry_after(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Opt
 /// # Errors
 ///
 /// Returns an error if the supplied value is invalid.
-pub fn validate_version(version: u16) -> Result<()> {
-    if version != PROTOCOL_VERSION {
+pub fn validate_wire(version: u16) -> Result<()> {
+    if version != WIRE {
         return Err(Error::Protocol(format!(
-            "unsupported protocol version {version}; expected {PROTOCOL_VERSION}"
+            "unsupported wire-{version}; expected wire-{WIRE}"
         )));
     }
     Ok(())

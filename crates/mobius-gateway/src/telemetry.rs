@@ -344,7 +344,7 @@ impl Telemetry {
     fn header(&self, sink: &TelemetrySink, now: i64) -> Value {
         json!({"version": 1, "sent_at": now, "sequence": self.sequence.fetch_add(1, Ordering::Relaxed),
             "instance": self.instance, "gateway_version": env!("CARGO_PKG_VERSION"),
-            "protocol_version": crate::wire::PROTOCOL_VERSION, "started_at_ms": self.started_at_ms,
+            "wire": crate::wire::WIRE, "started_at_ms": self.started_at_ms,
             "uptime_seconds": self.started.elapsed().as_secs(), "fields": sink.fields})
     }
     // Reserve runtime mutation before changing durable configuration, so assignment cannot fail afterward.

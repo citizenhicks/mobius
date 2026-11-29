@@ -92,7 +92,7 @@ impl ClientView {
         }
         let empty_catalog = AgentCatalog::default();
         let encoded = CatalogFrame::new(
-            crate::wire::PROTOCOL_VERSION,
+            crate::wire::WIRE,
             request_id,
             CatalogPayload::new(&payload, &omitted, viewable, &empty_catalog),
         );
@@ -203,7 +203,7 @@ impl ClientView {
             })
             .collect();
         let frame = CatalogFrame {
-            version: crate::wire::PROTOCOL_VERSION,
+            wire: crate::wire::WIRE,
             message: CatalogMessage::SessionsChanged {
                 sessions: slots,
                 revision: &catalog.revision,
@@ -242,7 +242,7 @@ fn unchanged_positions(
 
 #[derive(Serialize)]
 struct CatalogFrame<'frame> {
-    version: u16,
+    wire: u16,
     #[serde(flatten)]
     message: CatalogMessage<'frame>,
 }
@@ -265,7 +265,7 @@ enum CatalogMessage<'frame> {
 
 impl<'frame> CatalogFrame<'frame> {
     const fn new(
-        version: u16,
+        wire: u16,
         request_id: Option<&'frame str>,
         payload: CatalogPayload<'frame>,
     ) -> Self {
@@ -276,7 +276,7 @@ impl<'frame> CatalogFrame<'frame> {
             },
             None => CatalogMessage::Ready { payload },
         };
-        Self { version, message }
+        Self { wire, message }
     }
 }
 

@@ -7,7 +7,7 @@ use super::{
     SEC_WEBSOCKET_PROTOCOL, SelectedChat, ServerConfig, ServerFrame, ServerMessage, SharedFrame,
     StatusCode, TcpStream, TlsAcceptor, TlsConfig, Utc, Uuid, WEBSOCKET_BRIDGE_BYTES,
     WebSocketConfig, accept_hdr_async_with_config, broadcast, handle_message, read_frame,
-    read_frame_with_limit, selected_broadcast, validate_version, websocket_error, write_frame,
+    read_frame_with_limit, selected_broadcast, validate_wire, websocket_error, write_frame,
     write_rejection, write_server_error,
 };
 use crate::host::GatewayUpdate;
@@ -92,7 +92,7 @@ impl PreAuthConnectionAdmission {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct PreAuthClientFrame {
-    version: u16,
+    wire: u16,
     #[serde(flatten)]
     message: PreAuthClientMessage,
 }
@@ -917,8 +917,8 @@ async fn authenticate_connection(
     .await
     .map_err(|elapsed| authentication_deadline(&elapsed))??
     .ok_or(Error::Unauthorized)?;
-    if let Err(error) = validate_version(first.version) {
-        write_server_error(writer, "protocol_version", error.to_string(), true).await?;
+    if let Err(error) = validate_wire(first.wire) {
+        write_server_error(writer, "wire_mismatch", error.to_string(), true).await?;
         return Ok(None);
     }
     let Some(authenticated_admission) = admission.promote() else {

@@ -19,6 +19,7 @@ use crate::harness::mobius::provider_catalog;
 use mobius::backend::model::provider::{
     BaseUrl, ModelPreset, ProviderAuth, ProviderDefinition, default_provider, provider,
 };
+use mobius::contract::STORAGE;
 use mobius::protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,7 +51,6 @@ pub(crate) use self::workspace::{
 };
 pub use crate::server::ConnectionPolicy;
 
-const CONFIG_VERSION: u32 = 30;
 pub(crate) const MAX_CAPACITY: usize = 4_096;
 
 pub(crate) fn bounded<T>(name: &str, value: T, range: std::ops::RangeInclusive<T>) -> Result<()>
@@ -66,7 +66,6 @@ where
     }
     Ok(())
 }
-const CHAT_SPEC_VERSION: u32 = 15;
 pub(crate) const CHAT_SPEC_METADATA_KEY: &str = "mobius_gateway.chat";
 const CONFIG_FILE: &str = "gateway.toml";
 const CLOUDFLARE_TOKEN_FILE: &str = "cloudflare-token";
@@ -127,7 +126,7 @@ pub enum CloudflareConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
-    version: u32,
+    storage: u32,
     /// Gateway lifecycle and private ingress.
     #[serde(default)]
     pub runtime: RuntimeConfig,
@@ -238,7 +237,6 @@ pub(crate) struct ProviderRegistration {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatSpec {
-    version: u32,
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) attached_folders: Vec<PathBuf>,
     pub(crate) bot_id: Arc<str>,
@@ -326,7 +324,7 @@ impl GatewayConfig {
         cloudflare: Option<CloudflareConfig>,
     ) -> Self {
         Self {
-            version: CONFIG_VERSION,
+            storage: STORAGE,
             runtime: Default::default(),
             connections: Default::default(),
             auth: Default::default(),
@@ -650,10 +648,10 @@ impl GatewayConfig {
     ///
     /// Returns an error if the supplied value is invalid.
     pub fn validate(&self) -> Result<()> {
-        if self.version != CONFIG_VERSION {
+        if self.storage != STORAGE {
             return Err(Error::Invalid(format!(
-                "unsupported gateway config version {}",
-                self.version
+                "gateway config uses storage-{}; expected storage-{STORAGE}",
+                self.storage
             )));
         }
         self.telemetry.validate()?;
@@ -789,7 +787,6 @@ impl ChatSpec {
         tls: Option<&TlsConfig>,
     ) -> Result<Self> {
         Ok(Self {
-            version: CHAT_SPEC_VERSION,
             workspace: Some(validate_chat_workspace(workspace, state_dir, tls)?.into_path()),
             attached_folders: Vec::new(),
             bot_id: Arc::clone(&bot.id),
@@ -834,7 +831,6 @@ impl ChatSpec {
 
     pub(crate) fn persistent(bot: &crate::wire::BotRecord) -> Self {
         Self {
-            version: CHAT_SPEC_VERSION,
             workspace: None,
             attached_folders: Vec::new(),
             bot_id: Arc::clone(&bot.id),
@@ -900,12 +896,6 @@ impl ChatSpec {
     }
 
     fn validate(&self, state_dir: &Path, tls: Option<&TlsConfig>) -> Result<()> {
-        if self.version != CHAT_SPEC_VERSION {
-            return Err(Error::Internal(format!(
-                "unsupported chat configuration version {}",
-                self.version
-            )));
-        }
         if self.bot_id.is_empty() {
             return Err(Error::Internal("chat Bot ownership is invalid".into()));
         }

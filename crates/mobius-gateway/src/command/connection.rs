@@ -410,5 +410,5 @@ pub(super) fn write_connection(
 }
 
 pub(super) fn pairing_setup_payload(endpoint: &Endpoint, code: &str) -> String {
-    format!("mobius-pair:v1|{endpoint}|{code}")
+    format!("mobius-pair:wire-1|{endpoint}|{code}")
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-let gatewayProtocolVersion = 111
+let gatewayWireVersion = 1
 let gatewayDictationChunkBytes = 48_000
 
 struct GatewayRequest: Encodable, Sendable {
@@ -9,7 +9,7 @@ struct GatewayRequest: Encodable, Sendable {
     init(_ type: String, _ fields: [String: JSONValue] = [:]) {
         var fields = fields
         fields["type"] = .string(type)
-        fields["version"] = .integer(Int64(gatewayProtocolVersion))
+        fields["wire"] = .integer(Int64(gatewayWireVersion))
         body = .object(fields)
     }
 
@@ -22,7 +22,7 @@ struct GatewayEnvelope: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         body = try JSONValue(from: decoder)
-        guard body["version"]?.intValue == gatewayProtocolVersion else {
+        guard body["wire"]?.intValue == gatewayWireVersion else {
             throw DesktopError("Update the app and gateway together.")
         }
         type = try body.requiredString("type")

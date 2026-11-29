@@ -27,6 +27,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         core.display()
     );
     println!(
+        "cargo:rerun-if-changed={}/crates/mobius/src/contract.rs",
+        core.display()
+    );
+    println!(
         "cargo:rerun-if-changed={}/.github/sync-gateway-contract.py",
         core.display()
     );

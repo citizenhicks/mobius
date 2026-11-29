@@ -127,8 +127,8 @@ impl Workspace {
             group = group
                 .child(Row::new("gateway-version", "Version").mono(&ready.gateway_version))
                 .child(
-                    Row::new("gateway-protocol", "Wire protocol")
-                        .mono(format!("v{}", mobius_gateway::wire::PROTOCOL_VERSION)),
+                    Row::new("gateway-wire", "Wire")
+                        .mono(format!("wire-{}", mobius_gateway::wire::WIRE)),
                 )
                 .child(Row::new("gateway-bots", "Bots").value(ready.bots.len().to_string()))
                 .child(

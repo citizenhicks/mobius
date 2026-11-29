@@ -86,7 +86,6 @@ impl Serialize for Header<'_> {
         // Exhaustive matching makes a newly added checkpoint field a compile-time decision.
         let Checkpoint {
             context: _,
-            version,
             session_id,
             session_context,
             metadata,
@@ -107,8 +106,7 @@ impl Serialize for Header<'_> {
             pending_tools,
             pending_approval,
         } = self.0;
-        let mut header = serializer.serialize_struct("Checkpoint", 20)?;
-        header.serialize_field("version", version)?;
+        let mut header = serializer.serialize_struct("Checkpoint", 19)?;
         header.serialize_field("session_id", session_id)?;
         header.serialize_field("session_context", session_context)?;
         header.serialize_field("metadata", metadata)?;
@@ -134,8 +132,8 @@ impl Serialize for Header<'_> {
 
 /// Single-pass deserialization target for a stored checkpoint header without DOM round-tripping.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct DecodedHeader {
-    version: u32,
     session_id: SessionId,
     session_context: Arc<crate::protocol::SessionContext>,
     metadata: std::collections::BTreeMap<String, Value>,
@@ -167,7 +165,6 @@ impl DecodedHeader {
             ));
         }
         Ok(Checkpoint {
-            version: self.version,
             session_id: self.session_id,
             session_context: self.session_context,
             metadata: self.metadata,

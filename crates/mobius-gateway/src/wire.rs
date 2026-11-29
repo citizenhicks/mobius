@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::error::Error as WebSocketError;
 
 use crate::{Error, Result};
 
-pub use self::codec::{FrameReader, read_frame, validate_version, write_frame};
+pub use self::codec::{FrameReader, read_frame, validate_wire, write_frame};
 pub(crate) use self::codec::{
     SharedFrame, encode_bounded_frame, read_frame_with_limit, websocket_error, write_encoded,
 };
@@ -96,8 +96,7 @@ mod desktop_bytes {
     }
 }
 
-/// Current gateway protocol version.
-pub const PROTOCOL_VERSION: u16 = 111;
+pub use mobius::contract::WIRE;
 /// Maximum raw RFB payload in one desktop data frame.
 pub const MAX_DESKTOP_CHUNK_BYTES: usize = 16 * 1024;
 /// The largest file read one request may ask for, stored or workspace.

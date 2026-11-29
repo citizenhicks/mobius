@@ -47,7 +47,7 @@ use crate::host::{GatewayHost, HostHandle, Rejection, SessionHistoryPage};
 use crate::wire::{
     CatalogHint, ClientCapabilities, ClientFrame, ClientMessage, ClientStatus, DirectoryEntry,
     DirectoryListing, FrameReader, GatewayNotification, MAX_FRAME_BYTES, ProfileSnapshot,
-    ServerFrame, ServerMessage, SharedFrame, read_frame, read_frame_with_limit, validate_version,
+    ServerFrame, ServerMessage, SharedFrame, read_frame, read_frame_with_limit, validate_wire,
     websocket_error, write_frame,
 };
 use crate::{Error, Result};

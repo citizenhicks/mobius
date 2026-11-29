@@ -377,7 +377,7 @@ async fn exchange<T>(
         .map_err(gateway_error)?;
     let mut events = events.scoped();
     loop {
-        let Some(ServerFrame { version, message }) =
+        let Some(ServerFrame { wire, message }) =
             next_frame(terminal, state, &mut events, Cancel::Disabled).await?
         else {
             return Err(Error::Stopped("setup request cancelled".into()));
@@ -390,7 +390,7 @@ async fn exchange<T>(
             ControlFlow::Continue(ServerMessage::Accepted { request_id: actual })
                 if actual == request_id => {}
             ControlFlow::Continue(message) => events
-                .defer(ServerFrame { version, message })
+                .defer(ServerFrame { wire, message })
                 .map_err(gateway_error)?,
         }
     }

@@ -137,7 +137,7 @@ the gateway remains running.
 
 ### Encrypted channel
 
-Every WebSocket connection requires the `mobius-noise-v1` subprotocol and an inner
+Every WebSocket connection requires the `mobius-wire-1` subprotocol and an inner
 `Noise_NK_25519_ChaChaPoly_SHA256` channel. Pairing codes and device tokens contain
 the gateway public-key pin (`m1.<public-key>.<secret>`); the full credential is
 sent only after that pinned handshake succeeds. Pairing, commands, files, events,
@@ -305,17 +305,27 @@ the starting gateway executable is newer, it gracefully stops the old process
 and starts a fresh one with the existing configuration, chats, and pairing state.
 CLI autostart and the dashboard use this same version check.
 
-## Wire protocol notes for client authors
+## Release contracts
 
-The frame version identifies a breaking change. An optional catalog field can
-ship at the same version when released readers ignore it and new readers can
-interpret its absence. Check both directions before emitting the field. For
-example, the 0.17.17 Rust clients reject unfamiliar fields inside session
-`activity`, even though they accept extra fields on the enclosing session record.
+The public contracts are **wire-1** for gateway communication and **storage-1**
+for durable state. The frame carries the numeric `wire` field. Wire covers the
+encrypted WebSocket and direct connections, gateway operations and events,
+and the Mobius-owned interfaces used by clients, relays and provider adapters.
+A provider's upstream API version is independent.
 
-New operations can use the same version when the gateway advertises them and
-the client sends them only after that advertisement. Renaming a required field
-or sending an unfamiliar message type to every client requires a version bump.
+Storage covers gateway configuration, chat specifications, Bot catalogs and run
+history, checkpoints and journals. A mismatched store must be rejected before
+writers start. Keep the independently openable stores identifiable.
+
+Assign each number once during release preparation. Feature commits record a
+pending break and the released peer or store that would fail. Use a disposable
+state directory for development builds with a pending break. Keep Wire when old
+and new peers can use their shared operations in both directions. Advertise new
+operations before use and send optional events only to interested connections.
+Keep Storage when existing state retains its meaning and older writers are safe.
+A release can change either, both or neither. Check the previous released
+artifacts against the candidate, including refusal before writes for an
+incompatible store. Pre-1.0 runtimes implement only the current pair.
 
 Authenticated clients may send `set_notifications` with a request ID and a `disabled` array
 containing `sessions` and/or `bots` to suppress unsolicited catalog updates. An empty array

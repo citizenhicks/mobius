@@ -43,6 +43,9 @@ use crate::protocol::Event;
 use crate::protocol::SessionContext;
 
 mod event_journal;
+mod format;
+
+pub use format::SqliteFormat;
 
 use self::event_journal::store_event;
 
@@ -53,7 +56,8 @@ use context_store::{
     prepare_append, sqlite_integer,
 };
 
-const SCHEMA_VERSION: i64 = 15;
+/// SQLite file identity for session checkpoints and their journals.
+pub const CHECKPOINT_DATABASE: SqliteFormat = SqliteFormat::new(*b"MBCP");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl rusqlite::ToSql for SessionId {
@@ -70,8 +74,6 @@ impl rusqlite::types::FromSql for SessionId {
 }
 
 const SCHEMA: &str = "
-PRAGMA auto_vacuum = INCREMENTAL;
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS middleware_state (
     scope TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -143,31 +145,7 @@ CREATE INDEX IF NOT EXISTS sessions_parent_idx
     ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS event_journal_kind_idx
     ON event_journal(session_id, event_kind, sequence);
-PRAGMA user_version = 15;
-COMMIT;
 ";
-
-/// Returns the database's declared schema version, or `None` for an empty new database.
-///
-/// An existing unversioned schema reports `Some(0)`, so callers can reject it
-/// before initializing their own schema.
-///
-/// # Errors
-///
-/// Returns SQLite's error if the database header or schema cannot be read.
-pub fn existing_schema_version(connection: &Connection) -> rusqlite::Result<Option<i64>> {
-    let version =
-        connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-    if version != 0 {
-        return Ok(Some(version));
-    }
-    let populated = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_schema LIMIT 1)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    Ok(populated.then_some(0))
-}
 
 /// Stores latest checkpoints, transcripts, and middleware state in SQLite.
 pub struct SqliteCheckpoint {
@@ -229,27 +207,14 @@ impl SqliteCheckpoint {
     pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         prepare_path(&path)?;
-        let connection = Connection::open(&path)?;
+        let mut connection = Connection::open(&path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
-        let version = existing_schema_version(&connection)?;
-        if version == Some(0) {
-            return Err(Error::Checkpoint(format!(
-                "unversioned SQLite database is not empty; expected schema version \
-                 {SCHEMA_VERSION} (start with a fresh database)"
-            )));
-        }
-        if let Some(version) = version
-            && version != SCHEMA_VERSION
-        {
-            return Err(Error::Checkpoint(format!(
-                "unsupported SQLite schema version {version}; expected {SCHEMA_VERSION} \
-                 (use a matching runtime or a qualified offline conversion)"
-            )));
-        }
+        let initialized = CHECKPOINT_DATABASE.initialized(&connection)?;
         configure_connection(&connection)?;
-        if version.is_none() {
+        if !initialized {
             // auto_vacuum must be chosen before WAL initializes a new database header.
-            connection.execute_batch(SCHEMA)?;
+            connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            CHECKPOINT_DATABASE.initialize(&mut connection, SCHEMA)?;
         }
         let journal_mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;

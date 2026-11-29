@@ -71,7 +71,7 @@ pub async fn await_response<T>(
 ) -> Result<T> {
     let mut events = events.scoped();
     loop {
-        let ServerFrame { version, message } =
+        let ServerFrame { wire, message } =
             events.next().await.map_err(gateway_error)?.ok_or_else(|| {
                 Error::Stopped("gateway disconnected while awaiting a response".into())
             })?;
@@ -96,7 +96,7 @@ pub async fn await_response<T>(
                 apply_session_changes(&mut gateway.sessions, sessions);
             }
             (_, message) => events
-                .defer(ServerFrame { version, message })
+                .defer(ServerFrame { wire, message })
                 .map_err(gateway_error)?,
         }
     }

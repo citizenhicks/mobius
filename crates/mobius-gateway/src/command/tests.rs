@@ -144,82 +144,73 @@ async fn report_gateway_version(
     version: Option<&str>,
     protocol: u16,
 ) {
-    use crate::wire::{
-        ClientFrame, FrameReader, PROTOCOL_VERSION, ServerFrame, read_frame, write_frame,
-    };
+    use crate::wire::{ClientFrame, FrameReader, ServerFrame, WIRE, read_frame, write_frame};
 
-    for expected_protocol in [PROTOCOL_VERSION, protocol] {
-        let (stream, _) = listener.accept().await.expect("accept version check");
-        let (reader, mut writer) = tokio::io::split(stream);
-        let frame = read_frame::<ClientFrame>(&mut FrameReader::new(reader))
-            .await
-            .expect("read authentication")
-            .expect("authentication frame");
-        assert_eq!(frame.version, expected_protocol);
-        assert_eq!(
-            frame.message,
-            ClientMessage::Authenticate {
-                token: "version-check-token".into(),
-                client: ClientCapabilities::default(),
-                catalog: Default::default(),
-            }
-        );
-        if frame.version != protocol {
-            write_frame(
-                &mut writer,
-                &ServerFrame {
-                    version: protocol,
-                    message: ServerMessage::Error {
-                        code: "protocol_version".into(),
-                        message: "unsupported protocol version".into(),
-                        fatal: true,
-                    },
-                },
-            )
-            .await
-            .expect("reject newer protocol");
-            continue;
+    let (stream, _) = listener.accept().await.expect("accept version check");
+    let (reader, mut writer) = tokio::io::split(stream);
+    let frame = read_frame::<ClientFrame>(&mut FrameReader::new(reader))
+        .await
+        .expect("read authentication")
+        .expect("authentication frame");
+    assert_eq!(frame.wire, WIRE);
+    assert_eq!(
+        frame.message,
+        ClientMessage::Authenticate {
+            token: "version-check-token".into(),
+            client: ClientCapabilities::default(),
+            catalog: Default::default(),
         }
+    );
+    if frame.wire != protocol {
         write_frame(
             &mut writer,
             &ServerFrame {
-                version: protocol,
-                message: ServerMessage::Authenticated,
+                wire: protocol,
+                message: ServerMessage::Error {
+                    code: "wire_mismatch".into(),
+                    message: "unsupported protocol version".into(),
+                    fatal: true,
+                },
             },
         )
         .await
-        .expect("authenticate client");
-        if let Some(version) = version {
-            write_frame(
-                &mut writer,
-                &serde_json::json!({
-                    "version": protocol,
-                    "type": "ready",
-                    "payload": { "gateway_version": version },
-                }),
-            )
-            .await
-            .expect("report gateway version");
-        }
+        .expect("reject newer protocol");
         return;
+    }
+    write_frame(
+        &mut writer,
+        &ServerFrame {
+            wire: protocol,
+            message: ServerMessage::Authenticated,
+        },
+    )
+    .await
+    .expect("authenticate client");
+    if let Some(version) = version {
+        write_frame(
+            &mut writer,
+            &serde_json::json!({
+                "wire": protocol,
+                "type": "ready",
+                "payload": { "gateway_version": version },
+            }),
+        )
+        .await
+        .expect("report gateway version");
     }
 }
 
 #[tokio::test]
 async fn gateway_reuse_evicts_only_a_confirmed_older_release() {
-    use crate::wire::PROTOCOL_VERSION;
+    use crate::wire::WIRE;
 
     for (version, protocol, expected_reuse) in [
-        (Some("0.0.0"), PROTOCOL_VERSION, Some(false)),
-        (Some("0.15.46"), 84, Some(false)),
-        (
-            Some(env!("CARGO_PKG_VERSION")),
-            PROTOCOL_VERSION,
-            Some(true),
-        ),
-        (Some("999.0.0"), PROTOCOL_VERSION, Some(true)),
-        (Some("unknown"), PROTOCOL_VERSION, None),
-        (None, PROTOCOL_VERSION, None),
+        (Some("0.0.0"), WIRE, Some(false)),
+        (Some("0.15.46"), 84, None),
+        (Some(env!("CARGO_PKG_VERSION")), WIRE, Some(true)),
+        (Some("999.0.0"), WIRE, Some(true)),
+        (Some("unknown"), WIRE, None),
+        (None, WIRE, None),
     ] {
         let directory = tempfile::tempdir().expect("gateway state parent");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

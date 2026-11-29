@@ -15,8 +15,8 @@ use crate::wire::websocket_error;
 use crate::{Error, Result};
 
 pub(crate) const PATTERN: &str = "Noise_NK_25519_ChaChaPoly_SHA256";
-pub(crate) const PROLOGUE: &[u8] = b"mobius-gateway-channel-v1";
-pub(crate) const SUBPROTOCOL: &str = "mobius-noise-v1";
+pub(crate) const PROLOGUE: &[u8] = b"mobius-gateway-wire-1";
+pub(crate) const SUBPROTOCOL: &str = "mobius-wire-1";
 pub(crate) const MAX_RECORD: usize = 65_535;
 pub(crate) const TAG_BYTES: usize = 16;
 const MAX_PLAINTEXT: usize = MAX_RECORD - TAG_BYTES;

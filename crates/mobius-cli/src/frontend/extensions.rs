@@ -373,7 +373,7 @@ pub(in crate::frontend) async fn run(
         tokio::select! {
             frame = events.next() => {
                 if let Some(frame) = frame? {
-                    let ServerFrame { version, message } = frame;
+                    let ServerFrame { wire, message } = frame;
                     match message {
                         ServerMessage::Ready { payload } => {
                             gateway.update(payload);
@@ -401,7 +401,7 @@ pub(in crate::frontend) async fn run(
                             apply_session_changes(&mut gateway.sessions, sessions);
                         }
                         message => events.frames
-                            .defer(ServerFrame { version, message })
+                            .defer(ServerFrame { wire, message })
                             .map_err(gateway_error)?,
                     }
                 } else {

@@ -162,6 +162,7 @@ pub mod backend;
 pub mod bounded_json;
 pub(crate) use bounded_json::serialized_len;
 pub mod config;
+pub mod contract;
 pub mod identifier;
 pub mod middleware;
 pub mod owner_only;

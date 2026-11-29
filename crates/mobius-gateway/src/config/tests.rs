@@ -63,12 +63,7 @@ fn computer_control_requires_full_access_or_no_network_only_when_enabled() {
 
 #[test]
 fn opening_unmigratable_versions_never_rewrites_config() {
-    for (version, invalid) in [
-        (0, false),
-        (CONFIG_VERSION - 1, false),
-        (CONFIG_VERSION + 1, false),
-        (CONFIG_VERSION, true),
-    ] {
+    for (version, invalid) in [(0, false), (STORAGE + 1, false), (STORAGE, true)] {
         let root = tempfile::tempdir().expect("temporary directory");
         let state = root.path().join("state");
         ConfigStore::initialize(state.clone(), DEFAULT_LISTEN, None).expect("initialize gateway");
@@ -76,8 +71,8 @@ fn opening_unmigratable_versions_never_rewrites_config() {
         let mut contents = fs::read_to_string(&path)
             .expect("read gateway config")
             .replacen(
-                &format!("version = {CONFIG_VERSION}"),
-                &format!("version = {version}"),
+                &format!("storage = {STORAGE}"),
+                &format!("storage = {version}"),
                 1,
             );
         if invalid {
@@ -89,6 +84,29 @@ fn opening_unmigratable_versions_never_rewrites_config() {
 
         assert_eq!(fs::read_to_string(path).expect("read config"), contents);
     }
+}
+
+#[test]
+fn mixed_storage_is_rejected_before_startup_creates_or_changes_either_store() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let (store, _) = ConfigStore::initialize(&state, DEFAULT_LISTEN, None).unwrap();
+    let checkpoints = store.checkpoints_path();
+    let connection = rusqlite::Connection::open(&checkpoints).unwrap();
+    connection
+        .execute("CREATE TABLE kept(value TEXT)", [])
+        .unwrap();
+    connection.pragma_update(None, "user_version", 15).unwrap();
+    drop(connection);
+    let original = fs::read(&checkpoints).unwrap();
+
+    ConfigStore::open(state.clone()).expect_err("legacy checkpoints must stop startup");
+
+    assert_eq!(fs::read(checkpoints).unwrap(), original);
+    assert!(
+        !state.join(crate::bots::STATE_FILE).exists(),
+        "Bot storage must not be initialized"
+    );
 }
 
 #[test]
@@ -428,7 +446,6 @@ fn chat_spec_metadata_round_trips_and_revalidates_tampering() {
             .is_none()
     );
     let mut metadata = spec.metadata().expect("chat metadata");
-    assert_eq!(metadata[CHAT_SPEC_METADATA_KEY]["version"], 15);
 
     assert_eq!(
         ChatSpec::from_metadata(&metadata, &bots, &state, None).expect("restore chat spec"),
@@ -442,22 +459,6 @@ fn chat_spec_metadata_round_trips_and_revalidates_tampering() {
             .is_empty()
     );
     fs::create_dir(&attached).expect("restore attached folder");
-    for version in [10, 12, 13, 14] {
-        let mut previous = metadata.clone();
-        previous
-            .get_mut(CHAT_SPEC_METADATA_KEY)
-            .and_then(Value::as_object_mut)
-            .expect("chat metadata object")
-            .insert("version".into(), Value::from(version));
-        let unchanged = previous.clone();
-        assert!(
-            ChatSpec::from_metadata(&previous, &bots, &state, None)
-                .expect_err("older chat specification must be rejected")
-                .to_string()
-                .contains(&format!("unsupported chat configuration version {version}"))
-        );
-        assert_eq!(previous, unchanged);
-    }
     let mut attached_tampering = metadata.clone();
     attached_tampering
         .get_mut(CHAT_SPEC_METADATA_KEY)

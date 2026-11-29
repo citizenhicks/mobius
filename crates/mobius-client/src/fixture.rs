@@ -275,7 +275,7 @@ pub(crate) fn user_message(
 #[cfg(test)]
 pub(crate) fn opened(session: &str, latest: u64) -> mobius_gateway::wire::ServerMessage {
     let frame: mobius_gateway::wire::ServerFrame = serde_json::from_value(serde_json::json!({
-        "version": mobius_gateway::wire::PROTOCOL_VERSION,
+        "wire": mobius_gateway::wire::WIRE,
         "type": "session_opened",
         "request_id": "open",
         "payload": {

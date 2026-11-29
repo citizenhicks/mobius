@@ -6,11 +6,12 @@ use super::{
     CatalogHint, CliHarnessConfig, ClientCapabilities, ClientStatus, ConfiguredModel, Deserialize,
     DictationTarget, DiffTotals, DirectoryListing, FrontendContribution, GatewayNotification,
     GitDiffScope, HarnessConfig, HarnessKind, HistoryCursor, MemoryRecord, MessageTarget, Op,
-    PROTOCOL_VERSION, PathBuf, ProfileParts, ProfileSnapshot, ProviderConfig, ProviderTint,
-    ReadyPayload, RecordedEvent, RouteTarget, Routine, RoutineChange, RoutineDefinition,
-    RoutineRun, RoutineRunPreview, RunStats, Serialize, SessionFileRecord, SessionFileReference,
+    PathBuf, ProfileParts, ProfileSnapshot, ProviderConfig, ProviderTint, ReadyPayload,
+    RecordedEvent, RouteTarget, Routine, RoutineChange, RoutineDefinition, RoutineRun,
+    RoutineRunPreview, RunStats, Serialize, SessionFileRecord, SessionFileReference,
     SessionReadyPayload, SessionRecord, SessionSlot, SshIdentityRecord, Submission, TranscriptOp,
-    TranscriptPage, Value, WorkspaceFileRecord, WorkspaceFileScope, base64_bytes, desktop_bytes,
+    TranscriptPage, Value, WIRE, WorkspaceFileRecord, WorkspaceFileScope, base64_bytes,
+    desktop_bytes,
 };
 use serde::de::Error as _;
 
@@ -23,18 +24,18 @@ where
     let Value::Object(mut object) = Value::deserialize(deserializer)? else {
         return Err(D::Error::custom("gateway frame must be a JSON object"));
     };
-    let version = object
-        .remove("version")
-        .ok_or_else(|| D::Error::missing_field("version"))?;
-    let version = serde_json::from_value(version).map_err(D::Error::custom)?;
-    Ok((version, Value::Object(object)))
+    let wire = object
+        .remove("wire")
+        .ok_or_else(|| D::Error::missing_field("wire"))?;
+    let wire = serde_json::from_value(wire).map_err(D::Error::custom)?;
+    Ok((wire, Value::Object(object)))
 }
 
 /// One client-to-gateway frame.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClientFrame {
-    /// The version.
-    pub version: u16,
+    /// Gateway communication contract.
+    pub wire: u16,
     #[serde(flatten)]
     /// The message.
     pub message: ClientMessage,
@@ -45,7 +46,7 @@ impl<'de> Deserialize<'de> for ClientFrame {
     where
         D: serde::Deserializer<'de>,
     {
-        let (version, message) = deserialize_envelope(deserializer)?;
+        let (wire, message) = deserialize_envelope(deserializer)?;
         if let Some(request_id) = message.get("request_id")
             && !request_id
                 .as_str()
@@ -68,7 +69,7 @@ impl<'de> Deserialize<'de> for ClientFrame {
                 None => return Err(D::Error::custom(error)),
             },
         };
-        Ok(Self { version, message })
+        Ok(Self { wire, message })
     }
 }
 
@@ -77,7 +78,7 @@ impl ClientFrame {
     #[must_use]
     pub const fn new(message: ClientMessage) -> Self {
         Self {
-            version: PROTOCOL_VERSION,
+            wire: WIRE,
             message,
         }
     }
@@ -901,8 +902,8 @@ pub enum ClientMessage {
 /// One gateway-to-client frame.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ServerFrame {
-    /// The version.
-    pub version: u16,
+    /// Gateway communication contract.
+    pub wire: u16,
     #[serde(flatten)]
     /// The message.
     pub message: ServerMessage,
@@ -913,9 +914,9 @@ impl<'de> Deserialize<'de> for ServerFrame {
     where
         D: serde::Deserializer<'de>,
     {
-        let (version, message) = deserialize_envelope(deserializer)?;
+        let (wire, message) = deserialize_envelope(deserializer)?;
         let message = serde_json::from_value(message).map_err(D::Error::custom)?;
-        Ok(Self { version, message })
+        Ok(Self { wire, message })
     }
 }
 
@@ -924,7 +925,7 @@ impl ServerFrame {
     #[must_use]
     pub const fn new(message: ServerMessage) -> Self {
         Self {
-            version: PROTOCOL_VERSION,
+            wire: WIRE,
             message,
         }
     }

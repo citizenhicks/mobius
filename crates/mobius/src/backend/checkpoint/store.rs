@@ -36,7 +36,6 @@ use crate::protocol::SessionContext;
 use crate::protocol::TokenUsage;
 use crate::protocol::ToolCall;
 
-pub(crate) const CHECKPOINT_VERSION: u32 = 21;
 pub(crate) const MAX_QUEUED_MESSAGES: usize = 1_024;
 
 pub(super) fn validate_session_context(context: &SessionContext) -> Result<()> {
@@ -46,11 +45,10 @@ pub(super) fn validate_session_context(context: &SessionContext) -> Result<()> {
     })
 }
 
-/// Versioned state persisted at each durable loop boundary.
+/// State persisted at each durable loop boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Checkpoint {
-    /// The version.
-    pub version: u32,
     /// The session identifier.
     pub session_id: SessionId,
     /// The session context.
@@ -115,7 +113,6 @@ impl Checkpoint {
     #[must_use]
     pub fn empty(session_id: SessionId) -> Self {
         Self {
-            version: CHECKPOINT_VERSION,
             session_id,
             session_context: Arc::default(),
             metadata: BTreeMap::new(),
@@ -148,12 +145,6 @@ impl Checkpoint {
 
     /// Checks the rules every durable checkpoint obeys, whichever store holds it.
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.version != CHECKPOINT_VERSION {
-            return Err(Error::Checkpoint(format!(
-                "unsupported checkpoint version {}",
-                self.version
-            )));
-        }
         if let Some(active) = &self.active_execution {
             if active.submission_id.trim().is_empty() || active.turn_id.trim().is_empty() {
                 return Err(Error::Checkpoint(

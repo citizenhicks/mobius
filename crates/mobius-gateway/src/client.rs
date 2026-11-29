@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use crate::wire::read_frame_with_limit;
 use crate::wire::{
     CatalogHint, ClientCapabilities, ClientFrame, ClientMessage, FrameReader,
-    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_version,
+    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_wire,
     websocket_error, write_frame,
 };
 use crate::{Error, Result};
@@ -242,68 +242,56 @@ impl Endpoint {
                 IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
             });
         }
-        let mut version = crate::wire::PROTOCOL_VERSION;
-        for attempt in 0..2 {
-            let transport = self.secure_tcp(TcpStream::connect(listen).await?).await?;
-            let (reader, mut writer) = tokio::io::split(transport);
-            let mut reader = FrameReader::new(reader);
-            write_frame(
-                &mut writer,
-                &ClientFrame {
-                    version,
-                    message: ClientMessage::Authenticate {
-                        token: token.into(),
-                        client: ClientCapabilities::default(),
-                        catalog: CatalogHint::default(),
-                    },
-                },
-            )
-            .await?;
-            let response = read_frame_with_limit::<ServerFrame>(&mut reader, 4 * 1024)
-                .await?
-                .ok_or_else(|| {
-                    Error::Protocol("gateway closed during version authentication".into())
-                })?;
-            match response.message {
-                ServerMessage::Error { code, .. }
-                    if attempt == 0 && code == "protocol_version" && response.version > 0 =>
-                {
-                    version = response.version;
-                    continue;
-                }
-                ServerMessage::Authenticated if response.version == version => {}
-                ServerMessage::Error { code, message, .. } => {
-                    return Err(connection_error(&code, &message));
-                }
-                _ => {
-                    return Err(Error::Protocol(
-                        "gateway did not authenticate the version check".into(),
-                    ));
-                }
+        let transport = self.secure_tcp(TcpStream::connect(listen).await?).await?;
+        let (reader, mut writer) = tokio::io::split(transport);
+        let mut reader = FrameReader::new(reader);
+        write_frame(
+            &mut writer,
+            &ClientFrame::new(ClientMessage::Authenticate {
+                token: token.into(),
+                client: ClientCapabilities::default(),
+                catalog: CatalogHint::default(),
+            }),
+        )
+        .await?;
+        let response = read_frame_with_limit::<ServerFrame>(&mut reader, 4 * 1024)
+            .await?
+            .ok_or_else(|| {
+                Error::Protocol("gateway closed during version authentication".into())
+            })?;
+        validate_wire(response.wire)?;
+        match response.message {
+            ServerMessage::Authenticated => {}
+            ServerMessage::Error { code, message, .. } => {
+                return Err(connection_error(&code, &message));
             }
-            let mut frame = read_frame::<serde_json::Value>(&mut reader)
-                .await?
-                .ok_or_else(|| {
-                    Error::Protocol("gateway disconnected before reporting its version".into())
-                })?;
-            if frame.get("type").and_then(serde_json::Value::as_str) != Some("ready")
-                || frame.get("version").and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(version))
-            {
+            _ => {
                 return Err(Error::Protocol(
-                    "gateway did not report a valid ready frame".into(),
+                    "gateway did not authenticate the version check".into(),
                 ));
             }
-            return match frame
-                .get_mut("payload")
-                .and_then(|payload| payload.get_mut("gateway_version"))
-                .map(serde_json::Value::take)
-            {
-                Some(serde_json::Value::String(version)) => Ok(version),
-                _ => Err(Error::Protocol("gateway did not report its version".into())),
-            };
         }
-        Err(Error::Protocol("gateway did not report its version".into()))
+        let mut frame = read_frame::<serde_json::Value>(&mut reader)
+            .await?
+            .ok_or_else(|| {
+                Error::Protocol("gateway disconnected before reporting its version".into())
+            })?;
+        if frame.get("type").and_then(serde_json::Value::as_str) != Some("ready")
+            || frame.get("wire").and_then(serde_json::Value::as_u64)
+                != Some(u64::from(crate::wire::WIRE))
+        {
+            return Err(Error::Protocol(
+                "gateway did not report a valid ready frame".into(),
+            ));
+        }
+        match frame
+            .get_mut("payload")
+            .and_then(|payload| payload.get_mut("gateway_version"))
+            .map(serde_json::Value::take)
+        {
+            Some(serde_json::Value::String(version)) => Ok(version),
+            _ => Err(Error::Protocol("gateway did not report its version".into())),
+        }
     }
 
     async fn connect_websocket(&self, credential: &str) -> Result<BoxedTransport> {
@@ -653,7 +641,7 @@ impl GatewayEvents {
             .next()
             .await?
             .ok_or_else(|| Error::Protocol(closed.into()))?;
-        validate_version(frame.version)?;
+        validate_wire(frame.wire)?;
         Ok(frame)
     }
 

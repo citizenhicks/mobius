@@ -5,7 +5,7 @@ use mobius_gateway::wire::DictationTarget;
 
 #[derive(serde::Serialize)]
 struct NativeFrame<'a> {
-    version: u16,
+    wire: u16,
     #[serde(flatten)]
     message: &'a ServerMessage,
 }
@@ -25,7 +25,7 @@ impl<'a> NativeFrame<'a> {
                 | ServerMessage::RealtimeVoiceEnded { .. }
         )
         .then_some(Self {
-            version: mobius_gateway::wire::PROTOCOL_VERSION,
+            wire: mobius_gateway::wire::WIRE,
             message,
         })
     }

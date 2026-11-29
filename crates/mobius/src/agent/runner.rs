@@ -13,7 +13,6 @@ use super::ReceivedSubmission;
 use super::SubmissionInbox;
 use crate::Error;
 use crate::Result;
-use crate::backend::checkpoint::CHECKPOINT_VERSION;
 use crate::backend::checkpoint::Checkpoint;
 use crate::backend::checkpoint::ExecutionOutcome;
 use crate::backend::checkpoint::ExecutionRecord;
@@ -208,7 +207,7 @@ impl Runner {
                 .load(&session_id)
                 .await?
                 .ok_or_else(|| Error::Unknown(format!("session `{session_id}`")))?;
-            if checkpoint.version != CHECKPOINT_VERSION || *checkpoint.session_id != *session_id {
+            if *checkpoint.session_id != *session_id {
                 return Err(Error::Checkpoint(
                     "checkpoint does not match the requested session".into(),
                 ));

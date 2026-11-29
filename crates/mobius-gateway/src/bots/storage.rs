@@ -1,4 +1,5 @@
 use mobius::SessionId;
+use mobius::backend::checkpoint::sqlite::SqliteFormat;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,12 +12,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::wire::{RoutineRun, RoutineRunStatus};
 use crate::{Error, Result};
 
-pub(super) const STATE_FILE: &str = "bots.sqlite3";
+pub(crate) const STATE_FILE: &str = "bots.sqlite3";
 
-const SCHEMA_VERSION: i64 = 7;
+pub(crate) const BOT_DATABASE: SqliteFormat = SqliteFormat::new(*b"MBBT");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA: &str = "
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS catalog (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     state_json TEXT NOT NULL
@@ -92,8 +92,6 @@ CREATE TABLE IF NOT EXISTS bot_session_cursors (
     bot_id TEXT NOT NULL,
     sequence INTEGER NOT NULL CHECK (sequence >= 0)
 );
-PRAGMA user_version = 7;
-COMMIT;
 ";
 
 // Optional collector metadata remains available for every schema-six database.
@@ -116,22 +114,10 @@ pub(crate) struct BotStorage {
 
 impl BotStorage {
     pub(super) fn open(path: &Path) -> Result<(Self, bool)> {
-        let connection = Connection::open(path)?;
-        protect_database_files(path)?;
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
-        let version = mobius::backend::checkpoint::sqlite::existing_schema_version(&connection)?;
-        if version == Some(0) {
-            return Err(Error::Internal(
-                "Bot storage is unversioned and not empty; remove that database".into(),
-            ));
-        }
-        if let Some(version) = version
-            && version != SCHEMA_VERSION
-        {
-            return Err(Error::Internal(format!(
-                "unsupported Bot storage schema version {version}; expected {SCHEMA_VERSION}"
-            )));
-        }
+        let initialized = BOT_DATABASE.initialized(&connection)?;
+        protect_database_files(path)?;
         let journal_mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         if !journal_mode.eq_ignore_ascii_case("wal") {
@@ -140,8 +126,8 @@ impl BotStorage {
             )));
         }
         configure_connection(&connection)?;
-        if version.is_none() {
-            connection.execute_batch(SCHEMA)?;
+        if !initialized {
+            BOT_DATABASE.initialize(&mut connection, SCHEMA)?;
         }
         connection.execute_batch(OPTIONAL_SCHEMA)?;
         // SQLite creates the WAL and shared-memory files with the database file's mode.

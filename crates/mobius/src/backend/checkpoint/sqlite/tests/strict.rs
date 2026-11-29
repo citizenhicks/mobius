@@ -13,34 +13,31 @@ fn sqlite_failures_keep_engine_details_out_of_frontend_errors() {
 }
 
 #[test]
-fn open_hard_rejects_previous_schema_generations() {
+fn open_rejects_old_and_foreign_files_without_rewriting_them() {
     use std::fs;
 
-    for version in [6, 7, 8, 9, 10, 11, 12, 13, 14] {
+    for (application, storage) in [(0, 0), (0, 1), (0, 15), (0x4D42_4254, 1), (0x4D42_4350, 2)] {
         let workspace = tempfile::tempdir().expect("create workspace");
         let path = workspace.path().join("checkpoints.sqlite3");
-        drop(SqliteCheckpoint::new(&path).expect("create current database"));
         let connection = Connection::open(&path).expect("open database");
         connection
-            .pragma_update(None, "user_version", version)
-            .expect("set older schema version");
+            .execute("CREATE TABLE kept(value TEXT)", [])
+            .unwrap();
+        connection
+            .pragma_update(None, "application_id", application)
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", storage)
+            .unwrap();
         drop(connection);
         let before = fs::read(&path).expect("read prior database");
 
-        let error =
-            SqliteCheckpoint::new(&path).expect_err("older session-context schema must fail");
+        SqliteCheckpoint::new(&path).expect_err("incompatible checkpoint database must fail");
 
         assert_eq!(
-            error.to_string(),
-            format!(
-                "checkpoint error: unsupported SQLite schema version {version}; expected 15 \
-                 (use a matching runtime or a qualified offline conversion)"
-            )
-        );
-        assert_eq!(
-            fs::read(&path).expect("read rejected database"),
+            fs::read(&path).unwrap(),
             before,
-            "rejecting an older journal format must preserve the database"
+            "keep the existing database"
         );
     }
 }

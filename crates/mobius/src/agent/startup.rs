@@ -15,7 +15,6 @@ use super::recovery::Recovery;
 use super::submission_channel;
 use crate::Error;
 use crate::Result;
-use crate::backend::checkpoint::CHECKPOINT_VERSION;
 use crate::backend::checkpoint::Checkpoint;
 use crate::backend::checkpoint::TranscriptPageRequest;
 use crate::middleware::FrontendExtensions;
@@ -88,7 +87,7 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
         Some(state) => (state, false),
         None => (Checkpoint::empty(session_id.share()), true),
     };
-    if state.version != CHECKPOINT_VERSION || state.session_id != session_id {
+    if state.session_id != session_id {
         return Err(Error::Checkpoint(
             "checkpoint does not match the requested session".into(),
         ));

@@ -103,7 +103,7 @@ fn agent_events_omit_absent_run_stats() {
 #[test]
 fn client_frames_reject_unknown_fields() {
     let frame = serde_json::from_value::<ClientFrame>(serde_json::json!({
-        "version": PROTOCOL_VERSION,
+        "wire": WIRE,
         "type": "list_sessions",
         "request_id": "request-a",
         "unexpected": true,
@@ -124,7 +124,7 @@ fn client_request_ids_are_bounded_without_echoing_rejected_values() {
         Value::Null,
     ] {
         let error = serde_json::from_value::<ClientFrame>(serde_json::json!({
-            "version": PROTOCOL_VERSION,
+            "wire": WIRE,
             "type": "list_sessions",
             "request_id": request_id,
         }))
@@ -243,7 +243,7 @@ async fn framed_reader_retains_a_partial_prefix_when_cancelled() {
 #[test]
 fn server_frame_decodes_session_opened_with_a_widget_action_tag() {
     let encoded = serde_json::json!({
-        "version": PROTOCOL_VERSION,
+        "wire": WIRE,
         "type": "session_opened",
         "request_id": "request-open",
         "payload": {
@@ -354,7 +354,7 @@ async fn read_frame_rejects_an_oversized_declared_payload() {
 #[test]
 fn session_catalog_accepts_optional_activity_metadata() {
     let mut frame = serde_json::json!({
-        "version": PROTOCOL_VERSION, "type": "sessions_changed", "revision": "1",
+        "wire": WIRE, "type": "sessions_changed", "revision": "1",
         "sessions": [{
             "session_id": "chat", "session_context": {"owner_id": "bot"},
             "sequence": 1, "execution_stats": mobius::backend::checkpoint::ExecutionStats::default(),
@@ -379,9 +379,14 @@ fn session_catalog_accepts_optional_activity_metadata() {
 }
 
 #[test]
-fn validate_version_requires_the_exact_protocol() {
-    for version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
-        let error = validate_version(version).expect_err("incompatible version must fail");
+fn validate_wire_requires_the_exact_contract() {
+    let legacy = serde_json::json!({"version": 114, "type": "authenticated"});
+    assert!(
+        serde_json::from_value::<ServerFrame>(legacy).is_err(),
+        "legacy envelope admitted"
+    );
+    for version in [WIRE - 1, WIRE + 1] {
+        let error = validate_wire(version).expect_err("incompatible version must fail");
         assert!(matches!(error, Error::Protocol(_)), "{error}");
     }
 }

@@ -6,6 +6,8 @@ use super::{
     TokenUsage, UNIX_EPOCH, USAGE_HISTORY_DAYS, ValidatedGatewayConfig, env, fs, provider,
     validate_cloudflare_token,
 };
+use crate::bots::{BOT_DATABASE, STATE_FILE};
+use mobius::backend::checkpoint::sqlite::CHECKPOINT_DATABASE;
 use mobius::backend::model::ModelCredentialLifetime;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -240,6 +242,8 @@ impl ConfigStore {
             ))
         })?;
         config.validate()?;
+        BOT_DATABASE.check_existing(&store.state_dir.join(STATE_FILE))?;
+        CHECKPOINT_DATABASE.check_existing(&store.checkpoints_path())?;
         if matches!(config.cloudflare, Some(CloudflareConfig::Named { .. })) {
             load_secret_file(&store.cloudflare_token_path())?;
         }

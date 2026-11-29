@@ -17,7 +17,7 @@ for filename in ("OnDeviceWriters.swift", "DictationFrames.swift"):
     if ios.exists():
         assert shared.read_bytes() == ios.read_bytes(), f"{shared} and {ios} must stay byte-identical"
 gateway_wire = (root / 'platform/desktop/GatewayWire.swift').read_text()
-protocol = int(re.search(r'let gatewayProtocolVersion = (\d+)', gateway_wire).group(1))
+protocol = int(re.search(r'let gatewayWireVersion = (\d+)', gateway_wire).group(1))
 with tempfile.TemporaryDirectory(prefix='mobius-native-check-') as temporary:
     output = pathlib.Path(temporary)
     subprocess.run([str(root / 'scripts/build-native.sh'), str(output)], check=True)
@@ -54,13 +54,13 @@ with tempfile.TemporaryDirectory(prefix='mobius-native-check-') as temporary:
     native.mobius_native_desktop(False)
     assert not native.mobius_native_desktop_status() & 1
     before_wakes = len(wake_calls)
-    native.mobius_native_gateway(b'{"version":0,"type":"accepted"}')
+    native.mobius_native_gateway(b'{"wire":0,"type":"accepted"}')
     assert len(wake_calls) > before_wakes, 'Queued native events must wake Rust without polling'
     assert events()[0]['type'] == 'error', 'Mismatched protocol must be rejected'
 
     # A desktop request while disabled must report an error through the unchanged wire.
     native.mobius_native_gateway(json.dumps({
-        'version': protocol, 'type': 'desktop_control_requested',
+        'wire': protocol, 'type': 'desktop_control_requested',
         'execution_id': 'native-check', 'session_id': 'native-check', 'request_id': 'native-check',
         'request': {'action': 'apps'},
     }).encode())
