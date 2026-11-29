@@ -4,6 +4,7 @@ use super::{AgentScope, routine_form, settings};
 use crate::ui::Workspace;
 use crate::ui::primitives::Row;
 use gpui::{App, Context, SharedString, WeakEntity};
+use mobius_gateway::wire::{ReceiverSecretSource, WatchDelivery};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,8 +13,17 @@ use std::sync::Arc;
 pub(in crate::ui) struct BotsUi {
     pub(super) drafts: BTreeMap<AgentScope, settings::AgentDraft>,
     pub(super) pending: BTreeMap<Arc<str>, Pending>,
+    pub(super) watch_form: Option<WeakEntity<routine_form::RoutineForm>>,
+    pub(super) watch_history: Option<WatchHistory>,
     /// How many rows a "Show more" list shows, by list key.
     pub(super) shown: BTreeMap<SharedString, usize>,
+}
+
+pub(super) struct WatchHistory {
+    pub(super) routine: Arc<str>,
+    pub(super) connected: bool,
+    pub(super) secret_source: ReceiverSecretSource,
+    pub(super) deliveries: Vec<WatchDelivery>,
 }
 
 /// A gateway request whose answer changes what a Bots page shows.
@@ -23,7 +33,11 @@ pub(in crate::ui) enum Pending {
     /// A new Bot, with the Bots known when it was requested.
     Create(BTreeSet<Arc<str>>),
     Routine,
+    GeneratedWatchSecret,
     SaveRoutine(WeakEntity<routine_form::RoutineForm>),
+    PrepareWatch(WeakEntity<routine_form::RoutineForm>, Arc<str>, String),
+    WatchStatus(WeakEntity<routine_form::RoutineForm>, bool),
+    ConfigureWatch(WeakEntity<routine_form::RoutineForm>, Arc<str>, Arc<str>),
     RunRoutine(Arc<str>),
     /// An extension install from this source.
     Install(String),
@@ -35,6 +49,26 @@ impl BotsUi {
             Pending::Save(scope) => {
                 if let Some(draft) = self.drafts.get_mut(&scope) {
                     draft.finish_save(None);
+                }
+            }
+            Pending::PrepareWatch(form, _, _) => {
+                if let Some(form) = form.upgrade() {
+                    form.update(cx, |f, cx| {
+                        f.preparing_watch = false;
+                        cx.notify();
+                    });
+                }
+            }
+            Pending::ConfigureWatch(form, setup_id, _) => {
+                if let Some(form) = form.upgrade() {
+                    form.update(cx, |f, cx| {
+                        if let Some(setup) = &mut f.watch_setup
+                            && setup.id == setup_id
+                        {
+                            setup.configuring = false;
+                        }
+                        cx.notify();
+                    });
                 }
             }
             Pending::SaveRoutine(form) => {
@@ -50,6 +84,8 @@ impl BotsUi {
     }
 
     pub(in crate::ui) fn disconnect(&mut self, cx: &mut App) {
+        self.watch_form = None;
+        self.watch_history = None;
         for pending in std::mem::take(&mut self.pending).into_values() {
             self.abandon(pending, cx);
         }
@@ -106,6 +142,7 @@ mod tests {
                 )
             });
             let inputs = Inputs {
+                event: cx.new(|cx| InputState::new(window, cx)),
                 instructions,
                 zone,
                 at: Entity::clone(&input),

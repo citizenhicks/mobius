@@ -18,6 +18,7 @@ pub(in crate::ui) enum MenuScope {
 
 #[derive(Clone, Copy)]
 enum ChatAction {
+    NewAutomation,
     Info,
     Files,
     Diff,
@@ -151,6 +152,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match action {
+            ChatAction::NewAutomation => {
+                if let Some(record) = self.client.state.session_record(&session_id) {
+                    self.routine_dialog_in(
+                        Arc::clone(&record.session_context.owner_id),
+                        None,
+                        Some(session_id),
+                        window,
+                        cx,
+                    );
+                }
+            }
             ChatAction::Info => {
                 self.open_chat_detail(crate::ui::chat::ChatDetail::Context(session_id), window, cx);
             }
@@ -269,6 +281,13 @@ pub(in crate::ui) fn session_menu(
         };
         workspace_item(label.to_owned(), glyph, view, run, &p)
     };
+    if !facts.conversation && !facts.owner.is_empty() {
+        menu = menu.item(item(
+            "New automation…",
+            "hi.clock",
+            ChatAction::NewAutomation,
+        ));
+    }
     if scope == MenuScope::Header {
         menu = menu.item(item("Chat info", "hi.info", ChatAction::Info));
         if facts.path {

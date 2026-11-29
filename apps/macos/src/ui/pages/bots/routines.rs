@@ -2,18 +2,22 @@
 
 use super::Pending;
 use super::menu::{MenuAction, more_menu};
-use super::schedule::{now, routine_summary};
+use super::schedule::{now, routine_summary, watched_start};
 use crate::ui::Workspace;
 use crate::ui::primitives::{
     Group, Row, Section, Spinner, Type, Typography as _, clip, compact_duration, glyph, height,
     icon, inline_button, inset, motion, palette, space,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::Disableable as _;
-use mobius_gateway::wire::{BotRecord, ClientMessage, Routine, RoutineAction, RoutineCommand};
+use mobius_gateway::wire::{
+    BotRecord, ClientMessage, Routine, RoutineAction, RoutineCommand, RoutineDeliveryStatus,
+    RoutineDestination,
+};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -61,18 +65,29 @@ impl Workspace {
             .collect();
         routines.sort_by_key(|routine| routine.next_run_at.unwrap_or(i64::MAX));
         let mut group = Group::new();
-        if routines.is_empty() {
-            group = group.child(Row::empty("no-routines", "No routines yet."));
+        let subscriptions = self
+            .client
+            .state
+            .subscriptions
+            .get(&bot.id)
+            .map_or(&[][..], Vec::as_slice);
+        if routines.is_empty() && subscriptions.is_empty() {
+            group = group.child(Row::empty("no-routines", "No automations yet."));
         }
         for routine in routines {
             group = group.child(self.routine_row(routine, cx));
         }
-        Section::new("Routines").child(group)
+        for subscription in subscriptions {
+            group = group.child(self.subscription_row(subscription, cx));
+        }
+        Section::new("Automations").child(group)
     }
 
     fn routine_row(&self, routine: &Routine, cx: &Context<Self>) -> AnyElement {
         let p = self.palette;
-        let glyph = if routine.finished {
+        let glyph = if watched_start(routine).is_some() {
+            "hi.bellDot"
+        } else if routine.finished {
             "hi.checkCircle"
         } else if routine.enabled {
             "hi.playFill"
@@ -80,7 +95,13 @@ impl Workspace {
             "hi.stopFill"
         };
         let next = routine.next_run_at.map_or_else(
-            || "Next —".to_owned(),
+            || {
+                if routine.enabled {
+                    String::new()
+                } else {
+                    "Paused".into()
+                }
+            },
             |at| {
                 let seconds = u64::try_from(at.saturating_sub(now())).unwrap_or(0);
                 format!("Next in {}", compact_duration(seconds.saturating_mul(1000)))
@@ -128,8 +149,34 @@ impl Workspace {
                             .typography(Type::Caption)
                             .text_color(p.muted)
                             .truncate()
-                            .child(routine.workspace.to_string_lossy().into_owned()),
-                    ),
+                            .child(match &routine.answer_in {
+                                RoutineDestination::Bot => "Bot conversation".to_owned(),
+                                RoutineDestination::Chat { session_id } => {
+                                    self.client.state.session_record(session_id).map_or_else(
+                                        || "Chat".into(),
+                                        crate::ui::navigation::session_title,
+                                    )
+                                }
+                                RoutineDestination::Run => {
+                                    format!("Fresh run · {}", routine.workspace.display())
+                                }
+                            }),
+                    )
+                    .when_some(routine.last_delivery.as_ref(), |row, delivery| {
+                        let status = match delivery.status {
+                            RoutineDeliveryStatus::Pending => "Pending",
+                            RoutineDeliveryStatus::Delivered => "Delivered",
+                            RoutineDeliveryStatus::Failed => "Failed",
+                        };
+                        let detail = delivery
+                            .error
+                            .as_deref()
+                            .map_or_else(String::new, |error| format!(" · {error}"));
+                        row.child(meta(format!(
+                            "{status} · {}{detail}",
+                            super::schedule::format_local(delivery.at)
+                        )))
+                    }),
             )
             .child(self.routine_controls(routine, cx))
             .into_any_element()
@@ -161,7 +208,7 @@ impl Workspace {
         let run = motion::fade_in(div().child(run), run_key, motion::QUICK, cx);
         let more = inline_button(
             SharedString::from(format!("routine-more:{}", routine.id)),
-            "Routine actions",
+            "Automation actions",
             "hi.dotsThree",
             cx,
         );
@@ -193,7 +240,7 @@ impl Workspace {
         );
         let enabled = routine.enabled;
         let edit = Rc::new(routine.clone()); // rules-allow: the editor opens on the routine as this menu showed it
-        vec![
+        let mut actions = vec![
             MenuAction::new("Run now", "hi.playFill", move |this, _, cx| {
                 this.run_routine(&run, cx);
             })
@@ -216,7 +263,39 @@ impl Workspace {
                 this.delete_routine(&delete, window, cx);
             })
             .disabled(!ready),
-        ]
+        ];
+        let chat = match &routine.answer_in {
+            RoutineDestination::Run => None,
+            RoutineDestination::Chat { session_id } => Some(session_id.share()),
+            RoutineDestination::Bot => self
+                .client
+                .state
+                .bot(&routine.bot_id)
+                .map(|bot| bot.conversation_session_id.share()),
+        };
+        if let Some(chat) = chat {
+            actions.insert(
+                0,
+                MenuAction::new(
+                    "Open conversation",
+                    "hi.chatCircle",
+                    move |this, window, cx| {
+                        this.open_page(crate::ui::router::PageTab::Chat(chat.share()), window, cx);
+                    },
+                ),
+            );
+        }
+        if let Some((_, name)) = watched_start(routine) {
+            let id = Arc::clone(&routine.id);
+            let command = super::watch::emit_command(&routine.bot_id, name);
+            actions.insert(
+                0,
+                MenuAction::new("Connect event…", "hi.link", move |this, window, cx| {
+                    this.watch_connect_dialog(&id, &command, window, cx);
+                }),
+            );
+        }
+        actions
     }
 
     fn run_routine(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
@@ -262,8 +341,8 @@ impl Workspace {
     fn delete_routine(&self, id: &Arc<str>, window: &mut Window, cx: &mut Context<Self>) {
         let id = Arc::clone(id);
         self.confirm_destructive(
-            "Delete this routine?",
-            "This removes the routine and its run history. This cannot be undone.",
+            "Delete this automation?",
+            "This removes the automation and its run history.",
             "Delete",
             window,
             cx,

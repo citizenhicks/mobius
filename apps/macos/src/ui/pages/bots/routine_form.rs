@@ -1,8 +1,8 @@
 //! The routine editor's state: its choices, its inputs and the schedule they describe.
 
 use super::schedule::{
-    SimpleCron, format_local, local_zone, now, parse_clock, parse_local, schedule_summary,
-    scheduled_start,
+    CronDay, SimpleCron, format_local, local_zone, now, parse_clock, parse_local, schedule_summary,
+    scheduled_start, watched_start,
 };
 use crate::ui::Workspace;
 use crate::ui::primitives::live_field;
@@ -11,7 +11,8 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::SelectState;
 use mobius_gateway::wire::{
-    HookSelector, Routine, RoutineAction, RoutineBinding, RoutineSchedule, RoutineScheduleKind,
+    HookKind, HookSelector, HookSource, Routine, RoutineAction, RoutineBinding, RoutineDestination,
+    RoutineSchedule, RoutineScheduleKind,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,15 +20,17 @@ pub(super) enum Mode {
     Once,
     Every,
     Daily,
+    Weekdays,
     Weekly,
     Advanced,
     Bindings,
 }
 
-pub(super) const MODES: [(Mode, &str); 6] = [
+pub(super) const MODES: [(Mode, &str); 7] = [
     (Mode::Once, "Once"),
     (Mode::Every, "Every"),
     (Mode::Daily, "Daily"),
+    (Mode::Weekdays, "Weekdays"),
     (Mode::Weekly, "Weekly"),
     (Mode::Advanced, "Advanced cron"),
     (Mode::Bindings, "Existing triggers"),
@@ -43,6 +46,14 @@ pub(in crate::ui) struct RoutineForm {
     pub(super) focus: Option<FocusHandle>,
     pub(super) save: SaveState,
     pub(super) workspace: SharedString,
+    pub(super) answer_in: RoutineDestination,
+    pub(super) watch: bool,
+    pub(super) watch_setup: Option<super::watch_setup::WatchSetup>,
+    pub(super) preparing_watch: bool,
+    pub(super) watch_source: Option<usize>,
+    pub(super) watch_origin: Option<String>,
+    pub(super) watch_presets: std::sync::Arc<[mobius_gateway::wire::ReceiverPreset]>,
+    pub(super) prepare_task: Option<gpui::Task<()>>,
     pub(super) mode: Mode,
     pub(super) unit: usize,
     pub(super) weekday: u32,
@@ -61,6 +72,7 @@ pub(super) enum SaveState {
 
 pub(super) struct Inputs {
     pub(super) instructions: Entity<TextareaState>,
+    pub(super) event: Entity<InputState>,
     pub(super) at: Entity<InputState>,
     pub(super) every: Entity<InputState>,
     pub(super) time: Entity<InputState>,
@@ -83,12 +95,20 @@ fn text(input: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl RoutineForm {
+    /// Disabling the submitted fields can clear focus. Keep it on the owning
+    /// dialog so only that dialog may dismiss itself when the gateway replies.
+    pub(super) fn focus_on_submit(&self, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = &self.focus {
+            focus.focus(window, cx);
+        }
+    }
+
     pub(super) fn should_close(&self, window: &Window, cx: &App) -> bool {
         matches!(self.save, SaveState::Saved)
             && self
                 .focus
                 .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx))
+                .is_some_and(|focus| focus.is_focused(window) || focus.contains_focused(window, cx))
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -111,16 +131,31 @@ impl RoutineForm {
             Some(RoutineScheduleKind::Once) => Mode::Once,
             Some(RoutineScheduleKind::Interval) => Mode::Every,
             Some(RoutineScheduleKind::Cron) => match parsed {
-                Some(SimpleCron { weekday: None, .. }) => Mode::Daily,
+                Some(SimpleCron {
+                    day: CronDay::Every,
+                    ..
+                }) => Mode::Daily,
+                Some(SimpleCron {
+                    day: CronDay::Weekdays,
+                    ..
+                }) => Mode::Weekdays,
                 Some(_) => Mode::Weekly,
                 None => Mode::Advanced,
             },
-            None if routine.is_some() => Mode::Bindings,
+            None if routine.is_some_and(|r| watched_start(r).is_none()) => Mode::Bindings,
             None => Mode::Daily,
         };
         Self {
             inputs,
+            answer_in: routine.map_or(RoutineDestination::Bot, |r| r.answer_in.clone()), // rules-allow: the editor owns its editable destination
+            watch: timer.is_none() && routine.and_then(watched_start).is_some(),
             focus: None,
+            watch_setup: None,
+            preparing_watch: false,
+            watch_source: None,
+            watch_origin: None,
+            watch_presets: Default::default(),
+            prepare_task: None,
             save: SaveState::Editing,
             workspace: routine
                 .map(|routine| routine.workspace.to_string_lossy().into_owned().into())
@@ -129,7 +164,10 @@ impl RoutineForm {
             mode,
             unit: interval_unit(interval(routine)),
             min_interval_seconds,
-            weekday: parsed.and_then(|cron| cron.weekday).unwrap_or(1),
+            weekday: match parsed.map(|cron| cron.day) {
+                Some(CronDay::Day(day)) => day,
+                _ => 1,
+            },
             ends: if timer.and_then(|(_, _, ends_at)| ends_at).is_some() {
                 2
             } else {
@@ -212,6 +250,12 @@ impl Inputs {
             .unwrap_or_default();
         Self {
             instructions,
+            event: live_field(
+                routine.and_then(watched_start).map_or("", |(_, name)| name),
+                "Name sent by your script or service",
+                window,
+                cx,
+            ),
             at: live_field(&format_local(at), "YYYY-MM-DD HH:MM", window, cx),
             every: live_field(
                 &UNITS
@@ -243,17 +287,14 @@ impl Inputs {
                     .filter(|seconds| *seconds >= form.min_interval_seconds)?;
                 Some(RoutineSchedule::interval(seconds))
             }
-            Mode::Daily | Mode::Weekly => {
+            Mode::Daily | Mode::Weekdays | Mode::Weekly => {
                 let (hour, minute) = parse_clock(&text(&self.time, cx))?;
-                let weekday = (form.mode == Mode::Weekly).then_some(form.weekday);
-                Some(cron(
-                    SimpleCron {
-                        minute,
-                        hour,
-                        weekday,
-                    }
-                    .expression(),
-                ))
+                let day = match form.mode {
+                    Mode::Weekdays => CronDay::Weekdays,
+                    Mode::Weekly => CronDay::Day(form.weekday),
+                    _ => CronDay::Every,
+                };
+                Some(cron(SimpleCron { minute, hour, day }.expression()))
             }
             Mode::Advanced => {
                 let expression = text(&self.cron, cx);
@@ -275,6 +316,9 @@ impl Inputs {
     }
 
     pub(super) fn summary(&self, form: &RoutineForm, cx: &App) -> String {
+        if form.watch {
+            return "Run the prompt when your script or service sends a named event.".to_owned();
+        }
         if form.mode == Mode::Bindings {
             return if form.saved_triggers == Some(0) {
                 "Runs when you start it."
@@ -297,26 +341,50 @@ impl Inputs {
     }
 }
 
-/// Preserve binding identities, event actions and additional timers while editing one schedule.
-pub(super) fn replace_schedule(
-    mut bindings: Vec<RoutineBinding>,
-    schedule: Option<RoutineSchedule>,
-    ends_at: Option<i64>,
+/// Replace just the trigger represented by the editor, preserving its identity.
+pub(super) fn edited_bindings(
+    routine: Option<&Routine>,
+    on: Option<HookSelector>,
 ) -> Vec<RoutineBinding> {
-    let Some(schedule) = schedule else {
-        return bindings;
-    };
-    let on = HookSelector::Schedule { schedule, ends_at };
-    let index = scheduled_start(&bindings).map(|(index, _, _)| index);
-    match index.and_then(|index| bindings.get_mut(index)) {
-        Some(binding) => binding.on = on,
-        None => bindings.push(RoutineBinding {
-            id: crate::gateway::request_id(),
-            on,
-            action: RoutineAction::Start,
-        }),
+    let mut bindings = routine.map_or_else(Vec::new, |r| r.bindings.clone()); // rules-allow: the editor saves a new definition while the catalog retains its copy
+    if let Some(on) = on {
+        let index = routine.and_then(|r| {
+            scheduled_start(&r.bindings)
+                .map(|(i, _, _)| i)
+                .or_else(|| watched_start(r).map(|(i, _)| i))
+        });
+        if let Some(binding) = index.and_then(|i| bindings.get_mut(i)) {
+            binding.on = on;
+        } else {
+            bindings.push(RoutineBinding {
+                id: crate::gateway::request_id(),
+                on,
+                action: RoutineAction::Start,
+            });
+        }
     }
     bindings
+}
+
+impl RoutineForm {
+    pub(super) fn selector(&self, bot_id: &std::sync::Arc<str>, cx: &App) -> Option<HookSelector> {
+        if self.watch {
+            let name = text(&self.inputs.event, cx);
+            return (!name.is_empty() && name.len() <= 128).then(|| HookSelector::Event {
+                source: HookSource::Bot {
+                    bot_id: std::sync::Arc::clone(bot_id),
+                },
+                kind: HookKind::CustomReceived,
+                routine_outcome: None,
+                session_outcome: None,
+                custom_name: Some(name),
+            });
+        }
+        Some(HookSelector::Schedule {
+            schedule: self.inputs.schedule(self, cx)?,
+            ends_at: self.inputs.ends_at(self, cx).ok()?,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -334,9 +402,10 @@ mod numeric_tests {
 
 #[cfg(test)]
 mod binding_tests {
-    use super::{replace_schedule, scheduled_start};
+    use super::{edited_bindings, scheduled_start};
     use mobius_gateway::wire::{
-        HookKind, HookSelector, HookSource, RoutineAction, RoutineBinding, RoutineSchedule,
+        HookKind, HookSelector, HookSource, Routine, RoutineAction, RoutineBinding,
+        RoutineDestination, RoutineSchedule,
     };
 
     fn event() -> RoutineBinding {
@@ -378,7 +447,25 @@ mod binding_tests {
                 },
             },
         ];
-        let edited = replace_schedule(original.clone(), Some(RoutineSchedule::interval(300)), None);
+        let routine = Routine {
+            last_delivery: None,
+            id: "r".into(),
+            bot_id: "bot".into(),
+            workspace: "/tmp".into(),
+            instructions: "Check".into(),
+            answer_in: RoutineDestination::Bot,
+            bindings: original.clone(),
+            enabled: true,
+            finished: false,
+            next_run_at: None,
+        };
+        let edited = edited_bindings(
+            Some(&routine),
+            Some(HookSelector::Schedule {
+                schedule: RoutineSchedule::interval(300),
+                ends_at: None,
+            }),
+        );
         assert_eq!(edited[0], original[0]);
         assert_eq!(edited[2], original[2]);
         assert_eq!(&*edited[1].id, "monitor");

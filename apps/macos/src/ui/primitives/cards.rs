@@ -114,12 +114,58 @@ pub enum CardDetail {
     Subtext(SharedString),
     /// The card's own on/off setting.
     Switch(CardSwitch),
+    /// Read-only selection indicator. The whole card is the single activation target.
+    Selection(bool),
+}
+
+impl CardDetail {
+    fn render(self, id: &str, label: &str, disabled: bool, p: &Palette, cx: &App) -> AnyElement {
+        match self {
+            Self::Subtext(text) => div()
+                .w_full()
+                .text_right()
+                .typography(Type::Caption)
+                .text_color(p.muted)
+                .text_ellipsis()
+                .line_clamp(2)
+                .child(text)
+                .into_any_element(),
+            Self::Selection(selected) => div()
+                .size(glyph::LEAD)
+                .cell_corners()
+                .border_1()
+                .border_color(if selected { p.accent } else { p.muted })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |b| {
+                    b.bg(p.button_accent).child(
+                        icon("hi.check", p)
+                            .size(glyph::INLINE)
+                            .text_color(p.on_button_accent()),
+                    )
+                })
+                .into_any_element(),
+            Self::Switch(switch) => switch
+                .render(id, label.into(), disabled, cx)
+                .into_any_element(),
+        }
+    }
 }
 
 /// A card's bottom row, tall enough for either detail so every card is the same height:
 /// its mark under the glyph, and its subtext or switch at the trailing edge.
-fn footer(status: Option<Stateful<Div>>, detail: Option<AnyElement>, switch: bool) -> Div {
-    let row = (Type::Caption.line_height() * 2.).max(height::MINI);
+fn footer(
+    status: Option<Stateful<Div>>,
+    detail: Option<AnyElement>,
+    switch: bool,
+    selection: bool,
+) -> Div {
+    let row = if selection {
+        height::MINI
+    } else {
+        (Type::Caption.line_height() * 2.).max(height::MINI)
+    };
     // The mark centres on the switch, or on the subtext's last line.
     let beside = if switch {
         height::MINI
@@ -187,7 +233,7 @@ impl Card {
         }
     }
 
-    /// The bottom-right corner: a subtext or a switch, never both.
+    /// Choose the accessory for the bottom-right corner.
     pub fn detail(mut self, detail: CardDetail) -> Self {
         self.detail = Some(detail);
         self
@@ -236,21 +282,14 @@ impl RenderOnce for Card {
             }
             status.render(&self.id, &p)
         });
+        let selection = match self.detail {
+            Some(CardDetail::Selection(selected)) => Some(selected),
+            _ => None,
+        };
         let switch = matches!(self.detail, Some(CardDetail::Switch(_)));
-        let detail = self.detail.map(|detail| match detail {
-            CardDetail::Subtext(text) => div()
-                .w_full()
-                .text_right()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .text_ellipsis()
-                .line_clamp(2)
-                .child(text)
-                .into_any_element(),
-            CardDetail::Switch(switch) => switch
-                .render(&self.id, label.as_str().into(), self.disabled, cx)
-                .into_any_element(),
-        });
+        let detail = self
+            .detail
+            .map(|detail| detail.render(&self.id, &label, self.disabled, &p, cx));
         #[cfg(feature = "snapshot")]
         let id = SharedString::clone(&self.id);
         let card = crate::ui::backdrop::surface(div().id(self.id).relative(), p.card, cx)
@@ -258,19 +297,35 @@ impl RenderOnce for Card {
             .flex()
             .flex_col()
             .gap(space::S)
-            .p(inset::CARD)
+            .p(if selection.is_some() {
+                space::S
+            } else {
+                inset::CARD
+            })
             .border_1()
-            .border_color(p.separator)
+            .border_color(if selection == Some(true) {
+                p.accent
+            } else {
+                p.separator
+            })
             .child(
                 // Room for a two-line title, so every card is the same height.
                 div()
-                    .h(Type::Headline.line_height() * 2.)
+                    .h(if selection.is_some() {
+                        height::MINI
+                    } else {
+                        Type::Headline.line_height() * 2.
+                    })
                     .flex()
                     .items_center()
                     .gap(space::S)
                     .child(
                         icon(&self.glyph, &p)
-                            .size(glyph::HERO)
+                            .size(if selection.is_some() {
+                                glyph::ICON
+                            } else {
+                                glyph::HERO
+                            })
                             .flex_shrink_0()
                             .text_color(p.accent),
                     )
@@ -283,7 +338,7 @@ impl RenderOnce for Card {
                             .line_clamp(2),
                     ),
             )
-            .child(footer(status, detail, switch));
+            .child(footer(status, detail, switch, selection.is_some()));
         #[cfg(feature = "snapshot")]
         let card = card.child(crate::ui::snapshot::probe(format!("card:{id}")));
         if self.disabled {
@@ -294,13 +349,24 @@ impl RenderOnce for Card {
                 .into_any_element();
         }
         let card = card.when_some(self.on_click, |card, handler| {
-            card.role(Role::Button)
-                .aria_label(label)
-                .focusable()
-                .tab_stop(true)
-                .hover(|style| style.bg(p.hover))
-                .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
-                .on_click(move |event, window, cx| handler(event, window, cx))
+            card.role(if selection.is_some() {
+                Role::RadioButton
+            } else {
+                Role::Button
+            })
+            .when_some(selection, |card, selected| {
+                card.aria_toggled(if selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .hover(|style| style.bg(p.hover))
+            .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
+            .on_click(move |event, window, cx| handler(event, window, cx))
         });
         match self.motion {
             Some(motion) => card.with_motion(motion).into_any_element(),

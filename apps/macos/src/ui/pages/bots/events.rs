@@ -34,7 +34,129 @@ impl Workspace {
                 message,
                 ..
             } => self.finish_request(request_id, Some(Arc::clone(message)), window, cx),
-            ServerMessage::RoutineChanged { .. } => cx.notify(),
+            ServerMessage::Ready { .. } => {
+                if let Some(PageTab::Bot(id)) = self.page_tabs.get(self.active_page) {
+                    let id = Arc::clone(id);
+                    self.refresh_routines(cx);
+                    self.refresh_subscriptions(&id, cx);
+                }
+            }
+            ServerMessage::SubscriptionsChanged { bot_id } if matches!(self.page_tabs.get(self.active_page), Some(PageTab::Bot(id)) if id == bot_id) =>
+            {
+                self.refresh_subscriptions(bot_id, cx);
+            }
+            ServerMessage::RoutineCreated { request_id, .. } => {
+                self.finish_request(request_id, None, window, cx);
+            }
+            ServerMessage::RoutineChanged { .. } | ServerMessage::Subscriptions { .. } => {
+                cx.notify();
+            }
+            _ => self.watch_message(message, window, cx),
+        }
+    }
+
+    fn watch_message(
+        &mut self,
+        message: &ServerMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match message {
+            ServerMessage::WatchPrepared { .. } => self.watch_prepared(message, window, cx),
+            ServerMessage::WatchSampleReceived { sample } => {
+                if let Some(form) = self
+                    .bots
+                    .watch_form
+                    .as_ref()
+                    .and_then(gpui::WeakEntity::upgrade)
+                {
+                    form.update(cx, |form, cx| {
+                        if let Some(s) = &mut form.watch_setup
+                            && s.id.as_ref() == sample.setup_id
+                        {
+                            if sample.matched {
+                                s.received_at = Some(sample.received_at);
+                            }
+                            s.sample = Some(sample.to_owned());
+                            cx.notify();
+                        }
+                    });
+                    window.refresh();
+                }
+            }
+            ServerMessage::WatchHistoryResult {
+                request_id,
+                routine_id,
+                connected,
+                secret_source,
+                deliveries,
+            } => {
+                if self.bots.pending.remove(request_id).is_some() {
+                    self.bots.watch_history = Some(super::bots_ui::WatchHistory {
+                        routine: Arc::clone(routine_id),
+                        connected: *connected,
+                        secret_source: *secret_source,
+                        deliveries: deliveries.to_owned(),
+                    });
+                    window.refresh();
+                }
+            }
+            ServerMessage::WatchSetupStatus {
+                request_id,
+                setup_id,
+                received_at,
+            } => {
+                if let Some(Pending::WatchStatus(form, tested)) =
+                    self.bots.pending.remove(request_id)
+                    && let Some(form) = form.upgrade()
+                {
+                    form.update(cx, |form, cx| {
+                        if let Some(setup) = &mut form.watch_setup
+                            && setup.id == *setup_id
+                        {
+                            setup.received_at = received_at.or(setup.received_at);
+                            setup.tested |= tested;
+                            cx.notify();
+                        }
+                    });
+                    window.refresh();
+                }
+            }
+            ServerMessage::WatchConnected {
+                request_id,
+                path,
+                secret,
+                ..
+            } => {
+                if let Some(Pending::ConfigureWatch(form, setup_id, preset_id)) =
+                    self.bots.pending.get(request_id)
+                {
+                    let preset_id = Arc::clone(preset_id);
+                    if let Some(form) = form.upgrade() {
+                        form.update(cx, |f, cx| {
+                            if let Some(s) = &mut f.watch_setup
+                                && s.id == *setup_id
+                            {
+                                s.secret = Some(Arc::from(secret.as_str()));
+                                s.configured_preset = Some(preset_id);
+                                s.configuring = false;
+                                s.received_at = None;
+                                s.sample = None;
+                                s.tested = false;
+                                cx.notify();
+                            }
+                        });
+                        window.refresh();
+                    }
+                } else if matches!(
+                    self.bots.pending.get(request_id),
+                    Some(Pending::GeneratedWatchSecret)
+                ) && let Some(public) = self.watch_public_address()
+                {
+                    Self::watch_credential_dialog(format!("{public}{path}"), secret, window, cx);
+                }
+                self.finish_request(request_id, None, window, cx);
+            }
             _ => {}
         }
     }
@@ -80,12 +202,20 @@ impl Workspace {
                     window.refresh();
                 }
             }
+            Pending::PrepareWatch(..) | Pending::ConfigureWatch(..) => {
+                self.bots.abandon(pending, cx);
+                window.refresh();
+            }
             Pending::Install(source) => {
                 if rejection.is_some() {
                     self.install_dialog(&source, window, cx);
                 }
             }
-            Pending::Routine | Pending::RunRoutine(_) | Pending::Create(_) => {}
+            Pending::WatchStatus(..)
+            | Pending::GeneratedWatchSecret
+            | Pending::Routine
+            | Pending::RunRoutine(_)
+            | Pending::Create(_) => {}
         }
         cx.notify();
     }

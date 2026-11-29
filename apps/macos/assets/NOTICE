@@ -36,9 +36,8 @@ Hugeicons Core Free Icons — https://hugeicons.com
 Copyright (c) Hugeicons
 Licensed under the MIT License reproduced above.
 
-MistralIcon and ArrowTurnBackwardIcon preserve the official paths from
-@hugeicons/core-free-icons 4.3.5, package/dist/esm/MistralIcon.js and
-package/dist/esm/ArrowTurnBackwardIcon.js:
+MistralIcon, ArrowTurnBackwardIcon, Mail02Icon and WebhookIcon preserve the
+official paths from @hugeicons/core-free-icons 4.3.5, package/dist/esm/:
 https://registry.npmjs.org/@hugeicons/core-free-icons/-/core-free-icons-4.3.5.tgz
 Copyright (c) 2025 Hugeicons
 

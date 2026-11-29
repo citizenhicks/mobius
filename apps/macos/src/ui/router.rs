@@ -345,7 +345,11 @@ impl Workspace {
             return;
         }
         match page {
-            PageTab::Bot(_) | PageTab::Empty(Section::Bots) => self.refresh_routines(cx),
+            PageTab::Bot(id) => {
+                self.refresh_routines(cx);
+                self.refresh_subscriptions(id, cx);
+            }
+            PageTab::Empty(Section::Bots) => self.refresh_routines(cx),
             _ => self.refresh_for_page(page, cx),
         }
     }

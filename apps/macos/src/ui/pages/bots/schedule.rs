@@ -3,8 +3,8 @@
 use crate::ui::counted;
 use chrono::{DateTime, Local, TimeZone, Timelike};
 use mobius_gateway::wire::{
-    HookSelector, Routine, RoutineAction, RoutineBinding, RoutineRunStatus, RoutineSchedule,
-    RoutineScheduleKind,
+    HookKind, HookSelector, HookSource, Routine, RoutineAction, RoutineBinding, RoutineRunStatus,
+    RoutineSchedule, RoutineScheduleKind,
 };
 
 /// The schedule editor changes one timer that starts this routine; other bindings remain intact.
@@ -18,6 +18,27 @@ pub(super) fn scheduled_start(
             (HookSelector::Schedule { schedule, ends_at }, RoutineAction::Start) => {
                 Some((index, schedule, *ends_at))
             }
+            _ => None,
+        })
+}
+
+/// A locally emitted event that starts work for this Bot.
+pub(super) fn watched_start(routine: &Routine) -> Option<(usize, &str)> {
+    routine
+        .bindings
+        .iter()
+        .enumerate()
+        .find_map(|(index, binding)| match (&binding.action, &binding.on) {
+            (
+                RoutineAction::Start,
+                HookSelector::Event {
+                    source: HookSource::Bot { bot_id },
+                    kind: HookKind::CustomReceived,
+                    custom_name: Some(name),
+                    routine_outcome: None,
+                    session_outcome: None,
+                },
+            ) if *bot_id == routine.bot_id => Some((index, &**name)),
             _ => None,
         })
 }
@@ -36,6 +57,21 @@ pub(super) fn routine_summary(routine: &Routine) -> String {
                 "other triggers"
             )
         ),
+        None if let Some((_, name)) = watched_start(routine) => {
+            let summary = format!("When {name} arrives");
+            if routine.bindings.len() == 1 {
+                summary
+            } else {
+                format!(
+                    "{summary} · {}",
+                    counted(
+                        routine.bindings.len() - 1,
+                        "other trigger",
+                        "other triggers"
+                    )
+                )
+            }
+        }
         None => {
             let events = routine
                 .bindings
@@ -56,7 +92,14 @@ pub(super) fn routine_summary(routine: &Routine) -> String {
 pub(super) struct SimpleCron {
     pub minute: u32,
     pub hour: u32,
-    pub weekday: Option<u32>,
+    pub day: CronDay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CronDay {
+    Every,
+    Weekdays,
+    Day(u32),
 }
 
 impl SimpleCron {
@@ -67,21 +110,20 @@ impl SimpleCron {
         };
         let minute = minute.parse().ok().filter(|m| *m < 60)?;
         let hour = hour.parse().ok().filter(|h| *h < 24)?;
-        let weekday = match *day {
-            "*" => None,
-            day => Some(day.parse::<u32>().ok().filter(|d| *d <= 7)? % 7),
+        let day = match *day {
+            "*" => CronDay::Every,
+            "1-5" => CronDay::Weekdays,
+            day => CronDay::Day(day.parse::<u32>().ok().filter(|d| *d <= 7)? % 7),
         };
-        Some(Self {
-            minute,
-            hour,
-            weekday,
-        })
+        Some(Self { minute, hour, day })
     }
 
     pub fn expression(self) -> String {
-        let day = self
-            .weekday
-            .map_or_else(|| "*".into(), |day| day.to_string());
+        let day = match self.day {
+            CronDay::Every => "*".into(),
+            CronDay::Weekdays => "1-5".into(),
+            CronDay::Day(n) => n.to_string(),
+        };
         format!("{} {} * * {day}", self.minute, self.hour)
     }
 }
@@ -143,17 +185,22 @@ pub(super) fn schedule_summary(schedule: &RoutineSchedule) -> String {
                 Some(SimpleCron {
                     minute,
                     hour,
-                    weekday: None,
+                    day: CronDay::Every,
                 }) => format!("Daily at {}", clock(hour, minute)),
                 Some(SimpleCron {
                     minute,
                     hour,
-                    weekday: Some(day),
+                    day: CronDay::Day(day),
                 }) => format!(
                     "Every {} at {}",
                     WEEKDAYS.get(day as usize).copied().unwrap_or_default(),
                     clock(hour, minute)
                 ),
+                Some(SimpleCron {
+                    minute,
+                    hour,
+                    day: CronDay::Weekdays,
+                }) => format!("Weekdays at {}", clock(hour, minute)),
                 None => "Custom schedule".into(),
             }
         }
@@ -211,10 +258,16 @@ mod tests {
     #[test]
     fn simple_cron_round_trips_daily_and_weekly_lines() {
         let daily = SimpleCron::parse("0 2 * * *").unwrap();
-        assert_eq!(daily.weekday, None);
+        assert_eq!(daily.day, CronDay::Every);
         assert_eq!(daily.expression(), "0 2 * * *");
-        assert_eq!(SimpleCron::parse("30 9 * * 7").unwrap().weekday, Some(0));
-        assert_eq!(SimpleCron::parse("0 9 * * 1-5"), None);
+        assert_eq!(
+            SimpleCron::parse("30 9 * * 7").unwrap().day,
+            CronDay::Day(0)
+        );
+        assert_eq!(
+            SimpleCron::parse("0 9 * * 1-5").unwrap().expression(),
+            "0 9 * * 1-5"
+        );
         assert_eq!(SimpleCron::parse("60 9 * * *"), None);
     }
 }

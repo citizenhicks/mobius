@@ -18,6 +18,9 @@ mod sections;
 mod settings;
 mod sidebar;
 mod status;
+mod subscriptions;
+mod watch;
+mod watch_setup;
 
 pub(in crate::ui) use capabilities::extension_metadata;
 pub(super) use capability_rows::input_row;

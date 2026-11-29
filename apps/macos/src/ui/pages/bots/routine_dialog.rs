@@ -3,26 +3,27 @@
 use super::Pending;
 use super::create::dialog_heading;
 use super::routine_form::{
-    DURATIONS, ENDS, Inputs, MODES, Mode, RoutineForm, UNITS, replace_schedule,
+    DURATIONS, ENDS, Inputs, MODES, Mode, RoutineForm, UNITS, edited_bindings,
 };
 use super::schedule::WEEKDAYS;
 use crate::ui::Workspace;
 use crate::ui::navigation::workspace_name;
 use crate::ui::primitives::{
-    FontSet, Group, Leading, MenuChoice, Row, StackedField, Type, Typography as _, dialog_actions,
-    dialog_body, labelled, menu_select, segmented, text_field, textarea, width,
+    FontSet, Group, Leading, MenuChoice, Row, StackedField, dialog_actions, dialog_body, labelled,
+    menu_select, segmented, text_field, textarea, width,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, IntoElement as _,
-    ParentElement as _, Pixels, SharedString, Styled as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{InputState, NumberInput};
 use gpui_component::select::Select;
 use gpui_component::{Disableable, WindowExt as _};
 use mobius_gateway::wire::{
-    ClientMessage, Routine, RoutineAction, RoutineCommand, RoutineDefinition,
-    RoutineInteractionPolicy, RoutineSchedule,
+    ClientMessage, HookSelector, Routine, RoutineAction, RoutineCommand, RoutineDefinition,
+    RoutineDestination,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -78,81 +79,137 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.routine_dialog_in(bot_id, routine, None, window, cx);
+    }
+
+    pub(in crate::ui) fn routine_dialog_in(
+        &self,
+        bot_id: Arc<str>,
+        routine: Option<Rc<Routine>>,
+        chat: Option<mobius::SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let workspaces = self.routine_workspaces();
+        let chats = self.routine_chats(&bot_id);
         let inputs = Inputs::new(routine.as_deref(), window, cx);
         let min_interval = self.client.state.gateway.as_ref().map_or(0, |gateway| {
             gateway.agent_catalog.limits.min_routine_interval_seconds
         });
         let form =
             cx.new(|_| RoutineForm::new(routine.as_deref(), &workspaces, inputs, min_interval));
+        self.observe_watch_draft(&form, &bot_id, window, cx);
+        if let Some(session_id) = chat.filter(|id| chats.iter().any(|(chat, _)| chat == id)) {
+            form.update(cx, |f, _| {
+                f.answer_in = RoutineDestination::Chat { session_id }
+            });
+        }
         let editor = Entity::clone(&form);
-        let pauses = self.client.state.bot(&bot_id).is_some_and(|bot| {
-            bot.routine_interaction_policy == RoutineInteractionPolicy::MayPauseForApproval
-        });
         let (view, epoch) = (cx.entity().downgrade(), self.client.epoch);
         window.open_dialog(cx, move |dialog, window, cx| {
-            let p = *cx.global::<crate::ui::theme::Palette>();
             let close = form.read(cx).should_close(window, cx);
             if close {
                 let editor = form.downgrade();
                 window.defer(cx, move |window, cx| {
                     // A delayed acknowledgement must not dismiss a newer dialog.
                     if let Some(editor) = editor.upgrade()
-                        && editor.read(cx).should_close(window, cx) {
+                        && editor.read(cx).should_close(window, cx)
+                    {
                         window.close_dialog(cx);
                     }
                 });
             }
             let f = form.read(cx);
             let inputs = &f.inputs;
-            let (schedule, ends_at) = (inputs.schedule(f, cx), inputs.ends_at(f, cx));
+            let on = f.selector(&bot_id, cx);
             let instructions = inputs.instructions.read(cx).value().trim().to_owned();
-            let ready = view.upgrade().is_some_and(|view| {
-                view.read(cx).gateway_dialog_ready(epoch)
-            });
-            let valid = ready && !f.busy() && !f.workspace.is_empty() && !instructions.is_empty()
-                && (schedule.is_some() || (f.mode == Mode::Bindings && f.saved_triggers.is_some()))
-                && ends_at.is_ok();
-            let title = if routine.is_some() { "Edit routine" } else { "New routine" };
+            let ready = view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).gateway_dialog_ready(epoch));
+            let valid = ready
+                && !f.busy()
+                && (!f.watch
+                    || routine.is_some()
+                    || f.watch_setup
+                        .as_ref()
+                        .is_some_and(super::watch_setup::WatchSetup::ready_to_save))
+                && !instructions.is_empty()
+                && (on.is_some()
+                    || (!f.watch && f.mode == Mode::Bindings && f.saved_triggers.is_some()));
+            let title = if routine.is_some() {
+                "Edit automation"
+            } else {
+                "New automation"
+            };
             let submit = RoutineSubmit {
                 bot_id: Arc::clone(&bot_id),
                 routine: routine.as_ref().map(Rc::clone),
-                workspace: SharedString::clone(&f.workspace),
+                workspace: if f.answer_in == RoutineDestination::Run {
+                    SharedString::clone(&f.workspace)
+                } else {
+                    SharedString::default()
+                },
+                answer_in: f.answer_in.clone(), // rules-allow: the submission and the open editor each own a destination
                 instructions,
-                schedule,
-                ends_at: ends_at.unwrap_or(None),
+                on,
             };
             let view = WeakEntity::clone(&view);
             let editor = Entity::clone(&form);
             dialog
                 .w(width::DIALOG_FORM)
-                .child(dialog_body().child(dialog_heading("hi.clock", title, inputs.summary(f, cx), &p))
-                .child(labelled("Instructions", textarea(&inputs.instructions).aria_label("Routine instructions").disabled(f.busy()), p.muted))
-                .child(routine_rows(&form, &workspaces, cx))
-                .when(pauses, |dialog| {
-                    dialog.child(
-                        div()
-                            .typography(Type::Caption)
-                            .text_color(p.warning)
-                            .child("This routine may pause: approval-required actions wait for you before it continues."),
+                .child(
+                    div()
+                        .id("automation-editor-scroll")
+                        .max_h(window.viewport_size().height * 0.60)
+                        .overflow_y_scroll()
+                        .child(
+                            editor_body(&form, title, &view, &bot_id, routine.is_none(), epoch, cx)
+                                .child(routine_rows(&form, &workspaces, &chats, cx)),
+                        ),
+                )
+                .map(|dialog| {
+                    dialog_actions(
+                        dialog,
+                        if routine.is_some() { "Save" } else { "Create" },
+                        valid,
+                        move |window, cx| {
+                            editor.update(cx, |form, cx| form.focus_on_submit(window, cx));
+                            let submit = submit.clone(); // rules-allow: the Save button may run more than once and each run sends its own copy of the form
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.submit_gateway_dialog(epoch, cx, |this, cx| {
+                                        this.save_routine(submit, &editor, cx);
+                                        false
+                                    });
+                                });
+                            }
+                            window.refresh();
+                            false
+                        },
                     )
-                }))
-                .map(|dialog| dialog_actions(dialog, if routine.is_some() { "Save" } else { "Create" }, valid, move |window, cx| {
-                    let submit = submit.clone(); // rules-allow: the Save button may run more than once and each run sends its own copy of the form
-                    if let Some(view) = view.upgrade() {
-                        view.update(cx, |this, cx| {
-                            this.submit_gateway_dialog(epoch, cx, |this, cx| {
-                                this.save_routine(submit, &editor, cx);
-                                false
-                            });
-                        });
-                    }
-                    window.refresh();
-                    false
-                }))
+                })
         });
         let focus = window.focused(cx);
         editor.update(cx, |form, _| form.focus = focus);
+    }
+
+    fn routine_chats(&self, bot_id: &str) -> Vec<(mobius::SessionId, String)> {
+        let bot = self.client.state.bot(bot_id);
+        self.client
+            .state
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.session_context.owner_id.as_ref() == bot_id
+                    && bot.is_none_or(|bot| session.session_id != bot.conversation_session_id)
+            })
+            .map(|session| {
+                (
+                    session.session_id.share(),
+                    crate::ui::navigation::session_title(session),
+                )
+            })
+            .collect()
     }
 
     fn save_routine(
@@ -161,19 +218,14 @@ impl Workspace {
         form: &Entity<RoutineForm>,
         cx: &mut Context<Self>,
     ) {
-        if form.read(cx).busy() {
+        let draft = form.read(cx);
+        if draft.busy() {
             return;
         }
         let request_id = crate::gateway::request_id();
-        let bindings = replace_schedule(
-            submit
-                .routine
-                .as_ref()
-                .map_or_else(Vec::new, |routine| routine.bindings.clone()), // rules-allow: the edit replaces the schedule in a copy; the shown routine stays as it was
-            submit.schedule,
-            submit.ends_at,
-        );
+        let bindings = edited_bindings(submit.routine.as_deref(), submit.on);
         let definition = RoutineDefinition {
+            answer_in: submit.answer_in,
             workspace: String::from(submit.workspace).into(),
             instructions: submit.instructions,
             bindings,
@@ -189,6 +241,11 @@ impl Workspace {
             None => ClientMessage::CreateRoutine {
                 request_id: Arc::clone(&request_id),
                 bot_id: submit.bot_id,
+                watch_setup_id: draft
+                    .watch_setup
+                    .as_ref()
+                    .filter(|s| draft.watch && s.name == draft.inputs.event.read(cx).value().trim())
+                    .map(|s| Arc::clone(&s.id)),
                 definition,
             },
         };
@@ -207,34 +264,129 @@ struct RoutineSubmit {
     routine: Option<Rc<Routine>>,
     workspace: SharedString,
     instructions: String,
-    schedule: Option<RoutineSchedule>,
-    ends_at: Option<i64>,
+    on: Option<HookSelector>,
+    answer_in: RoutineDestination,
 }
 
-/// Workspace, repeat and the controls of the chosen schedule and cutoff.
-fn routine_rows(form: &Entity<RoutineForm>, workspaces: &[SharedString], cx: &App) -> Group {
+fn editor_body(
+    form: &Entity<RoutineForm>,
+    title: &'static str,
+    view: &WeakEntity<Workspace>,
+    bot: &Arc<str>,
+    creating: bool,
+    epoch: u64,
+    cx: &App,
+) -> Div {
+    let p = *cx.global::<crate::ui::theme::Palette>();
     let f = form.read(cx);
-    let names = workspaces.iter().map(|path| {
-        let name = workspace_name(path);
-        (SharedString::clone(path), name)
-    });
-    let workspace_items = names
-        .map(|(path, name)| {
-            let checked = path == f.workspace;
+    dialog_body()
+        .child(dialog_heading(
+            "hi.clock",
+            title,
+            f.inputs.summary(f, cx),
+            &p,
+        ))
+        .child(
+            segmented(
+                "automation-kind",
+                ["Schedule", "Watch"],
+                Some(usize::from(f.watch)),
+                edit(form, |f, index: &usize| f.watch = *index == 1),
+            )
+            .full_width()
+            .disabled(f.busy()),
+        )
+        .when(f.watch, |body| {
+            let field = Group::new().child(
+                StackedField::new("Event name").control(
+                    text_field(&f.inputs.event)
+                        .aria_label("Event name")
+                        .disabled(f.busy()),
+                ),
+            );
+            body.when(creating, |body| {
+                body.child(super::watch_setup::source_grid(form, bot, view, epoch, cx))
+            })
+            .child(field)
+            .children(super::watch_setup::source_details(form, view, epoch, cx))
+        })
+        .child(labelled(
+            "Prompt",
+            textarea(&f.inputs.instructions)
+                .aria_label("Automation prompt")
+                .disabled(f.busy()),
+            p.muted,
+        ))
+}
+
+fn routine_rows(
+    form: &Entity<RoutineForm>,
+    workspaces: &[SharedString],
+    chats: &[(mobius::SessionId, String)],
+    cx: &App,
+) -> Group {
+    let f = form.read(cx);
+    let mut destinations = vec![(RoutineDestination::Bot, "Reply in main bot chat".to_owned())];
+    destinations.extend(chats.iter().map(|(id, name)| {
+        (
+            RoutineDestination::Chat {
+                session_id: id.share(),
+            },
+            format!("Reply in {name}"),
+        )
+    }));
+    destinations.push((RoutineDestination::Run, "Start a separate run".to_owned()));
+    let mut current = "Reply in saved chat".to_owned();
+    let choices = destinations
+        .into_iter()
+        .map(|(dest, label)| {
+            let selected = dest == f.answer_in;
+            if selected {
+                current.clone_from(&label);
+            }
             MenuChoice::new(
-                name,
-                checked,
-                edit(form, move |form, _: &ClickEvent| {
-                    form.workspace = SharedString::clone(&path);
-                }),
+                label,
+                selected,
+                edit(form, move |f, _: &ClickEvent| f.answer_in.clone_from(&dest)),
             )
         })
         .collect();
-    let workspace_label = match workspace_name(&f.workspace) {
-        "" => "Choose…",
-        name => name,
+    let mut group = Group::new().child(Row::new("automation-answer", "Action").control(
+        menu_select("automation-destination", current, None, choices, cx).disabled(f.busy()),
+    ));
+    if f.answer_in == RoutineDestination::Run {
+        let paths = std::iter::once(SharedString::default())
+            .chain(workspaces.iter().map(SharedString::clone));
+        let name = |path: &SharedString| {
+            if path.is_empty() {
+                "No project".to_owned()
+            } else {
+                workspace_name(path).to_owned()
+            }
+        };
+        let items = paths
+            .map(|path| {
+                MenuChoice::new(
+                    name(&path),
+                    path == f.workspace,
+                    edit(form, move |f, _: &ClickEvent| {
+                        f.workspace = SharedString::clone(&path);
+                    }),
+                )
+            })
+            .collect();
+        group = group
+            .child(
+                Row::new("automation-project", "Workspace").control(
+                    menu_select("automation-workspace", name(&f.workspace), None, items, cx)
+                        .disabled(f.busy()),
+                ),
+            )
+            .footer("Find the result in Run history.");
     }
-    .to_owned();
+    if f.watch {
+        return group;
+    }
     let modes = MODES
         .into_iter()
         .filter(|(mode, _)| *mode != Mode::Bindings || f.saved_triggers.is_some())
@@ -246,27 +398,14 @@ fn routine_rows(form: &Entity<RoutineForm>, workspaces: &[SharedString], cx: &Ap
             };
             (mode, label.to_owned())
         });
-    let mut group = Group::new()
-        .child(
-            Row::new("routine-workspace", "Workspace").control(
-                menu_select(
-                    "routine-workspace-menu",
-                    workspace_label,
-                    None,
-                    workspace_items,
-                    cx,
-                )
-                .disabled(f.busy()),
-            ),
-        )
-        .child(Row::new("routine-repeat", "Repeat").control(menu(
-            "routine-repeat-menu",
-            form,
-            modes,
-            f.mode,
-            |form, mode| form.mode = mode,
-            cx,
-        )));
+    let mut group = group.child(Row::new("routine-repeat", "Repeat").control(menu(
+        "routine-repeat-menu",
+        form,
+        modes,
+        f.mode,
+        |form, mode| form.mode = mode,
+        cx,
+    )));
     group = schedule_rows(group, form, f, cx);
     group = end_rows(group, form, f);
     group
@@ -298,7 +437,7 @@ fn schedule_rows(mut group: Group, form: &Entity<RoutineForm>, f: &RoutineForm, 
                 .control(NumberInput::new(&inputs.every).w(SHORT_FIELD).disabled(f.busy()))
                 .control(segmented("routine-unit", UNITS.map(|(label, _)| label), Some(f.unit), edit(form, |form, unit: &usize| form.unit = *unit)).disabled(f.busy())),
         ),
-        Mode::Daily => group.child(Row::new("routine-time", "Time").control(sized_field(&inputs.time, SHORT_FIELD, "Time", f))),
+        Mode::Weekdays | Mode::Daily => group.child(Row::new("routine-time", "Time").control(sized_field(&inputs.time, SHORT_FIELD, "Time", f))),
         Mode::Weekly => {
             let days = (0u32..).zip(WEEKDAYS).map(|(day, name)| (day, name.to_owned()));
             group
@@ -311,7 +450,10 @@ fn schedule_rows(mut group: Group, form: &Entity<RoutineForm>, f: &RoutineForm, 
                 .help("Five fields: minute, hour, day of month, month and weekday, in the time zone below."),
         ),
     };
-    if matches!(f.mode, Mode::Daily | Mode::Weekly | Mode::Advanced) {
+    if matches!(
+        f.mode,
+        Mode::Weekdays | Mode::Daily | Mode::Weekly | Mode::Advanced
+    ) {
         group = group.child(
             Row::new("routine-zone", "Time zone").control(
                 div().w(width::FIELD).child(

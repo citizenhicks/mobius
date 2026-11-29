@@ -154,8 +154,8 @@ impl Workspace {
                     this.open_page(page, window, cx);
                 }))
                 .into_any_element(),
-            toolbar_button("new-routine", "New routine", "hi.plus", cx)
-                .disabled(!ready || self.routine_workspaces().is_empty())
+            toolbar_button("new-routine", "New automation", "hi.plus", cx)
+                .disabled(!ready)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.routine_dialog(Arc::clone(&routine), None, window, cx);
                 }))
