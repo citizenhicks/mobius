@@ -93,7 +93,8 @@ pub(super) fn selected(name: &str, only: Option<&str>) -> bool {
     only.map_or(
         !matches!(
             name,
-            "live-command-stop"
+            "live-attachment-carousel"
+                | "live-command-stop"
                 | "live-composer-dictation"
                 | "live-group-endpoint"
                 | "live-new-provider-form"
@@ -115,6 +116,7 @@ pub(super) async fn capture_clicks(
     cx: &mut AsyncWindowContext,
 ) {
     let result = match name {
+        "live-attachment-carousel" => Some(super::attachments::browse(dir, this, cx).await),
         "live-new-provider-form" => Some(super::dictation::new_provider(dir, this, cx).await),
         "live-group-endpoint" => Some(super::dictation::edit_endpoint(dir, this, cx).await),
         "live-composer-dictation" => Some(super::dictation::exercise(dir, this, cx).await),
@@ -125,6 +127,19 @@ pub(super) async fn capture_clicks(
         assert!(result.is_ok(), "native {name} exercise failed: {result:?}");
         return;
     }
+    capture_disclosure(name, dir, this, cx).await;
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "records frames on the GPUI foreground executor"
+)]
+async fn capture_disclosure(
+    name: &str,
+    dir: &std::path::Path,
+    this: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) {
     let control = match name {
         "motion-sidebar" => Some("motion:sidebar-toggle"),
         "motion-session-card" => Some("motion:session-toggle"),

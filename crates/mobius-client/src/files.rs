@@ -244,9 +244,12 @@ impl Transfer {
         let link = transfers.link().await?;
         link.used.store(true, Ordering::Relaxed);
         let session_id = match self {
-            Self::Upload { session_id, .. } | Self::Preview { session_id, .. } => session_id,
             // Selecting would start a stopped chat. Stored files can be accessed directly.
-            Self::Delete { .. }
+            Self::Preview {
+                request: super::PreviewRequest::SessionFile { .. },
+                ..
+            }
+            | Self::Delete { .. }
             | Self::Export { .. }
             | Self::Download { .. }
             | Self::Thumbnail { .. } => {
@@ -254,6 +257,7 @@ impl Transfer {
                     .transfer(&link.requests, transfers.endpoint(), None)
                     .await;
             }
+            Self::Upload { session_id, .. } | Self::Preview { session_id, .. } => session_id,
         };
         let selected = link.select(session_id).await?;
         let workspace = selected
@@ -311,7 +315,7 @@ impl Transfer {
                 file,
                 destination,
             } => {
-                download(link, session_id, file, destination).await?;
+                download(link, session_id, &file.id, file.size, destination).await?;
                 Ok(None)
             }
             Self::Upload {
@@ -447,7 +451,7 @@ async fn export(
             .ok_or_else(|| Error::Protocol("Invalid export file name".into()))?
             .to_string_lossy();
         let path = destination.join(format!("{}-{name}", Uuid::new_v4()));
-        download(link, session_id, &record.file, &path).await?;
+        download(link, session_id, &record.file.id, record.file.size, &path).await?;
     }
     Ok(())
 }
@@ -490,12 +494,13 @@ pub(super) fn chunk_reads<'link>(
 }
 
 /// Reads the file with a few chunk requests in flight, since each costs a round trip.
-async fn download(
+pub(super) async fn download(
     link: &GatewayRequests,
     session_id: &SessionId,
-    file: &SessionFileReference,
+    file_id: &str,
+    size: u64,
     destination: &Path,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let destination = destination.to_path_buf();
     let (mut output, destination) = tokio::task::spawn_blocking(move || {
         let parent = destination
@@ -506,25 +511,43 @@ async fn download(
     })
     .await
     .map_err(std::io::Error::other)??;
-    let mut chunks = chunk_reads(link, 0, file.size, |request_id, offset, max_bytes| {
+    let mut chunks = chunk_reads(link, 0, size, |request_id, offset, max_bytes| {
         ClientMessage::ReadSessionFile {
             request_id,
             session_id: session_id.share(),
-            file_id: file.id.as_str().into(),
+            file_id: file_id.into(),
             offset,
             max_bytes,
         }
     });
+    let mut received = 0;
     let mut complete = false;
     while let Some(response) = chunks.next().await {
         let ServerMessage::SessionFileChunk {
-            data, next_offset, ..
+            session_id: source,
+            file_id: source_file,
+            offset,
+            data,
+            next_offset,
+            ..
         } = response?
         else {
             return Err(Error::Protocol(
                 "Gateway returned an unexpected file response.".into(),
             ));
         };
+        let end = received + data.len() as u64;
+        if source != *session_id
+            || source_file != file_id
+            || offset != received
+            || end > size
+            || next_offset != (end < size).then_some(end)
+        {
+            return Err(Error::Protocol(
+                "Gateway returned an inconsistent file chunk.".into(),
+            ));
+        }
+        received = end;
         output = tokio::task::spawn_blocking(move || {
             output.write_all(&data)?;
             Ok::<_, std::io::Error>(output)
@@ -546,9 +569,9 @@ async fn download(
     tokio::task::spawn_blocking(move || {
         output.as_file().sync_all()?;
         output
-            .persist_noclobber(destination)
+            .persist_noclobber(&destination)
             .map_err(|error| error.error)?;
-        Ok(())
+        Ok(destination)
     })
     .await
     .map_err(std::io::Error::other)?

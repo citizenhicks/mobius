@@ -267,6 +267,7 @@ async fn assert_conversation_attachments(
             .decode(PNG)
             .unwrap()
     );
+    assert_gallery_page(transfers, session, &file, root).await;
     let preview = Transfer::Preview {
         id: "no-project-files".into(),
         session_id: session.share(),
@@ -287,6 +288,55 @@ async fn assert_conversation_attachments(
         root.join("conversation-deleted.txt"),
     )
     .await;
+}
+
+async fn assert_gallery_page(
+    transfers: &Arc<Transfers>,
+    session: &SessionId,
+    file: &mobius::protocol::SessionFileReference,
+    root: &std::path::Path,
+) {
+    // A carousel page reads this session's stored bytes without requiring a workspace.
+    let stored = root.join("gallery.png");
+    let page = Transfer::Preview {
+        id: "gallery-page".into(),
+        session_id: session.share(),
+        request: crate::PreviewRequest::SessionFile {
+            file_id: file.id.as_str().into(),
+            size: file.size,
+            destination: stored.clone(),
+        },
+    }
+    .run(transfers)
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(page, Update::PreviewLoaded { result: Ok(crate::PreviewData::SessionFile(path)), .. } if path == stored)
+    );
+    assert_eq!(
+        std::fs::read(stored).unwrap(),
+        std::fs::read(root.join("conversation-download.txt")).unwrap()
+    );
+    let invalid = root.join("incomplete.png");
+    let mismatched = Transfer::Preview {
+        id: "gallery-stale-size".into(),
+        session_id: session.share(),
+        request: crate::PreviewRequest::SessionFile {
+            file_id: file.id.as_str().into(),
+            size: file.size + 1,
+            destination: invalid.clone(),
+        },
+    }
+    .run(transfers)
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        mismatched,
+        Update::PreviewLoaded { result: Err(_), .. }
+    ));
+    assert!(!invalid.exists());
 }
 
 #[tokio::test]

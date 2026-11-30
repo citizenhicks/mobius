@@ -15,8 +15,8 @@ use std::rc::Rc;
 pub(in crate::ui) fn file_card(
     id: impl Into<ElementId>,
     glyph: &'static str,
-    name: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
+    name: &str,
+    detail: impl FnOnce() -> SharedString,
     detail_color: Hsla,
     thumbnail: Option<&runtime::Thumbnail>,
     cx: &App,
@@ -63,7 +63,7 @@ pub(in crate::ui) fn file_card(
                 .text_center()
                 .truncate()
                 .typography(Type::Label)
-                .child(name.into()),
+                .child(SharedString::from(name)),
         )
         .child(
             div()
@@ -72,7 +72,7 @@ pub(in crate::ui) fn file_card(
                 .truncate()
                 .typography(Type::Caption)
                 .text_color(detail_color)
-                .child(detail.into()),
+                .child(detail()),
         )
 }
 
@@ -360,8 +360,8 @@ impl Workspace {
         file_card(
             SharedString::from(format!("attachment-{}", attachment.id)),
             file_glyph(&media_type),
-            name.to_owned(),
-            detail,
+            name,
+            || detail.into(),
             color,
             thumbnail.as_ref(),
             cx,

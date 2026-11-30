@@ -1,6 +1,7 @@
 //! Unsent bubbles and gateway-held messages at the end of the transcript.
 
 use super::actions;
+use super::attachment_stack::FileRow;
 use super::attribution::message_meta;
 use crate::ui::Workspace;
 use crate::ui::primitives::{
@@ -37,7 +38,13 @@ impl Workspace {
                     .items_end()
                     .gap(space::S)
                     .opacity(0.6)
-                    .children(self.file_row(&message.files, session_id, true, cx))
+                    .children(self.file_row(
+                        &message.files,
+                        session_id,
+                        true,
+                        ("pending", id, FileRow::Pending),
+                        cx,
+                    ))
                     .when(!message.text.is_empty(), |row| {
                         row.child(
                             div()

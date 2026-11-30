@@ -1,6 +1,7 @@
 //! The transcript's disclosures (TranscriptEventViews.swift): Worked for, event groups,
 //! event lines with their detail, and reasoning lines.
 
+use super::attachment_stack::FileRow;
 use crate::gateway::RowChild;
 use crate::gateway::{TranscriptEntry, TranscriptStore};
 use crate::ui::primitives::{
@@ -224,7 +225,15 @@ impl Workspace {
         // inner row shows its own files, so they are not repeated here.
         let files = body
             .is_none()
-            .then(|| self.file_row(row_files(transcript, row), session_id, false, cx))
+            .then(|| {
+                self.file_row(
+                    row_files(transcript, row),
+                    session_id,
+                    false,
+                    (scope, &row.id, FileRow::Group),
+                    cx,
+                )
+            })
             .flatten();
         div()
             .flex()
@@ -331,7 +340,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(space::S)
-            .children(self.file_row(row_files(transcript, row), session_id, false, cx))
+            .children(self.file_row(
+                row_files(transcript, row),
+                session_id,
+                false,
+                (scope, &row.id, FileRow::Group),
+                cx,
+            ))
             .child(self.disclosure(&id, header, body, space::S, cx))
             .into_any_element()
     }
@@ -667,7 +682,7 @@ fn shows_diff(block: &FrontendBlock) -> bool {
 }
 
 /// The files a grouped row's blocks carry.
-fn row_files<'a>(
+pub(super) fn row_files<'a>(
     transcript: &'a TranscriptStore,
     row: &'a TranscriptRow,
 ) -> impl Iterator<Item = &'a SessionFileReference> {

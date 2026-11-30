@@ -128,8 +128,7 @@ pub(super) fn message_meta(
         .flex()
         .items_center()
         .gap(space::XS)
-        .typography(Type::Caption)
-        .text_color(p.muted)
+        .transcript_caption(p)
         .child(icon(glyph, p).size(glyph::MARK).flex_shrink_0())
         .children(delivery.map(|label| div().flex_shrink_0().child(format!("{label} ·"))))
         .child(Label {

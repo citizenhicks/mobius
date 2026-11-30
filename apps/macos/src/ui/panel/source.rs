@@ -322,7 +322,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn send_preview(
+    pub(super) fn send_preview(
         &self,
         request: Arc<str>,
         session: SessionId,
@@ -565,6 +565,10 @@ impl Workspace {
                 _ => None,
             })
         else {
+            if let Some((id, page)) = self.pending_gallery_page(request, session) {
+                self.finish_gallery_page(&id, page, result, cx);
+                return;
+            }
             self.files_loaded(request, session, result, cx);
             return;
         };
@@ -581,7 +585,7 @@ impl Workspace {
                 self.save_tab_preview(tab_id, request, session, path, bytes, cx);
                 return;
             }
-            Ok(PreviewData::ChatFiles(_)) => return,
+            Ok(PreviewData::ChatFiles(_) | PreviewData::SessionFile(_)) => return,
             Err(error) => TabContent::Failed(error),
         };
         if let Some(tab) = self
@@ -632,7 +636,9 @@ impl Workspace {
                 self.save_selection_preview(id, request, session, path, bytes, cx);
                 return;
             }
-            Ok(PreviewData::Diff { .. } | PreviewData::ChatFiles(_)) => None,
+            Ok(
+                PreviewData::Diff { .. } | PreviewData::ChatFiles(_) | PreviewData::SessionFile(_),
+            ) => None,
             Err(error) => {
                 let Some(doc) = self.files_doc_mut(&id) else {
                     return;

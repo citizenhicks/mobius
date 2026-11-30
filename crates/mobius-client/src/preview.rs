@@ -6,6 +6,8 @@ use mobius_gateway::wire::{
     WorkspaceFileScope,
 };
 use mobius_gateway::{Error, Result};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAX_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 
@@ -16,6 +18,12 @@ pub enum PreviewRequest {
     Diff(GitDiffScope),
     /// The files stored with the chat: those sent to the agent and those it sent back.
     ChatFiles,
+    /// Download the stored attachment into a private document viewer.
+    SessionFile {
+        file_id: Arc<str>,
+        size: u64,
+        destination: PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -34,6 +42,7 @@ pub enum PreviewData {
         truncated: bool,
     },
     ChatFiles(Vec<SessionFileRecord>),
+    SessionFile(PathBuf),
 }
 
 pub(super) async fn load(
@@ -42,7 +51,11 @@ pub(super) async fn load(
     workspace: Option<&std::path::Path>,
     request: &PreviewRequest,
 ) -> Result<PreviewData> {
-    if !matches!(request, PreviewRequest::ChatFiles) && workspace.is_none() {
+    if matches!(
+        request,
+        PreviewRequest::Files | PreviewRequest::File(_) | PreviewRequest::Diff(_)
+    ) && workspace.is_none()
+    {
         return Err(Error::Protocol(
             "This conversation has no workspace to preview.".into(),
         ));
@@ -72,6 +85,15 @@ pub(super) async fn load(
                 totals: false,
             })
             .await
+        }
+        PreviewRequest::SessionFile {
+            file_id,
+            size,
+            destination,
+        } => {
+            return super::files::download(link, session_id, file_id, *size, destination)
+                .await
+                .map(PreviewData::SessionFile);
         }
         PreviewRequest::ChatFiles => {
             link.request(|request_id| ClientMessage::ListSessionFiles {

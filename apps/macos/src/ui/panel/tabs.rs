@@ -26,7 +26,9 @@ impl ContentTab {
             TabContent::Desktop => desktop::GLYPH,
             TabContent::BotSettings { .. } => "bot.face",
             TabContent::Detail { glyph, .. } => glyph,
-            TabContent::Loading { .. } | TabContent::Failed(_) => "hi.fileText",
+            TabContent::Attachments(_) | TabContent::Loading { .. } | TabContent::Failed(_) => {
+                "hi.fileText"
+            }
         }
     }
 }

@@ -11,7 +11,7 @@ use std::rc::Rc;
 /// A routine run's transcript; its source keeps the run and the cursor of older pages.
 pub(in crate::ui) struct RoutineDoc {
     pub(in crate::ui) source: RoutineRunPreview,
-    transcript: TranscriptStore,
+    pub(in crate::ui) transcript: TranscriptStore,
 }
 
 impl RoutineDoc {

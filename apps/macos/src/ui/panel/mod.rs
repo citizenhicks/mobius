@@ -1,4 +1,6 @@
 mod agent_browser;
+mod attachments;
+pub(in crate::ui) use attachments::{AttachmentGallery, GalleryFile};
 mod browser;
 mod code;
 mod desktop;
@@ -162,6 +164,7 @@ impl TabContent {
         match self {
             Self::File(_) | Self::Terminal(_) | Self::Browser | Self::Desktop => true,
             Self::Files(doc) => doc.shows_native(),
+            Self::Attachments(gallery) => gallery.has_preview(),
             _ => false,
         }
     }
@@ -354,6 +357,7 @@ impl Workspace {
                     .detail(message.clone()), // rules-allow: the empty state owns its copy of the failure message
                 cx,
             ),
+            TabContent::Attachments(gallery) => Self::gallery_document(&tab.id, gallery, cx),
             TabContent::Code(doc) => self.code_document(tab, doc, window, cx),
             TabContent::Diff(doc) => self.diff_document(&tab.id, doc, cx),
             TabContent::Files(doc) => self.files_document(&tab.id, doc, window, cx),

@@ -3,6 +3,7 @@
 //! event groups and file cards. The chat, previews and routines share these rows.
 
 mod actions;
+mod attachment_stack;
 mod attribution;
 mod collapsible;
 mod disclosure;

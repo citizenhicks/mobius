@@ -652,9 +652,6 @@ impl Workspace {
     /// Lists two Bot files and one upload as the open chat's files.
     #[cfg(feature = "snapshot")]
     pub(in crate::ui) fn fixture_chat_files(&mut self) {
-        let Some(session) = &self.client.state.selected_session_id else {
-            return;
-        };
         let record = |origin, name: &str, media_type: &str, size| SessionFileRecord {
             origin,
             file: SessionFileReference {
@@ -665,28 +662,38 @@ impl Workspace {
             },
             modified_at_ms: 1_763_100_000_000,
         };
+        self.fixture_session_files(vec![
+            record(
+                SessionFileOrigin::Agent,
+                "release-notes.md",
+                "text/markdown",
+                4_200,
+            ),
+            record(
+                SessionFileOrigin::User,
+                "brief.pdf",
+                "application/pdf",
+                182_000,
+            ),
+            record(
+                SessionFileOrigin::Agent,
+                "context-chart.png",
+                "image/png",
+                96_000,
+            ),
+        ]);
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(in crate::ui) fn fixture_session_files(&mut self, files: Vec<SessionFileRecord>) {
         self.chat_ui.chat_sources = ChatSources {
-            session: Some(session.share()),
-            files: vec![
-                record(
-                    SessionFileOrigin::Agent,
-                    "release-notes.md",
-                    "text/markdown",
-                    4_200,
-                ),
-                record(
-                    SessionFileOrigin::User,
-                    "brief.pdf",
-                    "application/pdf",
-                    182_000,
-                ),
-                record(
-                    SessionFileOrigin::Agent,
-                    "context-chart.png",
-                    "image/png",
-                    96_000,
-                ),
-            ],
+            session: self
+                .client
+                .state
+                .selected_session_id
+                .as_ref()
+                .map(SessionId::share),
+            files,
             files_loaded: true,
             ..ChatSources::default()
         };

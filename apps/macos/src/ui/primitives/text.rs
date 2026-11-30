@@ -143,6 +143,10 @@ pub const TEXT_FAMILY: &str = "SF Pro Text";
 pub const MONO_FAMILY: &str = ".AppleSystemUIFontMonospaced";
 
 pub trait Typography: Styled + Sized {
+    fn transcript_caption(self, palette: &crate::ui::theme::Palette) -> Self {
+        self.typography(Type::Caption).text_color(palette.muted)
+    }
+
     fn typography(self, style: Type) -> Self {
         let (size, line, weight) = style.metrics();
         let styled = self

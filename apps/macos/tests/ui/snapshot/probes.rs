@@ -209,6 +209,17 @@ pub(in crate::ui) fn probe(name: String) -> impl IntoElement {
     .size_full()
 }
 
+pub(super) fn press(name: &str, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
+    let bounds = PROBES
+        .with(|items| items.borrow().get(name).copied())
+        .ok_or_else(|| anyhow::anyhow!("missing control {name}"))?;
+    eprintln!("Clicked {name} at {:?}", bounds.center());
+    cx.update(|window, cx| {
+        click(bounds.center(), window, cx);
+        window.draw(cx).clear(cx);
+    })
+}
+
 /// Draws, then clicks `from_right` in from the right edge of probe `name`, vertically
 /// centred; a right click only presses, as a context menu opens on the press. Scenarios
 /// may only open menus this way, never pick an item.

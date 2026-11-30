@@ -1,22 +1,11 @@
 //! Both buttons dispatch into the real composer. Only the microphone samples and upstream provider are fixtures.
-use super::probes::{PROBES, click, wait};
+use super::probes::{PROBES, press, wait};
 use crate::ui::Workspace;
 use crate::ui::router::{PageTab, ProviderPart};
 use gpui::{AsyncWindowContext, WeakEntity};
 use mobius_gateway::wire::ProviderModelKind;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-fn press(name: &str, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
-    let bounds = PROBES
-        .with(|items| items.borrow().get(name).copied())
-        .ok_or_else(|| anyhow::anyhow!("missing control {name}"))?;
-    eprintln!("Clicked {name} at {:?}", bounds.center());
-    cx.update(|window, cx| {
-        click(bounds.center(), window, cx);
-        window.draw(cx).clear(cx);
-    })
-}
 
 /// Clicks `part`'s card on setup `instance`'s grid and waits out the zoom into its page.
 #[expect(

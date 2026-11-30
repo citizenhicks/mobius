@@ -1,5 +1,7 @@
 //! Projected transcript rows, entries and attachment cards.
 
+use super::attachment_stack::FileRow;
+use super::attachment_stack::distinct_files;
 use super::attribution::message_meta;
 use super::{actions, attribution, collapsible, issue};
 use crate::gateway::{TranscriptEntry, TranscriptStore};
@@ -184,7 +186,10 @@ impl Workspace {
                 self.assistant_prose(entry, text, turn_changes, session_id, scope, cx)
             }
             TranscriptItemContent::Block { block, .. }
-                if block.format == mobius::protocol::FrontendBlockFormat::Image =>
+                if block.format == mobius::protocol::FrontendBlockFormat::Image
+                    && distinct_files(block.files.iter().chain(block.content.files()))
+                        .nth(1)
+                        .is_none() =>
             {
                 self.image_card(entry, block, session_id, cx)
             }
@@ -201,6 +206,7 @@ impl Workspace {
                     block.files.iter().chain(block.content.files()),
                     session_id,
                     false,
+                    (scope, &entry.id, FileRow::Entry),
                     cx,
                 ))
                 .child(self.event_line(entry, session_id, scope, cx))
@@ -345,7 +351,13 @@ impl Workspace {
                     .as_ref()
                     .map(|reply| chat::reply_quote(&p, &reply.text).max_w(width::QUOTE)),
             )
-            .children(self.file_row(&message.attachments, session_id, true, cx))
+            .children(self.file_row(
+                &message.attachments,
+                session_id,
+                true,
+                (scope, &entry.id, FileRow::Entry),
+                cx,
+            ))
             .when(!message.text.is_empty(), |row| row.child(bubble))
             .child(message_meta(&p, glyph, delivery, entry.recorded_at_ms));
         let reply_text = if message.text.is_empty() {
@@ -430,7 +442,13 @@ impl Workspace {
                     .as_ref()
                     .map(|reply| chat::reply_quote(&p, &reply.text)),
             )
-            .children(self.file_row(&message.attachments, session_id, true, cx))
+            .children(self.file_row(
+                &message.attachments,
+                session_id,
+                true,
+                (scope, &entry.id, FileRow::Entry),
+                cx,
+            ))
             .when(!message.text.is_empty(), |row| {
                 row.child(
                     self.collapsible_text(
@@ -504,6 +522,16 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(space::XS)
+            .children(match &entry.content {
+                TranscriptItemContent::Message { message } => self.file_row(
+                    &message.attachments,
+                    session_id,
+                    false,
+                    (scope, &entry.id, FileRow::Entry),
+                    cx,
+                ),
+                _ => None,
+            })
             .child(markdown)
             .children(turn_changes.and_then(|(transcript, changes)| {
                 self.turn_diff_card(
@@ -575,29 +603,6 @@ impl Workspace {
             Accent::from(bot.tint).color(),
             bot.shape,
         ))
-    }
-
-    /// File cards for a message or event, deduplicated, in a wrapping row of equal
-    /// heights against the column's edge: the reader's on the right, the Bot's on the left.
-    /// `None` without files, so an empty row takes no gap.
-    pub(super) fn file_row<'a>(
-        &self,
-        files: impl IntoIterator<Item = &'a SessionFileReference>,
-        session_id: Option<&SessionId>,
-        trailing: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let cards = self.file_buttons(files, session_id, cx);
-        (!cards.is_empty()).then(|| {
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap(space::S)
-                .when(trailing, gpui::Styled::justify_end)
-                .children(cards)
-                .into_any_element()
-        })
     }
 
     /// TranscriptImageCard: a generated image at up to 320 points on its long side, in its
@@ -714,10 +719,7 @@ impl Workspace {
         session_id: Option<&SessionId>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut seen = std::collections::BTreeSet::new();
-        files
-            .into_iter()
-            .filter(|file| seen.insert(file.id.as_str()))
+        distinct_files(files)
             .map(|file| self.file_button(file, session_id, None, cx))
             .collect()
     }
@@ -735,19 +737,52 @@ impl Workspace {
         let enabled = self.client.link.is_ready() && !removed;
         let mention = chat::Mention::ChatFile(file.to_owned());
         let download = file.clone(); // rules-allow: the 'static click handler keeps its own file
+        let card = self
+            .file_face(file, session_id, removed, size, cx)
+            .aria_label(if removed {
+                "File purged".into()
+            } else {
+                format!("Open file {}", file.name)
+            })
+            .when_some(session_id.filter(|_| enabled), |card, session_id| {
+                let session_id = session_id.share();
+                card.cursor_pointer()
+                    .hover(move |card| card.bg(p.control.blend(p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.download_file(session_id.share(), download.clone(), cx); // rules-allow: the click handler is Fn and each download owns its file
+                    }))
+            });
+        if removed || session_id.is_none() {
+            card.into_any_element()
+        } else {
+            card.context_menu(Self::file_menu(mention, cx))
+                .into_any_element()
+        }
+    }
+
+    pub(super) fn file_face(
+        &self,
+        file: &SessionFileReference,
+        session_id: Option<&SessionId>,
+        removed: bool,
+        size: Option<Size<Pixels>>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let p = self.palette;
         let thumbnail = session_id
             .filter(|_| !removed)
             .and_then(|session| self.file_thumbnail(session, file));
         let size = size.unwrap_or_else(|| chat::tile_size(thumbnail.as_ref()));
-        let picture = thumbnail.is_some();
-        let card = chat::file_card(
+        chat::file_card(
             SharedString::from(format!("file-{}", file.id)),
             chat::file_glyph(&file.media_type),
-            file.name.clone(), // rules-allow: the card owns its name while the transcript keeps the file
-            if removed {
-                "File purged".into()
-            } else {
-                chat::file_detail(&file.name, file.size)
+            &file.name,
+            || {
+                if removed {
+                    "File purged".into()
+                } else {
+                    chat::file_detail(&file.name, file.size).into()
+                }
             },
             p.muted,
             thumbnail.as_ref(),
@@ -756,27 +791,6 @@ impl Workspace {
         .opacity(if removed { 0.5 } else { 1.0 })
         .w(size.width)
         .h(size.height)
-        .aria_label(if removed {
-            "File purged".into()
-        } else {
-            format!("Open file {}", file.name)
-        })
-        .when_some(session_id.filter(|_| enabled), |card, session_id| {
-            let session_id = session_id.share();
-            card.cursor_pointer()
-                .when(!picture, |card| {
-                    card.hover(move |card| card.bg(p.control.blend(p.hover)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.download_file(session_id.share(), download.clone(), cx); // rules-allow: the click handler is Fn and each download owns its file
-                }))
-        });
-        if removed || session_id.is_none() {
-            card.into_any_element()
-        } else {
-            card.context_menu(Self::file_menu(mention, cx))
-                .into_any_element()
-        }
     }
 }
 /// The id a transcript row's height follows under, for handing it on when rows change.

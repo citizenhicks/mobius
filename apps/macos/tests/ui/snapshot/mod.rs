@@ -6,6 +6,8 @@
 //! `screencapture` of native views or for driving the in-app browser from outside.
 //! `MOBIUS_SNAPSHOT_REDUCE_MOTION=1` disables motion for this capture process only.
 //! Native QuickLook and terminal panels are not part of the GPUI scene and render blank.
+//! `live-attachment-carousel` reads `MOBIUS_SNAPSHOT_ATTACHMENT_FILES`, a JSON array of three
+//! session file references (two images and a document) stored in the selected isolated test chat.
 //! Explicitly selecting `live-command-stop` clicks Stop in the isolated command test chat.
 #![expect(
     clippy::print_stderr,

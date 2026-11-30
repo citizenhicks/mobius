@@ -15,7 +15,7 @@ use gpui::Context;
 use mobius::protocol::{
     ContentPart, FrontendBlock, FrontendBlockFormat, FrontendBlockRole, FrontendBlockState,
     FrontendBlockUpdate, FrontendTone, MessageAuthor, MessageDelivery, MessageEvent,
-    SessionFileReference, ToolContent,
+    SessionFileOrigin, SessionFileRecord, SessionFileReference, ToolContent,
 };
 use mobius_gateway::wire::{
     TranscriptChild, TranscriptItem, TranscriptItemContent, TranscriptItemState, TranscriptOp,
@@ -34,14 +34,47 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         });
     }),
     ("chat-transcript-files", |this, window, cx| {
-        open_chat(this, window, cx);
-        window.focus(&this.focus, cx);
-        Workspace::when_chat_ready(window, cx, |this, _, cx| {
-            this.apply_fixture(Scene::Running, cx);
-            transcript_files(this, cx);
-        });
+        show_files(this, window, cx, false);
+    }),
+    ("live-attachment-carousel", |this, window, cx| {
+        show_files(this, window, cx, true);
     }),
 ];
+
+fn show_files(
+    this: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workspace>,
+    live: bool,
+) {
+    open_chat(this, window, cx);
+    window.focus(&this.focus, cx);
+    Workspace::when_chat_ready(window, cx, move |this, _, cx| {
+        this.apply_fixture(Scene::Running, cx);
+        let made = if live {
+            match live_files() {
+                Ok(files) => files,
+                Err(error) => {
+                    eprintln!("live attachment fixture: {error}");
+                    // No row is installed. The pointer exercise reports the missing target.
+                    return;
+                }
+            }
+        } else {
+            [
+                file("fixture-files-6", "pills-a.png", "image/png", 640_000),
+                file("fixture-files-7", "pills-b.png", "image/png", 610_000),
+                file("fixture-files-8", "layout.md", "text/markdown", 4_200),
+            ]
+        };
+        transcript_files(this, made, cx);
+    });
+}
+
+fn live_files() -> anyhow::Result<[SessionFileReference; 3]> {
+    let json = std::env::var("MOBIUS_SNAPSHOT_ATTACHMENT_FILES")?;
+    Ok(serde_json::from_str(&json)?)
+}
 
 fn file(id: &str, name: &str, media_type: &str, size: u64) -> SessionFileReference {
     SessionFileReference {
@@ -201,7 +234,11 @@ fn files_block(
 
 /// A sent message with five files, then the Bot's generated image and artifacts: tiles of
 /// every shape, on both sides of the transcript.
-fn transcript_files(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn transcript_files(
+    this: &mut Workspace,
+    made: [SessionFileReference; 3],
+    cx: &mut Context<Workspace>,
+) {
     let Some(dir) = this.downloads.as_ref().map(|dir| dir.path().to_owned()) else {
         return;
     };
@@ -223,12 +260,22 @@ fn transcript_files(this: &mut Workspace, cx: &mut Context<Workspace>) {
         file("fixture-files-4", "notes.txt", "text/plain", 3_100),
         file("fixture-files-5", "logo.png", "image/png", 120_000),
     ];
-    let made = [
-        file("fixture-files-6", "pills-a.png", "image/png", 640_000),
-        file("fixture-files-7", "pills-b.png", "image/png", 610_000),
-        file("fixture-files-8", "layout.md", "text/markdown", 4_200),
-    ];
     let generated = file("fixture-files-9", "hero.png", "image/png", 1_200_000);
+    this.fixture_session_files(
+        sent.iter()
+            .map(|file| (file, SessionFileOrigin::User))
+            .chain(
+                made.iter()
+                    .chain([&generated])
+                    .map(|file| (file, SessionFileOrigin::Agent)),
+            )
+            .map(|(file, origin)| SessionFileRecord {
+                file: file.clone(),
+                origin,
+                modified_at_ms: 1_790_000_100_000,
+            })
+            .collect(),
+    );
     let pictures = [
         (&sent[0], landscape),
         (&sent[1], portrait),
@@ -271,4 +318,58 @@ fn transcript_files(this: &mut Workspace, cx: &mut Context<Workspace>) {
     transcript.apply(block("fixture-made", 10_003, made));
     this.gateway_revision += 1;
     cx.notify();
+}
+
+/// Exercise the same pointer path as a reader, including moving back from a document to an image.
+#[expect(clippy::future_not_send, reason = "drives the native GPUI window")]
+pub(super) async fn browse(
+    dir: &std::path::Path,
+    view: &gpui::WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> gpui::Result<()> {
+    use super::probes::{press, wait};
+    for (control, expected) in [
+        ("stack:block:tools:fixture-made", 0),
+        ("next-file", 1),
+        ("next-file", 2),
+        ("previous-file", 1),
+    ] {
+        press(control, cx)?;
+        anyhow::ensure!(
+            view.read_with(cx, |this, _| this.active_content().and_then(
+                |tab| match &tab.content {
+                    crate::ui::TabContent::Attachments(gallery) => Some(gallery.index()),
+                    _ => None,
+                }
+            ))? == Some(expected),
+            "clicking {control} did not select attachment {}",
+            expected + 1
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !view.read_with(cx, |this, _| {
+            this.active_content()
+                .is_some_and(|tab| tab.content.shows_native())
+        })? {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "attachment {} did not load",
+                expected + 1
+            );
+            wait(cx.background_executor(), 20).await;
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx))?;
+        if expected == 2 {
+            cx.update(|window, _| window.render_to_image())??
+                .save(dir.join("attachment-browser.png"))?;
+        }
+    }
+    view.update_in(cx, |this, window, cx| {
+        this.close_page(this.active_page, window, cx);
+    })?;
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.render_to_image()
+    })??
+    .save(dir.join("attachment-stack.png"))?;
+    Ok(())
 }

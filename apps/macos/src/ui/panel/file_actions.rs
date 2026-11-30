@@ -11,7 +11,7 @@ pub(in crate::ui) struct FileDoc {
     /// Local file passed to macOS, including downloaded gateway copies.
     pub(super) path: PathBuf,
     /// Original local or gateway path used by the path label and Copy Path.
-    pub(super) display_path: String,
+    pub(super) display_path: SharedString,
     default_application: Option<PathBuf>,
     application_icon: Option<Arc<gpui::Image>>,
 }
@@ -22,14 +22,14 @@ impl FileDoc {
         Self::new(path, display_path)
     }
 
-    pub(super) fn new(path: PathBuf, display_path: String) -> Self {
+    pub(super) fn new(path: PathBuf, display_path: impl Into<SharedString>) -> Self {
         let default_application = crate::host::platform::default_application(&path);
         let application_icon = default_application
             .as_deref()
             .and_then(crate::host::platform::application_icon);
         Self {
             path,
-            display_path,
+            display_path: display_path.into(),
             default_application,
             application_icon,
         }

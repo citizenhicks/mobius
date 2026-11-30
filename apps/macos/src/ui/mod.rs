@@ -85,6 +85,7 @@ enum TabContent {
     Launcher,
     /// A local file shown by QuickLook.
     File(panel::FileDoc),
+    Attachments(panel::AttachmentGallery),
     /// A login shell in the chat's folder.
     Terminal(panel::TerminalDoc),
     /// The chat's agent browser, streamed from a local gateway; its connection lives in
