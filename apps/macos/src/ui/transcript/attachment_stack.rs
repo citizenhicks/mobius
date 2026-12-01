@@ -7,8 +7,8 @@ use crate::ui::primitives::{Typography as _, space};
 use crate::ui::{TabContent, Workspace};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, Transformation, div,
-    radians, svg,
+    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    Transformation, div, radians, svg,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -47,8 +47,8 @@ impl Workspace {
             let files: Vec<_> = distinct_files([first, second].into_iter().chain(files)).collect();
             let session = session.map(SessionId::share);
             let scope = scope.to_owned();
+            let cover = self.stack_cover(row, &files, session.as_ref(), cx);
             let row = row.to_owned();
-            let cover = self.stack_cover(&files, session.as_ref(), cx);
             #[cfg(feature = "snapshot")]
             let cover = cover.child(crate::ui::snapshot::probe(format!("stack:{row}")));
             cover
@@ -119,6 +119,7 @@ impl Workspace {
 
     fn stack_cover(
         &self,
+        row: &str,
         files: &[&SessionFileReference],
         session: Option<&SessionId>,
         cx: &Context<Self>,
@@ -158,7 +159,7 @@ impl Workspace {
                         ),
                     )
             }));
-        Button::new("browse-attachments")
+        Button::new(SharedString::from(format!("browse-attachments:{row}")))
             .ghost()
             .p_0()
             .h_auto()

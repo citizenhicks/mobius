@@ -536,17 +536,13 @@ pub(super) async fn download(
                 "Gateway returned an unexpected file response.".into(),
             ));
         };
-        let end = received + data.len() as u64;
-        if source != *session_id
-            || source_file != file_id
-            || offset != received
-            || end > size
-            || next_offset != (end < size).then_some(end)
-        {
+        let Some(end) = checked_chunk_end(received, size, offset, data.len(), next_offset)
+            .filter(|_| source == *session_id && source_file == file_id)
+        else {
             return Err(Error::Protocol(
                 "Gateway returned an inconsistent file chunk.".into(),
             ));
-        }
+        };
         received = end;
         output = tokio::task::spawn_blocking(move || {
             output.write_all(&data)?;
@@ -575,4 +571,25 @@ pub(super) async fn download(
     })
     .await
     .map_err(std::io::Error::other)?
+}
+
+/// Validates one streamed download chunk against the expected file size and byte offset.
+fn checked_chunk_end(
+    received: u64,
+    size: u64,
+    offset: u64,
+    data_len: usize,
+    next_offset: Option<u64>,
+) -> Option<u64> {
+    let end = u64::try_from(data_len)
+        .ok()
+        .and_then(|len| received.checked_add(len))?;
+    if offset != received
+        || (size > 0 && data_len == 0)
+        || end > size
+        || next_offset != (end < size).then_some(end)
+    {
+        return None;
+    }
+    Some(end)
 }

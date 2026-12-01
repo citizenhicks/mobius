@@ -709,3 +709,15 @@ async fn pair(
         .await
         .unwrap()
 }
+
+#[test]
+fn download_chunk_validation_rejects_overflow_and_empty_chunks_for_nonempty_files() {
+    assert_eq!(
+        super::checked_chunk_end(u64::MAX - 2, u64::MAX, u64::MAX - 2, 10, None),
+        None
+    );
+    assert_eq!(super::checked_chunk_end(0, 10, 0, 0, Some(0)), None);
+    assert_eq!(super::checked_chunk_end(0, 0, 0, 0, None), Some(0));
+    assert_eq!(super::checked_chunk_end(0, 10, 0, 4, Some(4)), Some(4));
+    assert_eq!(super::checked_chunk_end(4, 10, 4, 6, None), Some(10));
+}

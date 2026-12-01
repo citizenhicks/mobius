@@ -1,6 +1,6 @@
 //! Limn byte spans for Markdown fences, diff hunks, and the read-only source viewer.
 
-use gpui::{App, Context, HighlightStyle, SharedString, Window};
+use gpui::{App, Context, HighlightStyle, Hsla, SharedString, Window};
 use gpui_base::TextViewDefaults;
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
@@ -9,23 +9,36 @@ use gpui_base::input::{
 use gpui_component::Theme;
 use gpui_component::diff::{DiffFile, DiffState};
 use limn::{Grammar, Token, TokenKind};
-use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
+use std::borrow::Cow;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 type Styles = Vec<(Range<usize>, HighlightStyle)>;
 
 fn grammar(language: &str) -> Option<&'static Grammar> {
-    let language = match language {
-        "mdx" | "markdown-inline" | "markdown_inline" => "markdown",
-        "pyi" => "python",
-        "ktm" => "kotlin",
-        other => other,
+    let language = if language.eq_ignore_ascii_case("mdx")
+        || language.eq_ignore_ascii_case("markdown-inline")
+        || language.eq_ignore_ascii_case("markdown_inline")
+    {
+        "markdown"
+    } else if language.eq_ignore_ascii_case("pyi") {
+        "python"
+    } else if language.eq_ignore_ascii_case("ktm") {
+        "kotlin"
+    } else {
+        language
     };
     limn::lang::all()
         .lookup(language)
         .filter(|g| g.name() != "plain")
 }
 
-fn style(kind: TokenKind, theme: &dyn HighlightStyleResolver) -> Option<HighlightStyle> {
+fn style(
+    kind: TokenKind,
+    theme: &dyn HighlightStyleResolver,
+    danger: Option<Hsla>,
+) -> Option<HighlightStyle> {
     let scope = match kind {
         TokenKind::Plain => return None,
         TokenKind::Keyword | TokenKind::Deleted => "keyword",
@@ -41,18 +54,26 @@ fn style(kind: TokenKind, theme: &dyn HighlightStyleResolver) -> Option<Highligh
         TokenKind::Operator => "operator",
         TokenKind::Punctuation => "punctuation",
         TokenKind::Section => "title",
-        TokenKind::Error => "error",
+        TokenKind::Error => {
+            return theme.style("error").or_else(|| {
+                danger.map(|color| HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                })
+            });
+        }
     };
     theme.style(scope)
 }
 
 fn highlighter(cx: &App) -> impl Fn(&str, &str) -> Styles + Send + Sync + 'static {
     let theme = Arc::clone(&Theme::global(cx).highlight_theme);
+    let danger = Theme::global(cx).danger;
     move |language, source| {
         let mut runs = Vec::new();
         if let Some(grammar) = grammar(language) {
             limn::each_token(source, Some(grammar), Some(limn::lang::all()), |token| {
-                if let Some(style) = style(token.kind, theme.as_ref()) {
+                if let Some(style) = style(token.kind, theme.as_ref(), Some(danger)) {
                     runs.push((token.start as usize..token.end as usize, style));
                 }
             });
@@ -92,6 +113,7 @@ pub(super) fn editor_factory() -> InputHighlighterFactory {
             grammar: grammar(language)?,
             language: language.into(),
             tokens: Vec::new(),
+            danger: None,
         }))
     })
 }
@@ -100,6 +122,7 @@ struct SourceHighlighter {
     grammar: &'static Grammar,
     language: SharedString,
     tokens: Vec<Token>,
+    danger: Option<Hsla>,
 }
 
 impl InputHighlighter for SourceHighlighter {
@@ -113,9 +136,10 @@ impl InputHighlighter for SourceHighlighter {
         text: &Rope,
         _: bool,
         _: &mut Window,
-        _: &mut Context<EditorState>,
+        cx: &mut Context<EditorState>,
     ) {
         let source: Cow<'_, str> = text.slice(..).into();
+        self.danger = Some(Theme::global(cx).danger);
         self.tokens.clear();
         limn::tokenize_into(
             &mut self.tokens,
@@ -139,7 +163,10 @@ impl InputHighlighter for SourceHighlighter {
             .map(|token| {
                 let start = range.start.max(token.start as usize);
                 let end = range.end.min(token.end as usize);
-                (start..end, style(token.kind, theme).unwrap_or_default())
+                (
+                    start..end,
+                    style(token.kind, theme, self.danger).unwrap_or_default(),
+                )
             })
             .collect()
     }
@@ -179,6 +206,27 @@ mod tests {
                 assert!(
                     highlight("unknown", source).is_empty(),
                     "unknown fences inherit the text color"
+                );
+                assert_eq!(
+                    style(
+                        TokenKind::Error,
+                        Theme::global(cx).highlight_theme.as_ref(),
+                        Some(Theme::global(cx).danger),
+                    )
+                    .and_then(|s| s.color),
+                    Some(Theme::global(cx).danger)
+                );
+                assert_eq!(
+                    grammar("MDX").map(Grammar::name),
+                    grammar("markdown").map(Grammar::name)
+                );
+                assert_eq!(
+                    grammar("PYI").map(Grammar::name),
+                    grammar("python").map(Grammar::name)
+                );
+                assert_eq!(
+                    grammar("KTM").map(Grammar::name),
+                    grammar("kotlin").map(Grammar::name)
                 );
             });
         }

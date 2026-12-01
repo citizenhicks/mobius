@@ -4,7 +4,7 @@ use super::native::NativeView;
 use super::toolbar::{document, path_label, spacer, toolbar};
 use super::{ContentTab, FileDoc, PageTab, TabContent, TabOwner, Workspace};
 use crate::gateway::{PreviewData, PreviewRequest};
-use crate::ui::primitives::{EmptyState, Typography as _, inline_button, palette};
+use crate::ui::primitives::{EmptyState, Typography as _, palette, toolbar_button};
 use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, div};
 use gpui_component::Disableable as _;
 use mobius::SessionId;
@@ -186,7 +186,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let navigation = |key: &'static str, label, glyph, page: Option<usize>| {
-            let button = inline_button(key, label, glyph, cx);
+            let button = toolbar_button(key, label, glyph, cx);
             #[cfg(feature = "snapshot")]
             let button = button.child(crate::ui::snapshot::probe(key.into()));
             let id = Arc::clone(id);
