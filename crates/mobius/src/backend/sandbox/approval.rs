@@ -398,8 +398,8 @@ mod tests {
         );
         let calls = [ToolCall {
             call_id: "write".into(),
-            name: "write_file".into(),
-            arguments: serde_json::json!({"path": "a"}),
+            name: "apply_patch".into(),
+            arguments: serde_json::json!({"patch": "*** Begin Patch\n*** Add File: a\n+x\n*** End Patch"}),
         }];
         let SandboxAuthorization::Approval {
             request,

@@ -262,6 +262,7 @@ async fn stopping_one_background_command_and_finishing_another_each_wake_the_idl
     use crate::protocol::{FrontendWidgetContent, MessageSource};
 
     let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(workspace.path().join("outcome.txt"), "").expect("empty outcome file");
     let build = "while [ ! -f release ]; do sleep 0.05; done; exit 7";
     let other = "sleep 120";
     let model = Arc::new(ScriptedModel::new([
@@ -270,8 +271,8 @@ async fn stopping_one_background_command_and_finishing_another_each_wake_the_idl
         scripted_message("Waiting."),
         ModelOutput::from_output(
             vec![serde_json::json!({
-                "type": "function_call", "name": "write_file", "call_id": "record-stop",
-                "arguments": r#"{"path":"outcome.txt","content":"stopped"}"#
+                "type": "function_call", "name": "apply_patch", "call_id": "record-stop",
+                "arguments": r#"{"patch":"*** Begin Patch\n*** Update File: outcome.txt\n@@\n+stopped\n*** End Patch"}"#
             })],
             false,
             scripted_usage(),
@@ -376,7 +377,7 @@ async fn stopping_one_background_command_and_finishing_another_each_wake_the_idl
         assert_eq!(notices.len(), 2);
         assert_eq!(
             std::fs::read_to_string(workspace.path().join("outcome.txt")).unwrap(),
-            "stopped"
+            "stopped\n"
         );
     })
     .await

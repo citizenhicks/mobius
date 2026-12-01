@@ -23,29 +23,6 @@ description = "Workspace-relative path such as `src/main.rs`, or an absolute pat
 type = "string"
 description = "An image file ID authorized in this session."
 
-[write_file]
-title = "Write"
-detail = "path"
-link_path = "path"
-
-[write_file.tool]
-name = "write_file"
-description = "Create or completely replace a UTF-8 file under the active sandbox policy. Read existing contents first; use apply_patch for a targeted edit."
-
-[write_file.tool.parameters]
-type = "object"
-required = ["path", "content"]
-additionalProperties = false
-
-[write_file.tool.parameters.properties]
-
-[write_file.tool.parameters.properties.path]
-type = "string"
-
-[write_file.tool.parameters.properties.content]
-type = "string"
-description = "Complete file text, at most {max_bytes} bytes. For larger files, write the first part, then add the rest with apply_patch."
-
 [apply_patch]
 title = "Patch"
 detail = ""

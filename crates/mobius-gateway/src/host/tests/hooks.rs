@@ -142,7 +142,7 @@ async fn project_free_chats_expose_reads_without_coding_mutations() {
             tools.iter().any(|tool| tool == "schedule_routine"),
             persistent
         );
-        for mutation in ["write_file", "apply_patch", "bash", "manage_command"] {
+        for mutation in ["apply_patch", "bash", "manage_command"] {
             assert!(!tools.iter().any(|tool| tool == mutation));
         }
     }

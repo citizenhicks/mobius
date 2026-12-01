@@ -30,17 +30,11 @@ use crate::{BoxFuture, Error, Result};
 #[serde(deny_unknown_fields)]
 struct Definition {
     read_file: super::ToolSpec,
-    write_file: super::ToolSpec,
     apply_patch: super::ToolSpec,
 }
 crate::embedded_config! { static DEFINITION: Definition = include_str!("coding.toml") => fill_limits; }
 
 fn fill_limits(definition: &mut Definition) {
-    super::fill_max_bytes(
-        &mut definition.write_file.tool,
-        "/properties/content/description",
-        MAX_MUTATION_BYTES,
-    );
     super::fill_max_bytes(
         &mut definition.apply_patch.tool,
         "/properties/patch/description",
@@ -138,62 +132,6 @@ impl Tool for ReadFile {
                 ]),
                 is_error: false,
             })
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WriteArgs {
-    path: String,
-    content: String,
-}
-
-pub(super) struct WriteFile;
-
-impl Tool for WriteFile {
-    fn definition(&self) -> &Arc<ToolDefinition> {
-        &DEFINITION.write_file.tool
-    }
-
-    fn render(&self, event: &crate::protocol::EventMsg) -> Option<crate::protocol::FrontendBlock> {
-        DEFINITION.write_file.render(event)
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Direct
-    }
-
-    fn approval(&self) -> ApprovalRequirement {
-        ApprovalRequirement::Always
-    }
-
-    fn call(
-        &self,
-        context: ToolContext,
-        arguments: Value,
-    ) -> BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
-        Box::pin(async move {
-            let arguments: WriteArgs = serde_json::from_value(arguments)?;
-            if arguments.content.len() > MAX_MUTATION_BYTES {
-                return Err(Error::Tool(format!(
-                    "content exceeds {MAX_MUTATION_BYTES} bytes"
-                )));
-            }
-            context
-                .sandbox
-                .write(
-                    &arguments.path,
-                    &arguments.content,
-                    context.permissions.mutation()?,
-                )
-                .await?;
-            Ok((format!(
-                "wrote {} bytes to {}",
-                arguments.content.len(),
-                arguments.path
-            ))
-            .into())
         })
     }
 }

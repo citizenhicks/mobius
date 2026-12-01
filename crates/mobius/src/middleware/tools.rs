@@ -62,7 +62,7 @@ pub(crate) mod progress;
 mod repeats;
 use repeats::RepeatDecision;
 
-use coding::{ApplyPatch, ReadFile, WriteFile};
+use coding::{ApplyPatch, ReadFile};
 use commands::{Bash, ManageCommand};
 #[cfg(test)]
 use patch::{apply_chunks, parse_patch};
@@ -1685,7 +1685,6 @@ impl Tools {
             Arc::new(ReadFile {
                 store: files.into(),
             }),
-            Arc::new(WriteFile),
             Arc::new(ApplyPatch),
             Arc::new(Bash),
             Arc::new(ManageCommand),

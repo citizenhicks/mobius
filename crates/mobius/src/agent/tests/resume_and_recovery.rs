@@ -302,8 +302,8 @@ async fn restart_recovers_streamed_calls_without_reexecuting_them() {
     });
     checkpoint.pending_tools.push(ToolCall {
         call_id: "streamed-call".into(),
-        name: "write_file".into(),
-        arguments: serde_json::json!({"path": "never-replay.txt", "content": "side effect"}),
+        name: "apply_patch".into(),
+        arguments: serde_json::json!({"patch": "*** Begin Patch\n*** Add File: never-replay.txt\n+side effect\n*** End Patch"}),
     });
     checkpoints
         .save(checkpoint.clone(), Vec::new(), None)
@@ -338,7 +338,7 @@ async fn restart_recovers_streamed_calls_without_reexecuting_them() {
             serde_json::json!({
                 "type": "function_call",
                 "call_id": "streamed-call",
-                "name": "write_file",
+                "name": "apply_patch",
                 "arguments": checkpoint.pending_tools[0].arguments.to_string(),
             }),
             crate::backend::model::tool_output(
