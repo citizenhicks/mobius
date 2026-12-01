@@ -468,9 +468,7 @@ impl<'a> ErrorFields<'a> {
                 .get("request_id")
                 .or_else(|| response.get("id"))
                 .and_then(Value::as_str)
-                .filter(|id| {
-                    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
-                }),
+                .filter(|id| valid_request_id(id)),
             code: code.and_then(serde_json::Value::as_str),
             numeric_code: code.and_then(serde_json::Value::as_u64),
             kind: detail.get("type").and_then(serde_json::Value::as_str),
@@ -484,17 +482,24 @@ impl<'a> ErrorFields<'a> {
 
 pub(super) type ErrorMapping = fn(ProviderError, ErrorFields<'_>) -> ProviderError;
 
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn header_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    ["x-request-id", "request-id"]
+        .into_iter()
+        .filter_map(|name| headers.get(name)?.to_str().ok())
+        .find(|id| valid_request_id(id))
+        .map(str::to_owned)
+}
+
 pub(super) async fn status_error(
     mut response: Response,
     provider: &str,
     mapping: ErrorMapping,
 ) -> Error {
-    let request_id = response
-        .headers()
-        .get("x-request-id")
-        .and_then(|id| id.to_str().ok())
-        .filter(|id| id.len() <= 256)
-        .map(str::to_owned);
+    let request_id = header_request_id(response.headers());
     let status = response.status();
     let retry_after = response
         .headers()
@@ -510,11 +515,14 @@ pub(super) async fn status_error(
             }
             Ok(None) => break,
             Err(error) => {
-                return Error::Provider(ProviderError::http(
-                    format!("{provider} HTTP {status}: {error}"),
-                    status.as_u16(),
-                    retry_after,
-                ));
+                return Error::Provider(
+                    ProviderError::http(
+                        format!("{provider} HTTP {status}: {error}"),
+                        status.as_u16(),
+                        retry_after,
+                    )
+                    .with_request_id(request_id),
+                );
             }
         }
     }
@@ -670,9 +678,11 @@ pub(super) fn handshake_error(
         .get(tokio_tungstenite::tungstenite::http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let request_id = header_request_id(response.headers());
     let body = response.body().as_deref().unwrap_or_default();
     let body = body.get(..MAX_ERROR_BYTES).unwrap_or(body);
     http_provider_error(provider, response.status(), body, retry_after, mapping)
+        .with_request_id(request_id)
 }
 
 /// Derives a provider WebSocket URL from an HTTP API URL, keeping TLS.

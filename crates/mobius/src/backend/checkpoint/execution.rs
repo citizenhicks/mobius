@@ -30,8 +30,8 @@ pub enum ExecutionPhase {
 pub struct FailedReply {
     /// Published recovery handle.
     pub offer: Arc<crate::protocol::ReplyRetry>,
-    /// Original model request and owning session.
-    pub step: crate::protocol::ModelStepStartedEvent,
+    /// Model step index within the turn to resume from.
+    pub step_index: usize,
     /// Original author whose permissions and tool exposure must be retained.
     pub author: Arc<MessageAuthor>,
     /// Whether the turn was already running its stop hook.

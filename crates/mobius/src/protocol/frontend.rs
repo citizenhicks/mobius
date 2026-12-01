@@ -698,13 +698,19 @@ impl EventMsg {
     pub fn presentation(&self) -> Option<RenderedBlock> {
         let mut capability = "agent";
         let block = match self {
-            Self::Error(error) => FrontendBlock {
-                role: FrontendBlockRole::Notice,
-                title: "Error".into(),
-                text: error.message.to_string(),
-                tone: FrontendTone::Error,
-                ..Default::default()
-            },
+            Self::Error(error) => {
+                // Typed provider and retryable errors stay structured notices rather than plain blocks.
+                if error.failure.is_some() || error.reply_retry.is_some() {
+                    return None;
+                }
+                FrontendBlock {
+                    role: FrontendBlockRole::Notice,
+                    title: "Error".into(),
+                    text: error.message.to_string(),
+                    tone: FrontendTone::Error,
+                    ..Default::default()
+                }
+            }
             Self::Warning(warning) => FrontendBlock {
                 role: FrontendBlockRole::Notice,
                 title: "Warning".into(),

@@ -28,10 +28,13 @@ pub struct ReplyRetry {
     /// Registered model route that produced the error.
     pub route: Arc<str>,
     /// Failed step which this manual attempt retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<Arc<str>>,
     /// HTTP status, if provided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     /// Upstream correlation identifier, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<Arc<str>>,
 }
 

@@ -146,6 +146,12 @@ struct NormalizedModelStep {
     streamed: StreamedTools,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepRetryOffer {
+    IfUncommitted,
+    Never,
+}
+
 enum ModelStepRequest {
     Completed(Box<CompletedModelStep>),
     Restart,
@@ -249,6 +255,11 @@ impl Runner {
                 .active_execution
                 .as_mut()
                 .is_some_and(|execution| std::mem::take(&mut execution.idle));
+        let previous_failed_reply = if was_idle {
+            self.state.make_mut().failed_reply.take()
+        } else {
+            None
+        };
         let (previous_author, promoted_submission_id) = match idle_origin {
             Some((author, submission_id)) => (
                 self.state
@@ -281,10 +292,13 @@ impl Runner {
         self.transcript_delta.extend(transcript);
         if let Err(error) = self.persist_with_events(events, None).await {
             self.state.make_mut().pending_messages = previous_pending_messages;
-            if was_idle && let Some(execution) = self.state.make_mut().active_execution.as_mut() {
-                execution.idle = true;
-                if let Some(author) = previous_author {
-                    execution.author = author;
+            if was_idle {
+                self.state.make_mut().failed_reply = previous_failed_reply;
+                if let Some(execution) = self.state.make_mut().active_execution.as_mut() {
+                    execution.idle = true;
+                    if let Some(author) = previous_author {
+                        execution.author = author;
+                    }
                 }
             }
             Arc::make_mut(&mut self.state.make_mut().context).truncate(context_len);
@@ -619,9 +633,9 @@ impl Runner {
         started: &ModelStepStartedEvent,
         model_events: &ModelEventTracker,
         error: Error,
-        no_streamed_tools: bool,
+        retry_offer: StepRetryOffer,
     ) -> Result<()> {
-        if no_streamed_tools
+        if retry_offer == StepRetryOffer::IfUncommitted
             && !model_events.hosted_tools_executed()
             && self.state.pending_tools.is_empty()
             && self.state.pending_approval.is_none()
@@ -641,7 +655,7 @@ impl Runner {
             });
             let failed = crate::backend::checkpoint::FailedReply {
                 offer,
-                step: started.clone(), // rules-allow: durable retry owns the request identity
+                step_index: started.step_index,
                 author: Arc::clone(&active.author),
                 stop_hook_active: active.stop_hook_active,
                 context_epoch: self.state.context_epoch,
@@ -862,7 +876,7 @@ impl Runner {
                                     &started,
                                     &model_events,
                                     error,
-                                    true,
+                                    StepRetryOffer::IfUncommitted,
                                 )
                                 .await?;
                                 return Ok(ModelStepRequest::Finished);
@@ -906,12 +920,17 @@ impl Runner {
                     value: Err(error), ..
                 })
                 | Err(error) => {
+                    let retry_offer = if streamed.originals.is_empty() {
+                        StepRetryOffer::IfUncommitted
+                    } else {
+                        StepRetryOffer::Never
+                    };
                     self.fail_model_step(
                         submission_id,
                         &started,
                         &model_events,
                         error,
-                        streamed.originals.is_empty(),
+                        retry_offer,
                     )
                     .await?;
                     return Ok(ModelStepRequest::Finished);
@@ -944,7 +963,7 @@ impl Runner {
             &step.started,
             &step.model_events,
             error,
-            false,
+            StepRetryOffer::Never,
         )
         .await?;
         Ok(None)

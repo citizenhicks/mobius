@@ -328,3 +328,59 @@ async fn authenticated_streaming_clients_do_not_follow_redirects() {
     );
     server.await.expect("source server");
 }
+
+#[tokio::test]
+async fn status_error_validates_request_id_headers_and_accepts_anthropic_header() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let (listener, address) = crate::backend::model::test_support::loopback_listener().await;
+    let server = tokio::spawn(async move {
+        for (header, body) in [
+            (
+                "x-request-id: 
+",
+                r#"{"request_id":"json-id","error":{"message":"bad"}}"#,
+            ),
+            (
+                "request-id: req_anthropic_123
+",
+                r#"{"error":{"type":"overloaded_error","message":"busy"}}"#,
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            crate::backend::model::test_support::read_http_request(&mut stream).await;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 503 Service Unavailable
+{header}Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("write response");
+        }
+    });
+    let client = ModelTransportSettings::default()
+        .streaming_client()
+        .expect("client");
+    for expected in ["json-id", "req_anthropic_123"] {
+        let response = client
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .expect("response");
+        let Error::Provider(error) =
+            status_error(response, "Test", super::super::openai::classify_error).await
+        else {
+            panic!("expected provider error");
+        };
+        assert_eq!(error.request_id(), Some(expected));
+    }
+    server.await.expect("server");
+}

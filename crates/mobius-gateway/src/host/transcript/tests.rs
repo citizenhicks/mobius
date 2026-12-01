@@ -1095,17 +1095,15 @@ fn invocation_counts_survive_artifacts_missing_blocks_and_failed_calls() {
 #[test]
 fn a_provider_failure_keeps_its_class_on_the_notice() {
     let mut chat = Chat::new(0);
-    chat.send(
-        None,
-        EventMsg::Error(ErrorEvent {
-            failure: Some(mobius::FailureClass::OutOfCredits),
-            ..match error("HTTP 402") {
-                EventMsg::Error(error) => error,
-                _ => unreachable!(),
-            }
-        }),
-        Vec::new(),
-    );
+    let event = EventMsg::Error(ErrorEvent {
+        failure: Some(mobius::FailureClass::OutOfCredits),
+        ..match error("HTTP 402") {
+            EventMsg::Error(error) => error,
+            _ => unreachable!(),
+        }
+    });
+    let blocks = event.presentation().into_iter().collect();
+    chat.send(None, event, blocks);
     let failures: Vec<_> = chat
         .client
         .items

@@ -61,26 +61,28 @@ pub(super) fn classify_error(
     error: crate::ProviderError,
     fields: super::transport::ErrorFields<'_>,
 ) -> crate::ProviderError {
-    use crate::FailureClass::*;
+    use crate::FailureClass;
     let class = error.class();
     let codes = [fields.code, fields.kind];
     if codes.into_iter().flatten().any(is_quota_code) {
-        return error.with_class(OutOfCredits);
+        return error.with_class(FailureClass::OutOfCredits);
     }
     for code in codes.into_iter().flatten() {
         let mapped = match code {
-            "context_length_exceeded" => ContextLengthExceeded,
-            "content_policy_violation" | "content_filter" => ContentPolicy,
-            "authentication_error" | "invalid_api_key" | "expired_secret_key" => Authentication,
-            "permission_error" => Forbidden,
-            "rate_limit_error" | "rate_limit_exceeded" => RateLimited,
-            "server_error" => Transient,
-            "invalid_request_error" if class == Other => InvalidRequest,
+            "context_length_exceeded" => FailureClass::ContextLengthExceeded,
+            "content_policy_violation" | "content_filter" => FailureClass::ContentPolicy,
+            "authentication_error" | "invalid_api_key" | "expired_secret_key" => {
+                FailureClass::Authentication
+            }
+            "permission_error" => FailureClass::Forbidden,
+            "rate_limit_error" | "rate_limit_exceeded" => FailureClass::RateLimited,
+            "server_error" => FailureClass::Transient,
+            "invalid_request_error" if class == FailureClass::Other => FailureClass::InvalidRequest,
             _ => continue,
         };
         return error.with_class(mapped);
     }
-    if class == InvalidRequest
+    if class == FailureClass::InvalidRequest
         && let Some(message) = fields.message
     {
         let text = message.to_ascii_lowercase();
@@ -88,13 +90,13 @@ pub(super) fn classify_error(
             .iter()
             .any(|s| text.contains(s))
         {
-            return error.with_class(ContextLengthExceeded);
+            return error.with_class(FailureClass::ContextLengthExceeded);
         }
         if ["requires more credits", "insufficient credits"]
             .iter()
             .any(|s| text.contains(s))
         {
-            return error.with_class(OutOfCredits);
+            return error.with_class(FailureClass::OutOfCredits);
         }
     }
     error

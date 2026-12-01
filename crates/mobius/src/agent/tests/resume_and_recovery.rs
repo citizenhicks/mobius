@@ -24,17 +24,43 @@ impl Middleware for FailFirstMessageSubmit {
 
 #[tokio::test]
 async fn explicit_retry_survives_restart_and_claims_the_step_once() {
+    struct IdleOnce(AtomicBool);
+    impl Middleware for IdleOnce {
+        fn name(&self) -> &'static str {
+            "idle_once"
+        }
+        fn idle_after(&self, _session_id: &crate::SessionId) -> Option<std::time::Duration> {
+            (!self.0.load(Ordering::SeqCst)).then_some(std::time::Duration::from_millis(1))
+        }
+        fn turn_end<'a>(
+            &'a self,
+            context: &'a mut crate::middleware::TurnEndContext<'_>,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                if context.idle {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+        }
+    }
+
     let workspace = tempfile::tempdir().expect("workspace");
     let checkpoints = test_checkpoints(workspace.path());
     let model = Arc::new(ScriptedModel::default());
+    let idle = Arc::new(IdleOnce(AtomicBool::new(false)));
     let config = || {
-        config_with_model(
+        let mut config = config_with_model(
             workspace.path(),
             Arc::<SqliteCheckpoint>::clone(&checkpoints),
             "retry-session",
             "test",
             Arc::<ScriptedModel>::clone(&model),
-        )
+        );
+        config.middleware = Arc::new(test_middleware(vec![
+            Arc::clone(&idle) as Arc<dyn Middleware>
+        ]));
+        config
     };
     let mut first = create_agent(config()).await.expect("first agent");
     first
@@ -49,6 +75,19 @@ async fn explicit_retry_survives_restart_and_claims_the_step_once() {
             _ => None,
         })
         .expect("explicit retry offered");
+    // A hidden idle turn completing before the user taps Retry must not erase failed_reply.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if matches!(
+                first.next_event().await.expect("idle event").msg,
+                EventMsg::TurnComplete(done) if done.idle
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("idle turn completes");
     drop(first);
 
     model

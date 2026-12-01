@@ -42,7 +42,7 @@ fn build_provider(
         config.http,
         config.transport,
     )?
-    .with_error_mapping(provider().error_mapping)
+    .with_error_mapping(classify_error)
     .with_web_search_event_type(
         MANIFEST
             .web_search_type
@@ -82,7 +82,7 @@ fn classify_error(
     error: crate::ProviderError,
     fields: super::transport::ErrorFields<'_>,
 ) -> crate::ProviderError {
-    use crate::FailureClass::*;
+    use crate::FailureClass;
     // Router guardrails can reject before an upstream model supplies a typed error.
     let forbidden = error.status().map(u64::from).or(fields.numeric_code) == Some(403);
     if forbidden
@@ -98,17 +98,19 @@ fn classify_error(
                     .is_some_and(serde_json::Value::is_array)
         }))
     {
-        return error.with_class(ContentPolicy);
+        return error.with_class(FailureClass::ContentPolicy);
     }
     let class = match fields.error_type {
-        Some("content_policy_violation") => ContentPolicy,
-        Some("refusal" | "permission_denied") => Forbidden,
-        Some("authentication") => Authentication,
-        Some("payment_required") => OutOfCredits,
-        Some("context_length_exceeded") => ContextLengthExceeded,
-        Some("rate_limit_exceeded") => RateLimited,
-        Some("provider_overloaded" | "provider_unavailable" | "server" | "timeout") => Transient,
-        Some("invalid_request" | "invalid_prompt") => InvalidRequest,
+        Some("content_policy_violation") => FailureClass::ContentPolicy,
+        Some("refusal" | "permission_denied") => FailureClass::Forbidden,
+        Some("authentication") => FailureClass::Authentication,
+        Some("payment_required") => FailureClass::OutOfCredits,
+        Some("context_length_exceeded") => FailureClass::ContextLengthExceeded,
+        Some("rate_limit_exceeded") => FailureClass::RateLimited,
+        Some("provider_overloaded" | "provider_unavailable" | "server" | "timeout") => {
+            FailureClass::Transient
+        }
+        Some("invalid_request" | "invalid_prompt") => FailureClass::InvalidRequest,
         _ => return super::openai::classify_error(error, fields),
     };
     error.with_class(class)

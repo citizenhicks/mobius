@@ -205,16 +205,6 @@ impl TranscriptReducer {
             rendered.block.text = text;
             rendered.block.format = FrontendBlockFormat::Markdown;
         }
-        // Keep provider failures as typed notices across live and replay reductions.
-        if let EventMsg::Error(error) = &event.msg
-            && (error.failure.is_some() || error.reply_retry.is_some())
-        {
-            blocks.retain(|rendered| {
-                !(rendered.capability == "agent"
-                    && rendered.block.role == FrontendBlockRole::Notice
-                    && rendered.block.text == error.message.as_ref())
-            });
-        }
         let rendered = !blocks.is_empty();
         match &event.msg {
             EventMsg::SessionConfigured(_) => self.resumed |= self.follows_turn,

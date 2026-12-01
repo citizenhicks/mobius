@@ -195,6 +195,7 @@ impl Runner {
         // Retain the removed item at its original position until turn-start publication succeeds.
         let (queue_index, queued_message) =
             self.consume_turn_message(&submission_id, Arc::clone(&turn_id), author)?;
+        let previous_failed_reply = self.state.make_mut().failed_reply.take();
         let context_len = self.state.context.len();
         let transcript_len = self.transcript_delta.len();
         let had_first_user_message = self.state.first_user_message.is_some();
@@ -226,6 +227,7 @@ impl Runner {
             if !had_first_user_message {
                 self.state.make_mut().first_user_message = None;
             }
+            self.state.make_mut().failed_reply = previous_failed_reply;
             self.state.make_mut().active_execution = None;
             return Err(error);
         }
@@ -295,7 +297,6 @@ impl Runner {
         let Some(failed) = self.state.failed_reply.as_ref().filter(|failed| {
             failed.offer.step_id.as_ref() == step_id
                 && failed.offer.route == self.runtime.model_route
-                && failed.step.session_id == self.state.session_id
                 && failed.context_epoch == self.state.context_epoch
                 && failed.context_count == self.state.context.len()
         }) else {
@@ -309,18 +310,15 @@ impl Runner {
                 .await;
         };
         let previous = super::LiveCheckpoint(Arc::clone(&self.state.0));
-        let turn_id = Arc::clone(&failed.step.turn_id);
+        let turn_id = Arc::clone(&failed.offer.turn_id);
         let retry_of = Arc::clone(&failed.offer.step_id);
-        let next_step = failed.step.step_index;
+        let next_step = failed.step_index;
         let stop_hook = failed.stop_hook_active;
-        self.begin_turn(
-            &submission_id,
-            Arc::clone(&turn_id),
-            Arc::clone(&failed.author),
-        )?;
-        let active = self
-            .state
-            .make_mut()
+        let author = Arc::clone(&failed.author);
+        self.begin_turn(&submission_id, Arc::clone(&turn_id), author)?;
+        let state = self.state.make_mut();
+        state.failed_reply = None;
+        let active = state
             .active_execution
             .as_mut()
             .ok_or_else(|| Error::Checkpoint("missing retry execution".into()))?;
@@ -358,7 +356,6 @@ impl Runner {
                 "cannot start a turn while another execution is active".into(),
             ));
         }
-        self.state.make_mut().failed_reply = None;
         self.state.make_mut().active_execution = Some(ActiveExecution {
             submission_id: Arc::clone(submission_id),
             author,

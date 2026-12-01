@@ -331,7 +331,8 @@ impl<'a> StreamState<'a> {
             Some("error") => {
                 let fields = ErrorFields::parse(&event);
                 return Err(Error::Provider(classify_error(
-                    ProviderError::new(fields.message.unwrap_or("Anthropic stream error")),
+                    ProviderError::new(fields.message.unwrap_or("Anthropic stream error"))
+                        .with_request_id(fields.request_id.map(str::to_owned)),
                     fields,
                 )));
             }
@@ -1312,6 +1313,7 @@ pub(super) fn provider() -> ProviderDefinition {
         Some(&CATALOG),
         build_provider,
     )
+    .with_error_mapping(classify_error)
     .with_image_input()
     .with_credentialless_endpoints()
     .with_replay_reasoning_field(RAW_CONTENT)
@@ -1352,21 +1354,21 @@ fn build_provider(
 mod tests;
 
 fn classify_error(error: ProviderError, fields: ErrorFields<'_>) -> ProviderError {
-    use crate::FailureClass::*;
+    use crate::FailureClass;
     let class = match fields.kind {
-        Some("overloaded_error" | "api_error") => Transient,
-        Some("rate_limit_error") => RateLimited,
-        Some("authentication_error") => Authentication,
-        Some("permission_error") => Forbidden,
-        Some("billing_error") => OutOfCredits,
+        Some("overloaded_error" | "api_error") => FailureClass::Transient,
+        Some("rate_limit_error") => FailureClass::RateLimited,
+        Some("authentication_error") => FailureClass::Authentication,
+        Some("permission_error") => FailureClass::Forbidden,
+        Some("billing_error") => FailureClass::OutOfCredits,
         Some("invalid_request_error") => {
             if fields
                 .message
                 .is_some_and(|text| text.to_ascii_lowercase().contains("prompt is too long"))
             {
-                ContextLengthExceeded
-            } else if error.class() == Other {
-                InvalidRequest
+                FailureClass::ContextLengthExceeded
+            } else if error.class() == FailureClass::Other {
+                FailureClass::InvalidRequest
             } else {
                 error.class()
             }
