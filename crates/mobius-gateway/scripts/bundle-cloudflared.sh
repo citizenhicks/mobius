@@ -22,20 +22,30 @@ case "$os-$(uname -m)" in
     *) echo "Unsupported cloudflared host: $os $(uname -m)" >&2; exit 1 ;;
 esac
 
+sha256_check() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum --check "$@"
+    else
+        shasum -a 256 --check "$@"
+    fi
+}
+
 cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
 if [[ $os == Darwin && -z ${XDG_CACHE_HOME:-} ]]; then cache_root="$HOME/Library/Caches"; fi
-cache="$cache_root/dev.thinkingsand.mobius/cloudflared/$version"
+cache="$cache_root/mobius/cloudflared/$version"
 mkdir -p "$cache" "$bin_dir" "$license_dir"
 work=$(mktemp -d "$cache/.build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 fetch() {
     local name=$1 expected=$2 url=$3
-    if [[ -f "$cache/$name" ]] && printf '%s  %s\n' "$expected" "$cache/$name" | shasum -a 256 --check --status; then
+    if [[ -f "$cache/$name" ]] && printf '%s  %s\n' "$expected" "$cache/$name" | sha256_check --status; then
         return
     fi
-    curl --fail --location --silent --show-error --retry 2 --output "$work/$name" "$url"
-    printf '%s  %s\n' "$expected" "$work/$name" | shasum -a 256 --check
+    curl --fail --location --silent --show-error \
+        --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 \
+        --output "$work/$name" "$url"
+    printf '%s  %s\n' "$expected" "$work/$name" | sha256_check
     mv -f "$work/$name" "$cache/$name"
 }
 

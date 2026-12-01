@@ -65,8 +65,9 @@ report() {
 report "No clones in production code (.clone(), .cloned(), Type::clone): borrow, move or take; share handles with Arc::clone(&x)." \
     "$(production_matches '[.]clone[(][)]|[.]cloned[(][)]|::clone[(]')"
 
+script_hosted_matches=$(find crates -path '*/scripts/*' -type f ! -path '*/target/*' -exec grep -HnE '[Mm](ö|o)bius [Cc]loud|[Cc]loud [Pp]lus|thinkingsand' {} + 2>/dev/null || true)
 report "No hosted-service specifics: Cloud, Cloud Plus, billing or service domains." \
-    "$(production_matches '[Mm](ö|o)bius [Cc]loud|[Cc]loud [Pp]lus|[Bb]illing([^_]|$)|thinkingsand[.]dev')"
+    "$(printf '%s\n%s' "$(production_matches '[Mm](ö|o)bius [Cc]loud|[Cc]loud [Pp]lus|[Bb]illing([^_]|$)|thinkingsand[.]dev|dev[.]thinkingsand')" "$script_hosted_matches" | sed '/^$/d')"
 
 report "No compatibility code: no serde aliases." \
     "$(production_matches 'serde[(][^)]*alias')"

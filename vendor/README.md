@@ -18,8 +18,10 @@ The two Fast crates are the published Apache-2.0 0.1.20 archives, with a manuall
 reviewed port of a2e2e1bd. New runtime state, algorithms and tests live under
 `src/fast/motion.rs`; upstream files contain qualified hooks, index fields, and
 individual exports. Both Metal build modes read the published shader. The build checks its FNV-1a
-fingerprint, then applies `fast/motion.patch` with the Apple host’s system
-`patch` tool before Fast injects rounded clipping. An upstream shader change
+fingerprint, then applies `fast/motion.patch` in pure Rust (zero-fuzz
+unified diff) before Fast injects rounded clipping. Unused archive
+`Cargo.lock` and `Cargo.toml.orig` files are omitted from the vendored
+trees. An upstream shader change
 requires reviewing the motion hunks and updating the fingerprint. The archive hashes remain in `provenance.json`.
 
 This is a private proposed exception to GPUI Fast's unchanged-public-API rule,

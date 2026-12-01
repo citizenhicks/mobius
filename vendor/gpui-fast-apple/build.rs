@@ -8,7 +8,10 @@ mod fast_rounded_clip_shader;
 mod fast_motion_build;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/fast/motion.patch");
+    println!("cargo:rerun-if-changed=src/fast/motion_build.rs");
+    println!("cargo:rerun-if-changed=src/fast/rounded_clip_shader.rs");
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple_build::run();
 }
