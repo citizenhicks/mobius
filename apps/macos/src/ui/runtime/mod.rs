@@ -415,6 +415,7 @@ impl Workspace {
         let palette = (preferences::Preferences {
             appearance: self.appearance,
             accent: self.accent,
+            tint_palette: self.tint_palette,
             font_set,
             dark_colors: self.dark_colors,
             light_colors: self.light_colors,
@@ -437,6 +438,20 @@ impl Workspace {
             cx,
         );
         cx.notify();
+    }
+
+    pub(super) fn set_tint_palette(
+        &mut self,
+        tint_palette: theme::TintPalette,
+        cx: &mut Context<Self>,
+    ) {
+        self.tint_palette = tint_palette;
+        self.refresh_appearance(cx);
+        self.save_preferences(
+            "the colours",
+            move |preferences| preferences.tint_palette = tint_palette,
+            cx,
+        );
     }
 
     pub(super) fn set_font_set(&mut self, font_set: FontSet, cx: &mut Context<Self>) {

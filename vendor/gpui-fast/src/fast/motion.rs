@@ -102,6 +102,9 @@ pub struct MotionFrame {
     pub highlight: Option<MotionHighlight>,
     /// A soft vertical edge that shows glyphs on one side of it and hides them on the other.
     pub reveal: Option<MotionReveal>,
+    /// Two values for a shader branch that reads them, added to the enclosing motions':
+    /// a `blob` background turns by them.
+    pub custom: [f32; 2],
 }
 
 impl Default for MotionFrame {
@@ -113,6 +116,7 @@ impl Default for MotionFrame {
             opacity: 1.,
             highlight: None,
             reveal: None,
+            custom: [0.; 2],
         }
     }
 }
@@ -256,6 +260,7 @@ pub struct MotionTransform {
     pub reveal_edge: f32,
     /// Zero when the motion has no reveal.
     pub reveal_feather: f32,
+    pub custom: [f32; 2],
 }
 
 impl Default for MotionTransform {
@@ -269,6 +274,7 @@ impl Default for MotionTransform {
             highlight_color: Hsla::default(),
             reveal_edge: 0.,
             reveal_feather: 0.,
+            custom: [0.; 2],
         }
     }
 }
@@ -441,6 +447,10 @@ impl Scene {
             let mut transform = MotionTransform {
                 transformation: parent.transformation.compose(local),
                 opacity: parent.opacity * frame.opacity,
+                custom: [
+                    parent.custom[0] + frame.custom[0],
+                    parent.custom[1] + frame.custom[1],
+                ],
                 ..parent
             };
             if let Some(highlight) = frame.highlight {

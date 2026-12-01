@@ -66,6 +66,22 @@ Guide revision reviewed: 80be50164adaf4db69eaf4a25037f20b6f447835.
 Published-archive hook checks do not replace `script/check-upstream` against
 GPUI Fast's imported Zed history; that history is absent from crate archives.
 
+## Lit solids: proposed API exception
+
+A Bot's face is a solid lit per pixel, which no published primitive can draw.
+`gpui::blob` returns a `Background` with the new tag `Blob` (4): the Metal quad
+fragment marches a soft shape inside the quad's bounds, lights it and draws two
+eyes on its surface. Its values ride in the existing `Background` fields (hue,
+saturation, lightness and stop percentages; alpha stays opacity), so the quad
+ABI, batching and clipping are unchanged; such a quad is never opaque or simple.
+`MotionFrame::custom` and `MotionTransform::custom` add two values, summed down
+the motion tree, that the fragment adds to the solid's yaw and pitch, so a face
+turns on the GPU clock without a new frame. `MotionTransform` grows from 64 to 72
+bytes; the ABI guard in `fast/motion.rs` and the cbindgen mirror follow. The
+shader code is two more hunks of `fast/motion.patch`. Other renderers draw
+nothing for the tag. Approved by the application owner, not by upstream.
+GPU cost is unmeasured: measure on representative hardware before release.
+
 ## Image eviction: proposed API exception
 
 The manually reviewed ae2c2ba3 memory slice uses one additional owner API,

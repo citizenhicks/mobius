@@ -965,11 +965,15 @@ pub enum BotShape {
     Star,
     /// Selects the flower case.
     Flower,
+    /// Selects the cross case: four lobes in an X.
+    Cross,
+    /// Selects the pill case.
+    Pill,
 }
 
 impl BotShape {
     /// Every shape, in the order pickers show them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Circle,
         Self::Squircle,
         Self::Triangle,
@@ -977,6 +981,8 @@ impl BotShape {
         Self::Hexagon,
         Self::Star,
         Self::Flower,
+        Self::Cross,
+        Self::Pill,
     ];
 }
 

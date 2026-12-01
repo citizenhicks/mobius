@@ -399,7 +399,7 @@ fn face_gallery(window: &mut Window, cx: &mut Context<Workspace>) {
     window.open_dialog(cx, |dialog, window, cx| {
         let rows = BotShape::ALL
             .into_iter()
-            .zip(Accent::ALL)
+            .zip(Accent::ALL.into_iter().cycle())
             .map(|(shape, accent)| {
                 let tint = accent.color();
                 let lively = MOODS.map(|mood| {

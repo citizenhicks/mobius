@@ -54,15 +54,140 @@
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
 +  quad.border_color.a *= motion.opacity;
+@@ -110,0 +111,121 @@
++// A `blob` background: a soft solid marched along the view axis and lit under one fixed
++// light, with two eyes drawn on its surface so they turn with it.
++float blob_smin(float a, float b, float k) {
++  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
++  return mix(b, a, h) - k * h * (1.0 - h);
++}
++
++float blob_ring(float3 p, int n, float radius, float lobe, float blend, float core) {
++  float d = length(p) - core;
++  for (int i = 0; i < n; i++) {
++    float a = 6.2832 * float(i) / float(n) + 1.5708;
++    d = blob_smin(d, length(p - float3(cos(a) * radius, sin(a) * radius, 0.0)) - lobe, blend * 1.2);
++  }
++  return d;
++}
++
++float blob_dome(float3 p, float power, float radius) {
++  float2 q = abs(p.xy) + 1e-4;
++  return length(float2(pow(pow(q.x, power) + pow(q.y, power), 1.0 / power), p.z)) - radius;
++}
++
++float blob_body(float3 p, int shape) {
++  p.z /= 0.75;
++  switch (shape) {
++    case 0: return length(p) - 0.8;
++    case 1: return blob_dome(p, 3.25, 0.8);
++    case 2: return blob_ring(p, 3, 0.42, 0.36, 0.4, 0.3);
++    case 3: return blob_dome(p, 1.695, 0.84);
++    case 4: return blob_ring(p, 6, 0.5, 0.3, 0.3, 0.46);
++    case 5: return blob_ring(p, 5, 0.54, 0.23, 0.3, 0.42);
++    case 6: return blob_ring(p, 6, 0.5, 0.33, 0.2, 0.5);
++    case 7: {
++      float d = length(p) - 0.4;
++      for (int i = 0; i < 4; i++) {
++        float3 lobe = float3(i < 2 ? 0.44 : -0.44, i % 2 == 0 ? 0.33 : -0.33, 0.0);
++        d = blob_smin(d, length(p - lobe) - 0.42, 0.24);
++      }
++      return d;
++    }
++    default: {
++      p.x -= clamp(p.x, -0.36, 0.36);
++      return length(p) - 0.5;
++    }
++  }
++}
++
++// Eye drawings: 0 oval, 1 round, 2 arc up, 3 arc down, 4 cross.
++float blob_eye(float2 q, float kind, float blink) {
++  if (kind < 0.5) return 1.0 - smoothstep(0.9, 1.1, length(q / float2(0.08, 0.135 * blink)));
++  if (kind < 1.5) return 1.0 - smoothstep(0.9, 1.1, length(q / float2(0.105, 0.105 * blink)));
++  float d;
++  if (kind < 2.5) {
++    d = max(abs(length(q - float2(0.0, -0.07)) - 0.1) - 0.028, -0.05 - q.y);
++  } else if (kind < 3.5) {
++    d = max(abs(length(q - float2(0.0, 0.07)) - 0.1) - 0.028, q.y - 0.05);
++  } else {
++    float2 r = float2(q.x + q.y, q.x - q.y) * 0.7071;
++    d = min(max(abs(r.x) - 0.11, abs(r.y) - 0.026), max(abs(r.y) - 0.11, abs(r.x) - 0.026));
++  }
++  return 1.0 - smoothstep(-0.008, 0.008, d);
++}
++
++float4 blob_fill(Quad quad, MotionTransform motion, float2 position) {
++  Background fill = quad.background;
++  int shape = int(fill.gradient_angle_or_pattern_height);
++  float4 tint4 = hsla_to_rgba(fill.solid);
++  float3 tint = tint4.rgb;
++  float2 size = float2(quad.bounds.size.width, quad.bounds.size.height);
++  float2 uv = ((position - float2(quad.bounds.origin.x, quad.bounds.origin.y)) / size - 0.5) *
++              float2(1.85, -1.85);
++  float pixel = 1.85 / size.x;
++  float2 turn = float2(fill.colors[0].color.h + motion.custom[0],
++                       fill.colors[0].color.s + motion.custom[1]);
++  float blink = fill.colors[0].color.l;
++  float2 eyes = float2(fill.colors[0].percentage, fill.colors[1].color.h);
++  float eye_height = fill.colors[1].color.s;
++  float cy = cos(turn.x), sy = sin(turn.x), cp = cos(turn.y), sp = sin(turn.y);
++  float3x3 M = float3x3(float3(1, 0, 0), float3(0, cp, sp), float3(0, -sp, cp)) *
++               float3x3(float3(cy, 0, -sy), float3(0, 1, 0), float3(sy, 0, cy));
++
++  float3 origin = float3(uv, 2.0), p = origin;
++  float travelled = 0.0, nearest = 9.0;
++  bool hit = false;
++  for (int i = 0; i < 48; i++) {
++    p = origin - float3(0.0, 0.0, travelled);
++    float d = blob_body(M * p, shape);
++    nearest = min(nearest, d);
++    if (d < 0.002) { hit = true; break; }
++    travelled += d * 0.525;
++    if (travelled > 4.0) break;
++  }
++  if (!hit) {
++    float edge = 1.0 - smoothstep(0.0, 1.5 * pixel, nearest);
++    return float4(tint * tint * 0.5, edge * tint4.a);
++  }
++
++  float2 e = float2(0.004, -0.004);
++  float3 n = normalize(
++      e.xyy * blob_body(M * (p + e.xyy), shape) + e.yyx * blob_body(M * (p + e.yyx), shape) +
++      e.yxy * blob_body(M * (p + e.yxy), shape) + e.xxx * blob_body(M * (p + e.xxx), shape));
++  float occlusion = clamp(blob_body(M * (p + n * 0.16), shape) / 0.16, 0.0, 1.0);
++  float3 light = normalize(float3(-0.5, 0.62, 0.6));
++  float3 halfway = normalize(light + float3(0.0, 0.0, 1.0));
++  float lit = dot(n, light) * 0.5 + 0.5;
++  float gloss = max(dot(n, halfway), 0.0);
++
++  float3 shade = tint * (tint * 0.32 + 0.06);
++  float3 col = mix(shade, tint, smoothstep(0.08, 0.88, lit));
++  col *= mix(0.45, 1.0, occlusion) * mix(0.7, 1.0, smoothstep(-0.95, 0.1, p.y));
++  col += tint * 0.2 * max(-n.y, 0.0) * (1.0 - lit);
++  col += tint * 0.22 * pow(1.0 - max(n.z, 0.0), 3.0);
++  col += 0.3 * pow(gloss, 26.0) + 0.2 * pow(gloss, 6.0);
++
++  float3 surface = M * p, facing = M * n;
++  float2 q = float2(abs(surface.x) - 0.19, surface.y - eye_height);
++  float ink = blob_eye(q, surface.x < 0.0 ? eyes.x : eyes.y, blink) *
++              step(0.0, facing.z) * step(0.0, surface.z);
++  col = mix(col, float3(0.035, 0.035, 0.045) + 0.3 * pow(gloss, 60.0), ink);
++  return float4(saturate(col), tint4.a);
++}
++
 @@ -113 +162,2 @@
 -                              [[buffer(QuadInputIndex_Quads)]]) {
 +                              [[buffer(QuadInputIndex_Quads)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -118,0 +169,4 @@
+@@ -118,0 +169,7 @@
 +  MotionTransform motion = motions[quad.fast_motion];
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
 +  quad.border_color.a *= motion.opacity;
++  if (quad.background.tag == 4u) {
++    return blob_fill(quad, motion, input.position.xy);
++  }
 @@ -459 +513,2 @@
 -    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
 +    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]],

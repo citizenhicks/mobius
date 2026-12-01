@@ -22,7 +22,7 @@ const _: () = {
 
     assert!(size_of::<TransformationMatrix>() == 24);
     assert!(size_of::<Hsla>() == 16);
-    assert!(size_of::<MotionTransform>() == 64);
+    assert!(size_of::<MotionTransform>() == 72);
     assert!(align_of::<MotionTransform>() == 4);
     assert!(offset_of!(MotionTransform, transformation) == 0);
     assert!(offset_of!(MotionTransform, opacity) == 24);
@@ -32,4 +32,5 @@ const _: () = {
     assert!(offset_of!(MotionTransform, highlight_color) == 40);
     assert!(offset_of!(MotionTransform, reveal_edge) == 56);
     assert!(offset_of!(MotionTransform, reveal_feather) == 60);
+    assert!(offset_of!(MotionTransform, custom) == 64);
 };

@@ -170,6 +170,7 @@ pub struct Workspace {
     queued_draft: Option<(Arc<str>, runtime::DraftIntent)>,
     appearance: Appearance,
     accent: Accent,
+    tint_palette: theme::TintPalette,
     turn_motion: transcript::TurnMotion,
     dark_colors: theme::Colors,
     light_colors: theme::Colors,
@@ -263,6 +264,7 @@ impl Workspace {
             queued_draft: None,
             appearance: preferences.appearance,
             accent: preferences.accent,
+            tint_palette: preferences.tint_palette,
             #[cfg(not(feature = "snapshot"))]
             turn_motion: preferences.turn_motion,
             #[cfg(feature = "snapshot")]

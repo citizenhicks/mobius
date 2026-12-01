@@ -1,6 +1,6 @@
 //! Snapshot-only parity fixture for still and GPU-carried face poses.
 
-use super::draw::{Eyes, face, moving_face};
+use super::draw::{face, moving_face};
 use super::mood::BotMood;
 use super::pose::{Course, Glide, Live, POSE_SPRING, Pose};
 use gpui::{AnyElement, Hsla, Pixels, point};
@@ -19,12 +19,12 @@ pub(crate) fn glide_parity(
     let from = Pose {
         head: point(0.03, -0.04),
         gaze: point(-0.15, 0.05),
-        brows: BotMood::Idle.brows(),
+        spin: point(0., 0.),
     };
     let to = Pose {
         head: point(-0.02, 0.),
         gaze: point(0.18, -0.06),
-        brows: BotMood::Happy.brows(),
+        spin: point(0., 0.),
     };
     let glide = Glide {
         from,
@@ -41,7 +41,7 @@ pub(crate) fn glide_parity(
         },
     ]
     .map(|course| {
-        let eyes = Eyes::Glyphs(BotMood::Idle.eyes());
+        let eyes = BotMood::Idle.eyes();
         moving_face(
             face(tint, BotShape::Circle, size, eyes, &course),
             size,
