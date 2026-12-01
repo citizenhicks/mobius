@@ -152,17 +152,19 @@ fn check(scene: &Scene, scale: f32) -> usize {
         .quads
         .iter()
         .map(|p| (p.fast_motion, p.background.as_solid() == Some(red())));
-    let paths = scene
-        .paths
-        .iter()
-        .map(|p| (p.fast_motion, p.color.as_solid() == Some(red())));
+    let paths = scene.paths.iter().map(|p| {
+        (
+            p.paint().fast_motion,
+            p.paint().color.as_solid() == Some(red()),
+        )
+    });
     let mut own = 0;
     let others = scene
         .shadows
         .iter()
         .map(|p| p.pad)
         .chain(scene.underlines.iter().map(|p| p.pad))
-        .chain(scene.monochrome_sprites.iter().map(|p| p.pad))
+        .chain(scene.monochrome_sprites.iter().map(|p| p.fast_motion))
         .chain(scene.polychrome_sprites.iter().map(|p| p.fast_motion));
     for (index, ours) in quads.chain(paths).chain(others.map(|index| (index, false))) {
         assert!(

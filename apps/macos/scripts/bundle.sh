@@ -38,9 +38,8 @@ elif [[ "$profile" == dev ]]; then
     "${plist[@]}" -c "Delete :SUFeedURL"
 fi
 cp "$binary_dir/mobius-desktop" "$app/Contents/MacOS/"
-# The local gateway runs from this executable and starts cloudflared beside it for tunnels.
-cloudflared_dir="$("$app_dir/scripts/cloudflared.sh")"
-cp "$cloudflared_dir/cloudflared" "$app/Contents/MacOS/"
+# The desktop executable also serves the local gateway.
+"$core_dir/crates/mobius-gateway/scripts/bundle-cloudflared.sh" "$app/Contents/MacOS" "$app/Contents/Resources"
 # Chromium: its framework, and a helper bundle per process kind, each running the small helper.
 cef_arch="$(uname -m)"
 [[ "$cef_arch" == arm64 ]] && cef_arch=aarch64
@@ -82,7 +81,6 @@ xcrun actool "$app_dir/platform/resources/AppIcon.icon" \
 /usr/libexec/PlistBuddy -c "Merge '$native_dir/icon-info.plist'" "$app/Contents/Info.plist"
 cp "$core_dir/LICENSE" "$core_dir/NOTICE" "$app/Contents/Resources/"
 cp "$app_dir/platform/resources/WebRTC-LICENSE.txt" "$app/Contents/Resources/"
-cp "$cloudflared_dir/LICENSE" "$app/Contents/Resources/cloudflared-LICENSE"
 cp "$app_dir/platform/resources/hi.mousePointer01.svg" "$app/Contents/Resources/icons/"
 cp "$app_dir/platform/resources/"*.wav "$app/Contents/Resources/"
 cp "$app_dir/assets/NOTICE" "$app/Contents/Resources/ASSETS_NOTICE"

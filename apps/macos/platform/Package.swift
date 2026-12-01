@@ -6,15 +6,15 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [.library(name: "MobiusNative", type: .dynamic, targets: ["MobiusNative"])],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.4"),
     ],
     targets: [
         .binaryTarget(
             name: "LiveKitWebRTC",
             url:
-                "https://github.com/livekit/webrtc-xcframework/releases/download/150.7871.03/LiveKitWebRTC.xcframework.zip",
-            checksum: "5727a03c32ed902da570b699e3983e3fb4bfe853ab4da045af70912a7db44557"
+                "https://github.com/livekit/webrtc-xcframework/releases/download/150.7871.09/LiveKitWebRTC.xcframework.zip",
+            checksum: "4ce3ba4041b94128c8e8bf7b2bc0ad9371af61dc65588b8023f4562db5c3c653"
         ),
         .target(
             name: "MobiusNative",

@@ -1,8 +1,8 @@
 [
   {
     "crate": "gpui-fast",
-    "version": "0.1.17",
-    "archive_sha256": "4481f1c7729d23de02a516384278293a4f95a3bdd4b735fc474076675fed9634",
+    "version": "0.1.20",
+    "archive_sha256": "1d98b09cda49731ea8371d5fd64bf56483637fd226aa38d3c68fcbc7d327e112",
     "source_commit": "a2e2e1bd",
     "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs",
     "memory_source_commit": "ae2c2ba3330a59cb1e1e008c75818d10fe37898b",
@@ -10,8 +10,8 @@
   },
   {
     "crate": "gpui-fast-apple",
-    "version": "0.1.17",
-    "archive_sha256": "eb35019b322abbb04c24f6549a0f6582ca6581e6efa8ddd5a3baefdcdae05e9f",
+    "version": "0.1.20",
+    "archive_sha256": "1bd1e9537d02448ca8617e341a6c7fafef181cc92d7daf9921f2eecf278a2314",
     "source_commit": "a2e2e1bd",
     "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs"
   }

@@ -58,11 +58,11 @@ Mobius logos, bot face, composer gauges, and spinner are first-party Mobius artw
 
 --------------------------------------------------------------------------------
 
-The embedded desktop viewer includes unchanged noVNC 1.6.0 source files.
-noVNC — https://github.com/novnc/noVNC/releases/tag/v1.6.0
+The embedded desktop viewer includes unchanged noVNC 1.7.0 source files.
+noVNC — https://github.com/novnc/noVNC/releases/tag/v1.7.0
 Copyright the noVNC authors.
 Licensed under the Mozilla Public License 2.0, supplied as noVNC-LICENSE.txt.
-Source: https://github.com/novnc/noVNC/tree/v1.6.0
+Source: https://github.com/novnc/noVNC/tree/v1.7.0
 The included pako files retain their upstream MIT notice,
 supplied as pako-LICENSE.txt.
 

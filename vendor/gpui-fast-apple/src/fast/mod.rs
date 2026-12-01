@@ -15,11 +15,16 @@ pub(crate) mod composition;
 pub(crate) mod dynamic_textures;
 #[cfg(feature = "font-kit")]
 pub(crate) mod font_fallbacks;
+#[cfg(feature = "font-kit")]
+pub(crate) mod font_traits;
 pub(crate) mod layers;
-pub(crate) mod paths;
-pub(crate) mod motion;
 pub(crate) mod rounded_clip;
 #[cfg(feature = "font-kit")]
 pub(crate) mod text_system;
 #[cfg(all(test, feature = "font-kit"))]
 mod truncation_tests;
+
+#[cfg(feature = "font-kit")]
+pub(crate) mod synthetic_italic;
+
+pub(crate) mod motion;

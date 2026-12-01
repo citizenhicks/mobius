@@ -197,11 +197,11 @@ final class NativeTerminals {
 final class ShellTerminal: LocalProcessTerminalView, TerminalProcess {
     var onExit: ((Int32?) -> Void)?
     var view: NSView { self }
-    private var reported = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        process.killEscalationDelay = 3
         changeScrollback(10_000)
         setCursorStyle(
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .steadyBar : .blinkBar)
@@ -225,36 +225,23 @@ final class ShellTerminal: LocalProcessTerminalView, TerminalProcess {
             environment: NativeTerminals.environment(
                 shell: shell, folder: folder, base: ProcessInfo.processInfo.environment),
             currentDirectory: folder)
-        if !process.running || process.shellPid <= 0 { report(nil) }
     }
 
-    private func report(_ status: Int32?) {
-        guard !reported else { return }
-        reported = true
-        onExit?(status)
+    override func processFailedToStart(_ source: LocalProcess, error: LocalProcessError) {
+        super.processFailedToStart(source, error: error)
+        onExit?(nil)
     }
 
-    /// Hangs up the shell, killing it off the main thread if it outlives three seconds.
+    /// Hang up the login shell. SwiftTerm reaps it and escalates when the view is released.
     func hangUp() {
-        onExit = nil
-        let pid = process.running ? process.shellPid : 0
+        let pid = process.shellPid
+        if pid > 0 { kill(pid, SIGHUP) }
         terminate()
-        guard pid > 0 else { return }
-        kill(pid, SIGHUP)
-        DispatchQueue.global(qos: .utility).async {
-            var status: Int32 = 0
-            for _ in 0..<30 {
-                if waitpid(pid, &status, WNOHANG) != 0 { return }
-                usleep(100_000)
-            }
-            kill(pid, SIGKILL)
-            waitpid(pid, &status, 0)
-        }
     }
 
     override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         super.processTerminated(source, exitCode: exitCode)
-        report(exitCode)
+        onExit?(exitCode)
     }
 
     func perform(command key: String) -> Bool {

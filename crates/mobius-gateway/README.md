@@ -155,10 +155,11 @@ For the stable-hostname option, enter the intended hostname and connector token.
 möbius starts the connector first and waits for pairing; you can then publish the
 hostname to `http://127.0.0.1:8741` in Cloudflare without the missing-route
 failure aborting setup. möbius stores the token in an owner-only file outside
-`gateway.toml` and starts `cloudflared` with `--token-file`. The
-GitHub binary archives include a pinned `cloudflared` sidecar; source and
-`cargo install` builds require `cloudflared` beside `mobius-gateway` or on
-`PATH`. The gateway also prints a copyable `mobius-pair:v1` setup code containing
+`gateway.toml` and starts `cloudflared` with `--token-file`. The gateway owns the
+tunnel. Its standalone archive, the CLI archive that includes it, and the macOS
+app that embeds it all ship the same [pinned helper](scripts/bundle-cloudflared.sh).
+Source and `cargo install` builds require `cloudflared` beside the gateway
+executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:v1` setup code containing
 only the public endpoint and short-lived möbius pairing code. It prefills the
 Apple pairing form for confirmation and never contains the Cloudflare token.
 

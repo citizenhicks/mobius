@@ -8,7 +8,7 @@ mod fast_rounded_clip_shader;
 mod fast_motion_build;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/fast/motion.metal");
+    println!("cargo:rerun-if-changed=src/fast/motion.patch");
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple_build::run();
 }
@@ -50,14 +50,15 @@ mod apple_build {
             "Edges".into(),
             "Size".into(),
             "Pixels".into(),
-            "PointF".into(),
             "Hsla".into(),
             "ContentMask".into(),
             "Uniforms".into(),
             "AtlasTile".into(),
-            "PathRasterizationInputIndex".into(),
-            "PathVertex_ScaledPixels".into(),
-            "PathRasterizationVertex".into(),
+            "GlobalInputIndex".into(),
+            "PathTileInputIndex".into(),
+            "PathTile".into(),
+            "PathCurve".into(),
+            "PathPaint".into(),
             "ShadowInputIndex".into(),
             "Shadow".into(),
             "QuadInputIndex".into(),
@@ -68,7 +69,6 @@ mod apple_build {
             "SpriteInputIndex".into(),
             "MonochromeSprite".into(),
             "PolychromeSprite".into(),
-            "PathSprite".into(),
             "SurfaceInputIndex".into(),
             "SurfaceBounds".into(),
             "TransformationMatrix".into(),
@@ -120,8 +120,7 @@ mod apple_build {
     fn emit_stitched_shaders(header_path: &Path) {
         fn stitch_header(header: &Path, shader_path: &Path) -> std::io::Result<PathBuf> {
             let header_contents = std::fs::read_to_string(header)?;
-            let shader_contents =
-                crate::fast_rounded_clip_shader::source(&std::fs::read_to_string(shader_path)?);
+            let shader_contents = crate::fast_rounded_clip_shader::source(shader_path);
             let stitched_contents = format!("{header_contents}\n{shader_contents}");
             let out_path =
                 PathBuf::from(env::var("OUT_DIR").unwrap()).join("stitched_shaders.metal");

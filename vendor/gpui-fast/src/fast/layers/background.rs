@@ -3,7 +3,7 @@
 //!
 //! Subpixel text blends with what it is drawn over, so a tile cannot be
 //! transparent: it is cleared with the colour the frame has under the
-//! viewport, which it can only know when that is one opaque, solid quad
+//! viewport, which it can only know when that is one opaque, solid color
 //! covering the whole viewport (spec §5.2).
 
 use crate::{
@@ -15,9 +15,8 @@ use crate::{
 
 /// The colour of what `scene`, as painted so far, shows under `viewport`,
 /// if a tile can be cleared with it: the topmost primitive visible in the
-/// viewport is a quad with a solid, opaque background, no visible border or
-/// rounded corner inside the viewport, covering all of it, and the window is
-/// opaque.
+/// viewport is a solid, opaque quad (possibly split into strips) that covers
+/// it without any visible border or rounded corner, and the window is opaque.
 pub(crate) fn bake(
     scene: &Scene,
     viewport: Bounds<ScaledPixels>,
@@ -34,35 +33,74 @@ pub(crate) fn bake_operations(
     operations: &[PaintOperation],
     viewport: Bounds<ScaledPixels>,
 ) -> Option<Rgba> {
-    // The primitive drawn last over the viewport, and how many share its
-    // draw order, whose drawing order among themselves is by kind.
-    let mut top: Option<(DrawOrder, &Primitive)> = None;
-    let mut sharing_top = 0;
+    // A bordered or rounded quad can be split into a center and four strips.
+    // Keep at most that many candidates at the highest visible draw order.
+    let mut top_order = None;
+    let mut pieces = smallvec::SmallVec::<[&Quad; 5]>::new();
+    let mut eligible = true;
     for operation in operations {
         let PaintOperation::Primitive(primitive) = operation else {
             continue;
         };
-        let visible = visible_bounds(primitive);
-        if !visible.intersects(&viewport) {
+        if !visible_bounds(primitive).intersects(&viewport) {
             continue;
         }
         let order = draw_order(primitive);
-        match top {
-            Some((top_order, _)) if order < top_order => {}
-            Some((top_order, _)) if order == top_order => sharing_top += 1,
-            _ => {
-                top = Some((order, primitive));
-                sharing_top = 1;
-            }
+        if top_order.is_some_and(|top| order < top) {
+            continue;
+        }
+        if top_order != Some(order) {
+            top_order = Some(order);
+            pieces.clear();
+            eligible = true;
+        }
+        match primitive {
+            Primitive::Quad(quad) if pieces.len() < 5 && quad.fast_motion == 0 => pieces.push(quad),
+            _ => eligible = false,
         }
     }
-    let (_, Primitive::Quad(quad)) = top? else {
-        return None;
-    };
-    if sharing_top != 1 || !covers(quad, viewport) {
+    let first = *pieces.first()?;
+    if !eligible {
         return None;
     }
-    Some(quad.background.solid.into())
+    if pieces.len() == 1 {
+        return covers(first, viewport).then(|| first.background.solid.into());
+    }
+
+    let mut regions = smallvec::SmallVec::<[_; 5]>::new();
+    for piece in pieces {
+        let region = piece.content_mask.bounds.intersect(&viewport);
+        if piece.bounds != first.bounds
+            || piece.background.solid != first.background.solid
+            || !covers(piece, region)
+        {
+            return None;
+        }
+        regions.push(region);
+    }
+    covers_viewport(&regions, viewport).then(|| first.background.solid.into())
+}
+
+/// Sweep the viewport a horizontal band at a time. Each band must have continuous
+/// coverage from left to right, even where a strip meets the center of a split quad.
+fn covers_viewport(regions: &[Bounds<ScaledPixels>], viewport: Bounds<ScaledPixels>) -> bool {
+    let mut y = viewport.top();
+    while y < viewport.bottom() {
+        let mut x = viewport.left();
+        let mut next_y = viewport.bottom();
+        while x < viewport.right() {
+            let Some(region) = regions
+                .iter()
+                .find(|r| r.top() <= y && y < r.bottom() && r.left() <= x && x < r.right())
+            else {
+                return false;
+            };
+            x = region.right();
+            next_y = next_y.min(region.bottom());
+        }
+        y = next_y;
+    }
+    true
 }
 
 fn covers(quad: &Quad, viewport: Bounds<ScaledPixels>) -> bool {
@@ -125,11 +163,12 @@ pub(crate) fn draw_order(primitive: &Primitive) -> DrawOrder {
     match primitive {
         Primitive::Shadow(shadow) => shadow.order,
         Primitive::Quad(quad) => quad.order,
-        Primitive::Path(path) => path.order,
+        Primitive::Path(path) => path.order(),
         Primitive::Underline(underline) => underline.order,
         Primitive::MonochromeSprite(sprite) => sprite.order,
         Primitive::SubpixelSprite(sprite) => sprite.order,
         Primitive::PolychromeSprite(sprite) => sprite.order,
         Primitive::Surface(surface) => surface.order,
+        Primitive::NativeView(native_view) => native_view.order,
     }
 }

@@ -43,6 +43,7 @@ pub(crate) const COMPILED: bool = cfg!(any(
 )]
 pub(crate) struct WindowLayers {
     pub(crate) layers: FxHashMap<GlobalElementId, Layer>,
+    pub(crate) texture_dependencies: Option<crate::fast::dynamic_textures::TextureDependencies>,
     /// The key the next layer gets, so keys stay unique in the window.
     pub(crate) next_key: u32,
     /// Off in tests that compare against today's path, and where
@@ -70,6 +71,7 @@ impl Default for WindowLayers {
     fn default() -> Self {
         Self {
             layers: FxHashMap::default(),
+            texture_dependencies: None,
             next_key: 0,
             enabled: COMPILED
                 && std::env::var("GPUI_SCROLL_LAYERS").map_or(true, |value| value != "0"),
@@ -159,4 +161,22 @@ impl Window {
         self.fast_layers.layers.clear();
         self.refresh();
     }
+}
+
+/// `Window::paint_layer`'s body: a layer over `bounds`, the device pixels the
+/// layer covers (fast keeps upstream's layer bounds for its scroll layers), or
+/// none when the layer is clipped away.
+pub(crate) fn paint_layer<R>(
+    window: &mut Window,
+    bounds: Option<crate::Bounds<crate::ScaledPixels>>,
+    f: impl FnOnce(&mut Window) -> R,
+) -> R {
+    if let Some(bounds) = bounds {
+        window.next_frame.scene.push_layer(bounds);
+    }
+    let result = f(window);
+    if bounds.is_some() {
+        window.next_frame.scene.pop_layer();
+    }
+    result
 }

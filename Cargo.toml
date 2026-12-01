@@ -47,12 +47,12 @@ publish = ["crates-io"]
 [workspace.dependencies]
 base64 = "0.22"
 # Chromium, embedded: one pinned CEF build shared by the macOS app and its helper processes.
-cef = { version = "=156.7.0", default-features = false, features = ["sandbox"] }
+cef = { version = "=158.0.0", default-features = false, features = ["sandbox"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6.7", features = ["derive"] }
 diffy = "0.4.2"
 futures-util = { version = "0.3", features = ["sink"] }
-gpui = { package = "gpui-fast", version = "=0.1.17" }
+gpui = { package = "gpui-fast", version = "=0.1.20" }
 mobius = { version = "=0.17.23", path = "crates/mobius" }
 mobius-client = { path = "crates/mobius-client" }
 mobius-gateway = { version = "=0.17.23", path = "crates/mobius-gateway" }
@@ -170,7 +170,7 @@ case_sensitive_file_extension_comparisons = "deny"
 cast_precision_loss = "deny"
 
 [patch.crates-io]
-# Kit selects Fast but still declares this unused backend; the empty crate has no renderer.
+# Keep the unused Kit backend and its dependency tree out of locked vendor builds.
 gpui-pre = { path = "vendor/gpui-pre" }
 
 # GPU-presented motion: implementation and proposed API exception are in vendor/README.md.

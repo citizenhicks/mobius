@@ -43,6 +43,38 @@ struct NativeTerminalTests {
         terminals.reset()
     }
 
+    @Test func closingTabReapsShellThatIgnoresHangupAndTermination() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("shell")
+        let ready = directory.appendingPathComponent("ready")
+        try "#!/bin/sh\ntrap '' HUP TERM\necho $$ > ready\nwhile :; do /bin/sleep 1; done\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        let terminals = NativeTerminals(emit: { _ in Issue.record("Closed tab reported an exit") })
+        terminals.show("stubborn", launch: TerminalLaunch(
+            shell: script.path, folder: directory.path, background: [], foreground: [],
+            caret: [], selection: [], fontSet: .system), frame: host.bounds, in: host)
+        defer { terminals.reset() }
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let contents = try String(contentsOf: ready, encoding: .utf8)
+        let pid = try #require(Int32(contents.trimmingCharacters(in: .whitespacesAndNewlines)))
+        try #require(pid > 0)
+        terminals.close("stubborn")
+        for _ in 0..<60 where kill(pid, 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        if kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+            Issue.record("SwiftTerm did not reap the closed tab’s shell")
+        }
+    }
+
     @Test(arguments: [false, true])
     func swiftTermReportsEarlyExits(closesPtyFirst: Bool) async throws {
         _ = NSApplication.shared

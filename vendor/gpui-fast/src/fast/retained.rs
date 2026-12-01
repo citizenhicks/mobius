@@ -1380,6 +1380,7 @@ pub(crate) fn finish_retained_frame(window: &mut Window) {
     window.next_frame.retained.finish_frame();
     crate::fast::layers::paint::finish_frame(window);
     crate::fast::layers::finish_frame(window);
+    crate::fast::dynamic_textures::finish_frame(window);
 }
 
 // These reach into the window's layout state, for views drawn again at the
@@ -1395,6 +1396,17 @@ impl Window {
     /// [`crate::taffy::TaffyLayoutEngine::remeasures`].
     pub(crate) fn layout_remeasures(&self) -> u64 {
         self.layout_engine.as_ref().unwrap().remeasures()
+    }
+
+    /// Takes the measurements given to the nodes under `layout_id` again,
+    /// against what they measured before, and whether one came out otherwise:
+    /// only then does the subtree have to be laid out again.
+    pub(crate) fn remeasure_changes_layout(&mut self, layout_id: LayoutId, cx: &mut App) -> bool {
+        let mut layout_engine = self.layout_engine.take().unwrap();
+        crate::fast::layout::replay_pending_measures(&mut layout_engine, self, cx);
+        let dirty = layout_engine.taffy.dirty(layout_id.into()).unwrap_or(true);
+        self.layout_engine = Some(layout_engine);
+        dirty
     }
 
     /// See [`crate::taffy::TaffyLayoutEngine::relayout_in_place`].
@@ -1797,7 +1809,7 @@ impl<V: View> ViewElement<V> {
             // Measurements taken again are laid out again within the view,
             // which is held at its size. Only a layout that changed can
             // change that size, which the next frame lays out from scratch.
-            if !unchanged || remeasured {
+            if !unchanged || (remeasured && window.remeasure_changes_layout(layout_id, cx)) {
                 window.relayout_in_place(layout_id, bounds.size.into(), cx);
             }
             if !unchanged {

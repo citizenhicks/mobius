@@ -1,4 +1,3 @@
-use crate::scene::PaintOperation;
 use collections::FxHashMap;
 use scheduler::Instant;
 use std::cell::Cell;
@@ -85,11 +84,6 @@ impl Motion {
     fn sample(&self, at: Instant) -> MotionFrame {
         let end = self.until.as_ref().map_or(at, |end| end.get());
         (self.sample)(at.min(end))
-    }
-
-    /// Whether the motion still changes at `at`.
-    fn is_active(&self, at: Instant) -> bool {
-        self.until.as_ref().is_none_or(|end| at < end.get())
     }
 }
 
@@ -308,11 +302,6 @@ pub(crate) struct SceneMotions {
     stack: Vec<u32>,
 }
 
-#[derive(Default)]
-pub(crate) struct MotionClock {
-    last_present: Cell<Option<Instant>>,
-}
-
 pub(crate) fn current(scene: &Scene) -> u32 {
     scene.fast_motions.stack.last().copied().unwrap_or(0)
 }
@@ -328,11 +317,11 @@ fn primitive_motion(primitive: &mut Primitive) -> Option<&mut u32> {
     match primitive {
         Primitive::Shadow(p) => Some(&mut p.pad),
         Primitive::Quad(p) => Some(&mut p.fast_motion),
-        Primitive::Path(p) => Some(&mut p.fast_motion),
+        Primitive::Path(p) => Some(&mut p.paint.fast_motion),
         Primitive::Underline(p) => Some(&mut p.pad),
-        Primitive::MonochromeSprite(p) => Some(&mut p.pad),
+        Primitive::MonochromeSprite(p) => Some(&mut p.fast_motion),
         Primitive::PolychromeSprite(p) => Some(&mut p.fast_motion),
-        Primitive::SubpixelSprite(_) | Primitive::Surface(_) => None,
+        Primitive::NativeView(_) | Primitive::SubpixelSprite(_) | Primitive::Surface(_) => None,
     }
 }
 pub(crate) fn stamp(scene: &Scene, primitive: &mut Primitive) {
@@ -358,21 +347,19 @@ pub(crate) fn replay_primitive(
     scene: &mut Scene,
     previous: &Scene,
     primitive: &Primitive,
-    replayed: &mut FxHashMap<u32, u32>,
-    previous_parent: &Scope,
+    motions: &mut FxHashMap<u32, u32>,
+    parent: &Scope,
 ) {
     let mut primitive = primitive.clone();
-    remap_primitive(scene, previous, &mut primitive, replayed, previous_parent);
-    scene.insert(primitive);
+    remap_primitive(scene, previous, &mut primitive, motions, parent);
+    scene.insert_replayed(primitive, previous);
 }
 pub(crate) fn reuse(window: &mut Window, range: Range<usize>, parent: &Scope) {
     let before = window.next_frame.scene.fast_motions.entries.len();
-    replay(
-        &mut window.next_frame.scene,
-        range,
-        &window.rendered_frame.scene,
-        parent,
-    );
+    window
+        .next_frame
+        .scene
+        .replay_scoped(range, &window.rendered_frame.scene, parent);
     let mut last_owner = None;
     for entry in &window.next_frame.scene.fast_motions.entries[before..] {
         if entry.painted
@@ -384,81 +371,26 @@ pub(crate) fn reuse(window: &mut Window, range: Range<usize>, parent: &Scope) {
         }
     }
 }
-pub(crate) fn replay(
-    scene: &mut Scene,
-    range: Range<usize>,
-    previous: &Scene,
-    previous_parent: &Scope,
-) {
-    crate::fast::layers::paint::replay_layers(scene, range.clone(), previous);
-    let mut replayed = FxHashMap::default();
-    for operation in &previous.paint_operations[range] {
-        match operation {
-            PaintOperation::Primitive(primitive) => {
-                replay_primitive(scene, previous, primitive, &mut replayed, previous_parent)
-            }
-            PaintOperation::StartLayer(bounds) => scene.push_layer(*bounds),
-            PaintOperation::EndLayer => scene.pop_layer(),
-            PaintOperation::FastRoundedClip(clip) => {
-                crate::fast::rounded_clip::record(scene, *clip)
-            }
-        }
-    }
-}
-fn interval(scene: &Scene, now: Instant, last: Option<Instant>) -> Option<Duration> {
-    let mut shortest: Option<Duration> = None;
-    for entry in scene
+/// The next presentation uses the earliest cadence or completion deadline.
+pub(crate) fn interval(scene: &Scene, at: Instant) -> Option<Duration> {
+    scene
         .fast_motions
         .entries
         .iter()
         .filter(|entry| entry.painted)
-    {
-        let next = if entry.fast_motion.is_active(now) {
-            entry.fast_motion.interval.unwrap_or_default()
-        } else if entry
-            .fast_motion
-            .until
-            .as_ref()
-            .is_some_and(|end| last.is_none_or(|last| last < end.get()))
-        {
-            Duration::ZERO
-        } else {
-            continue;
-        };
-        if next.is_zero() {
-            return Some(next);
-        }
-        shortest = Some(shortest.map_or(next, |previous| previous.min(next)));
-    }
-    shortest
-}
-impl MotionClock {
-    fn due(&self, scene: &Scene, now: Instant) -> bool {
-        interval(scene, now, self.last_present.get()).is_some_and(|interval| {
-            self.last_present.get().is_none_or(|last| {
-                now.saturating_duration_since(last)
-                    .saturating_add(Duration::from_millis(2))
-                    >= interval
-            })
+        .filter_map(|entry| {
+            let motion = &entry.fast_motion;
+            let cadence = motion.interval.unwrap_or_default();
+            match &motion.until {
+                Some(end) => end
+                    .get()
+                    .checked_duration_since(at)
+                    .filter(|left| !left.is_zero())
+                    .map(|left| left.min(cadence)),
+                None => Some(cadence),
+            }
         })
-    }
-}
-pub(crate) fn is_animating(window: &Window) -> bool {
-    interval(
-        &window.rendered_frame.scene,
-        Instant::now(),
-        window.fast_motion.last_present.get(),
-    )
-    .is_some()
-}
-// A motion-only frame re-presents the retained scene at its fastest active rate.
-pub(crate) fn due(window: &Window) -> bool {
-    window
-        .fast_motion
-        .due(&window.rendered_frame.scene, Instant::now())
-}
-pub(crate) fn presented(window: &Window) {
-    window.fast_motion.last_present.set(Some(Instant::now()));
+        .min()
 }
 
 impl Scene {
@@ -585,13 +517,9 @@ impl Window {
 pub(crate) fn bounds(scene: &mut Scene, primitive: &mut Primitive) -> Bounds<ScaledPixels> {
     let mut index = primitive_motion(primitive).copied().unwrap_or(0);
     if index == 0 {
-        return primitive
-            .bounds()
-            .intersect(&primitive.content_mask().bounds);
+        return primitive.clipped_bounds();
     }
-    let mut bounds = primitive
-        .bounds()
-        .intersect(&primitive.content_mask().bounds);
+    let mut bounds = primitive.clipped_bounds();
     let mut parent = index;
     while parent != 0 {
         let motion = &scene.fast_motions.entries[parent as usize - 1];
@@ -615,6 +543,8 @@ pub(crate) fn bounds(scene: &mut Scene, primitive: &mut Primitive) -> Bounds<Sca
 /// Run retained-motion, clipping, FPS and final-frame invariants against the compiled core.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_motion_invariants() {
+    tests::timed_svg_survives_a_rounded_clip_and_replay();
+    tests::split_layer_background_needs_complete_uniform_coverage();
     tests::retained_paint_rebases_outer_motion_and_keeps_inner_motion();
     tests::fps_bounds_and_final_sample_do_not_panic_or_leave_a_motion_unfinished();
     tests::a_reveal_reaches_nested_content_in_device_pixels();
@@ -622,7 +552,7 @@ pub fn assert_motion_invariants() {
 
 #[cfg(any(test, feature = "test-support"))]
 mod tests {
-    use super::{Motion, MotionClock, MotionFrame, MotionReveal, Scope, interval, replay, scope};
+    use super::{Motion, MotionFrame, MotionReveal, Scope, interval, scope};
     use crate::{Bounds, ContentMask, Quad, ScaledPixels, Scene, point, px, size};
     use scheduler::Instant;
     use std::time::Duration;
@@ -644,6 +574,94 @@ mod tests {
             ..Quad::default()
         }
     }
+    #[cfg_attr(test, test)]
+    pub(super) fn timed_svg_survives_a_rounded_clip_and_replay() {
+        use crate::fast::rounded_clip::{ClipOperation, Shape, record};
+        use crate::{
+            AtlasTextureId, AtlasTextureKind, AtlasTile, MonochromeSprite, TileId,
+            TimedTransformation, Transformation, scene::SpriteAnimation,
+        };
+        let q = quad();
+        let mut scene = Scene::default();
+        record(
+            &mut scene,
+            ClipOperation::Begin(Shape {
+                bounds: q.bounds,
+                radii: Default::default(),
+            }),
+        );
+        let timed = TimedTransformation::new(Duration::from_secs(1))
+            .to(Transformation::alpha(0.))
+            .with_max_fps(20.);
+        scene.insert_animated_sprite(
+            MonochromeSprite {
+                order: 0,
+                animation: Default::default(),
+                fast_motion: 0,
+                bounds: q.bounds,
+                content_mask: q.content_mask,
+                color: crate::red(),
+                tile: AtlasTile {
+                    texture_id: AtlasTextureId {
+                        index: 0,
+                        kind: AtlasTextureKind::Monochrome,
+                    },
+                    tile_id: TileId(0),
+                    padding: 0,
+                    bounds: Default::default(),
+                },
+                transformation: Default::default(),
+            },
+            SpriteAnimation::new(timed, point(px(0.), px(0.)), 1.),
+        );
+        record(&mut scene, ClipOperation::End);
+        scene.finish();
+        let mut retained = Scene::default();
+        retained.replay(0..scene.len(), &scene);
+        retained.finish();
+        for scene in [&mut scene, &mut retained] {
+            assert_eq!(
+                scene.animation_frame_interval(),
+                Some(Duration::from_millis(50))
+            );
+            scene.advance_animations(Duration::from_millis(750));
+            let child = scene
+                .layers
+                .frames
+                .iter()
+                .find_map(|layer| layer.content.scene())
+                .unwrap();
+            let sprite = scene
+                .clipped_sprite_poses(&child.monochrome_sprites)
+                .unwrap()
+                .next()
+                .unwrap();
+            assert_eq!(sprite.color.a, 0.25);
+        }
+    }
+
+    #[cfg_attr(test, test)]
+    pub(super) fn split_layer_background_needs_complete_uniform_coverage() {
+        use crate::fast::layers::background::bake_operations;
+        use crate::{blue, red, scene::PaintOperation};
+        let viewport = quad().bounds;
+        let piece = |left, right, color: crate::Hsla| {
+            let mut piece = quad();
+            piece.background = color.into();
+            piece.content_mask.bounds = Bounds::from_corners(
+                point(ScaledPixels(left), viewport.top()),
+                point(ScaledPixels(right), viewport.bottom()),
+            );
+            PaintOperation::Primitive(piece.into())
+        };
+        let background = |edge, color| {
+            bake_operations(&[piece(0., 5., red()), piece(edge, 10., color)], viewport)
+        };
+        assert_eq!(background(5., red()), Some(red().into()));
+        assert_eq!(background(6., red()), None);
+        assert_eq!(background(5., blue()), None);
+    }
+
     fn push(scene: &mut Scene, motion: Motion) {
         scene.push_motion(motion, point(ScaledPixels(0.), ScaledPixels(0.)), 1., None);
     }
@@ -674,7 +692,11 @@ mod tests {
         scene.insert_primitive(quad());
         let transform = scene.motion_transforms(Instant::now())[2];
         assert_eq!(
-            (transform.reveal_edge, transform.reveal_feather, transform.opacity),
+            (
+                transform.reveal_edge,
+                transform.reveal_feather,
+                transform.opacity
+            ),
             (20., -8., 0.5),
             "a nested fade keeps its parent's reveal, scaled to device pixels"
         );
@@ -691,7 +713,7 @@ mod tests {
         previous.pop_motion();
         let mut retained = Scene::default();
         push(&mut retained, translated(10.));
-        replay(&mut retained, 0..previous.len(), &previous, &old_scope);
+        retained.replay_scoped(0..previous.len(), &previous, &old_scope);
         retained.pop_motion();
         let mut fresh = Scene::default();
         push(&mut fresh, translated(10.));
@@ -728,7 +750,7 @@ mod tests {
         nested.insert_primitive(quad());
         let mut rebased = Scene::default();
         push(&mut rebased, translated(10.));
-        replay(&mut rebased, 0..nested.len(), &nested, &outer);
+        rebased.replay_scoped(0..nested.len(), &nested, &outer);
         assert_eq!(
             position(&rebased, now),
             13.,
@@ -768,7 +790,7 @@ mod tests {
             fade.quads.is_empty(),
             "opacity-only content outside the mask must be culled"
         );
-        assert_eq!(interval(&fade, start, None), None);
+        assert_eq!(interval(&fade, start), None);
         fade.insert_primitive(quad());
         assert_eq!(fade.motion_transforms(start)[1].opacity, 0.5);
         let mut entering = Scene::default();
@@ -793,7 +815,7 @@ mod tests {
             .max_fps(30.),
         );
         assert_eq!(
-            interval(&scene, start, None),
+            interval(&scene, start),
             None,
             "an empty motion must not drive frames"
         );
@@ -801,31 +823,14 @@ mod tests {
         clipped.content_mask.bounds.size.width = ScaledPixels(0.);
         scene.insert_primitive(clipped);
         assert_eq!(
-            interval(&scene, start, None),
+            interval(&scene, start),
             None,
             "a fully clipped motion must not drive frames"
         );
         scene.insert_primitive(quad());
         let after = end + Duration::from_millis(2);
-        assert_eq!(interval(&scene, after, Some(start)), Some(Duration::ZERO));
+        assert_eq!(interval(&scene, start), Some(end - start));
         assert_eq!(scene.motion_transforms(after)[1].opacity, 1.);
-        assert_eq!(interval(&scene, after, Some(after)), None);
-        let mut cadence = Scene::default();
-        push(&mut cadence, translated(0.).max_fps(30.));
-        cadence.insert_primitive(quad());
-        let clock = MotionClock::default();
-        assert!(clock.due(&cadence, start));
-        clock.last_present.set(Some(start));
-        assert!(!clock.due(&cadence, start + Duration::from_millis(30)));
-        assert!(clock.due(&cadence, start + Duration::from_millis(32)));
-        assert!(
-            clock.due(&scene, after),
-            "completion cannot be skipped by the fps gate"
-        );
-        clock.last_present.set(Some(after));
-        assert!(
-            !clock.due(&scene, after),
-            "a completed final frame must stop"
-        );
+        assert_eq!(interval(&scene, after), None);
     }
 }

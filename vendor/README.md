@@ -1,23 +1,26 @@
 # Vendored UI dependencies
 
-GPUI Kit 0.10.0 comes from the registry with its `gpui-fast` feature. It still
-unconditionally declares `gpui-pre` 0.3.12, although its Fast-selected Rust sources
-never use that backend. The empty `gpui-pre` package satisfies only this dependency
-metadata; it contains no renderer, API shim or platform implementation. Its empty
-inspector/test-support features match Kit's declarations. The app enables Fast's
-test support directly. Remove the placeholder when Kit makes the pre dependency
-optional. Keep Kit's published sources and assets out of this vendor directory.
+GPUI Kit 0.12.0 uses its optional `gpui-fast` backend with default features disabled.
+Fast’s platform crate still resolves its iOS backend in the cross-platform lockfile.
+That backend depends on `gpui-pre`. The empty local crate satisfies its version
+requirement and keeps the full Pre renderer out of macOS vendor exports. The app enables Fast’s test support directly.
 
 ## GPU-presented motion: proposed API exception
 
-The two Fast crates are the published Apache-2.0 0.1.17 archives, with a manually
+Fast 0.1.20 can animate a single SVG on its shared clock with
+`Svg::with_timed_transformation`. The app still needs retained motion around
+mixed child elements and a per-glyph reveal and highlight in the Metal shader.
+The loading spinner uses the published SVG animation API. Window presentation uses
+Fast’s frame pacer for both SVGs and custom motion. Only the custom sampler and
+its completion deadline are specific to the app’s motion.
+
+The two Fast crates are the published Apache-2.0 0.1.20 archives, with a manually
 reviewed port of a2e2e1bd. New runtime state, algorithms and tests live under
 `src/fast/motion.rs`; upstream files contain qualified hooks, index fields, and
-individual exports. The published Metal shader stays unchanged; the existing
-Fast build-time shader owner redirects to `fast/motion.metal`. That full shader
-copy must be reconciled with upstream shader edits on every upgrade. A build-time
-FNV-1a fingerprint of the published shader fails on drift; it is an upgrade
-tripwire, not an authenticity check. The archive hashes remain in `provenance.json`.
+individual exports. Both Metal build modes read the published shader. The build checks its FNV-1a
+fingerprint, then applies `fast/motion.patch` with the Apple host’s system
+`patch` tool before Fast injects rounded clipping. An upstream shader change
+requires reviewing the motion hunks and updating the fingerprint. The archive hashes remain in `provenance.json`.
 
 This is a private proposed exception to GPUI Fast's unchanged-public-API rule,
 approved by the application owner, not approved by upstream maintainers:
@@ -32,7 +35,7 @@ approved by the application owner, not approved by upstream maintainers:
 - `MotionTransform` and `Scene::motion_transforms` are the cross-crate Metal
   renderer ABI; Scene's motion state, scopes and replay bookkeeping stay private.
   Primitive `fast_motion` indices are renderer-facing ABI fields. Existing
-  padding (`Shadow`, `Underline`, `MonochromeSprite`) keeps its upstream name and
+  padding (`Shadow`, `Underline`) keeps its upstream name and
   layout; Fast interprets it as a motion index. `max_fps` validates once; subnormal positive
   values saturate to Duration::MAX, and nonpositive/nonfinite values are uncapped.
 - The sole test-only export, `assert_motion_invariants`, is gated by test-support.
@@ -44,6 +47,11 @@ and scale their bounds. Surface/subpixel primitives are not animated. Layout,
 hit testing and accessibility bounds remain at their laid-out positions: use
 motion for presentation, not to relocate an interactive target permanently.
 No application curves or timing policy belong in the renderer.
+
+Metal path tiles retain their local curve coordinates while the vertex shader moves
+the tile. The fragment shader clips the result in window coordinates. The opaque
+quad depth pass uses the sampled opacity and bounds as well. Clipped scenes share
+the parent’s motion buffer.
 
 The port repairs enclosing-scope replay (including composition), final-frame
 presentation, FPS overflow, initial-position culling/order, and path fade opacity.

@@ -1,14 +1,14 @@
 # Modified by Longbridge for gpui-fast publication.
 [package]
 name = "gpui-fast-apple"
-version = "0.1.17"
+version = "0.1.20"
 edition = "2024"
 publish = ["crates-io"]
 license = "Apache-2.0"
 repository = "https://github.com/longbridge/gpui-fast"
 homepage = "https://github.com/longbridge/gpui-fast"
 readme = "README.md"
-documentation = "https://docs.rs/gpui-fast-apple/0.1.17/gpui_apple/"
+documentation = "https://docs.rs/gpui-fast-apple/0.1.20/gpui_apple/"
 description = "gpui_apple: GPUI with gpui-fast rendering and layout optimizations"
 autoexamples = false
 autobenches = false
@@ -31,7 +31,7 @@ font-kit = ["dep:font-kit", "dep:core-text", "dep:objc2-core-text", "dep:pathfin
 [dependencies.gpui]
 default-features = false
 package = "gpui-fast"
-version = "^0.1.17"
+version = "^0.1.20"
 path = "../gpui"
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.anyhow]
@@ -44,7 +44,7 @@ version = "4.7"
 version = "0.6"
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.collections]
-version = "=0.3.12"
+version = "=0.3.15"
 package = "gpui-pre-collections"
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.core-foundation]
@@ -80,7 +80,7 @@ features = ["source"]
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.gpui_util]
 package = "gpui-pre-util"
-version = "=0.3.12"
+version = "=0.3.15"
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.image]
 version = "0.25.1"
@@ -125,7 +125,7 @@ features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVMetalTexture", "CVM
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.objc2-metal]
 version = "0.3.2"
 default-features = false
-features = ["std", "block2", "dispatch2", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes"]
+features = ["std", "block2", "dispatch2", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes"]
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.objc2-foundation]
 version = "0.3.2"
@@ -135,7 +135,7 @@ features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "N
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.objc2-quartz-core]
 version = "0.3.2"
 default-features = false
-features = ["std", "CALayer", "CAMetalDisplayLink", "CAMetalLayer", "objc2-metal", "objc2-core-foundation", "objc2-core-graphics"]
+features = ["std", "CALayer", "CAMetalDisplayLink", "CAMetalLayer", "objc2-metal", "CADisplayLink", "objc2-core-foundation", "objc2-core-graphics"]
 
 [target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies.objc2-security]
 version = "0.3.2"

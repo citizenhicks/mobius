@@ -13,7 +13,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CLOUDFLARED_VERSION: 2026.10.7
 
 jobs:
   verify:
@@ -153,45 +152,8 @@ jobs:
       - run: >-
           cargo run --release --locked -p mobius-cli --example generate-man --
           target/man --date "$(date -u +%F)"
-      - name: Bundle pinned cloudflared
-        run: |
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          case "$host" in
-            x86_64-unknown-linux-gnu)
-              asset="cloudflared-linux-amd64"
-              checksum="1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872"
-              ;;
-            aarch64-unknown-linux-gnu)
-              asset="cloudflared-linux-arm64"
-              checksum="3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775"
-              ;;
-            x86_64-apple-darwin)
-              asset="cloudflared-darwin-amd64.tgz"
-              checksum="02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848"
-              ;;
-            aarch64-apple-darwin)
-              asset="cloudflared-darwin-arm64.tgz"
-              checksum="3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd"
-              ;;
-            *) exit 1 ;;
-          esac
-          mkdir package
-          curl --fail --location --silent --show-error \
-            --output "$asset" \
-            "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${asset}"
-          printf '%s  %s\n' "$checksum" "$asset" | shasum -a 256 --check
-          if [[ "$asset" == *.tgz ]]; then
-            tar -C package -xzf "$asset"
-          else
-            install -m 755 "$asset" package/cloudflared
-          fi
-          package/cloudflared --version
-          curl --fail --location --silent --show-error \
-            --output package/cloudflared-LICENSE \
-            "https://raw.githubusercontent.com/cloudflare/cloudflared/${CLOUDFLARED_VERSION}/LICENSE"
-          printf '%s  %s\n' \
-            "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd" \
-            package/cloudflared-LICENSE | shasum -a 256 --check
+      - name: Bundle the gateway tunnel helper
+        run: crates/mobius-gateway/scripts/bundle-cloudflared.sh package
       - name: Package binary
         run: |
           host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -241,45 +203,8 @@ jobs:
       - run: >-
           cargo run --release --locked -p mobius-cli --example generate-man --
           target/man --date "$(date -u +%F)"
-      - name: Bundle pinned cloudflared
-        run: |
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          case "$host" in
-            x86_64-unknown-linux-gnu)
-              asset="cloudflared-linux-amd64"
-              checksum="1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872"
-              ;;
-            aarch64-unknown-linux-gnu)
-              asset="cloudflared-linux-arm64"
-              checksum="3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775"
-              ;;
-            x86_64-apple-darwin)
-              asset="cloudflared-darwin-amd64.tgz"
-              checksum="02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848"
-              ;;
-            aarch64-apple-darwin)
-              asset="cloudflared-darwin-arm64.tgz"
-              checksum="3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd"
-              ;;
-            *) exit 1 ;;
-          esac
-          mkdir package
-          curl --fail --location --silent --show-error \
-            --output "$asset" \
-            "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${asset}"
-          printf '%s  %s\n' "$checksum" "$asset" | shasum -a 256 --check
-          if [[ "$asset" == *.tgz ]]; then
-            tar -C package -xzf "$asset"
-          else
-            install -m 755 "$asset" package/cloudflared
-          fi
-          package/cloudflared --version
-          curl --fail --location --silent --show-error \
-            --output package/cloudflared-LICENSE \
-            "https://raw.githubusercontent.com/cloudflare/cloudflared/${CLOUDFLARED_VERSION}/LICENSE"
-          printf '%s  %s\n' \
-            "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd" \
-            package/cloudflared-LICENSE | shasum -a 256 --check
+      - name: Bundle the gateway tunnel helper
+        run: crates/mobius-gateway/scripts/bundle-cloudflared.sh package
       - name: Package binary
         run: |
           host="$(rustc -vV | sed -n 's/^host: //p')"
