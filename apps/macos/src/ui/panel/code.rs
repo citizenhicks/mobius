@@ -200,12 +200,14 @@ impl Workspace {
             Entity::clone(editor)
         } else {
             let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
+                let mut state = EditorState::new(window, cx)
                     .default_value(SharedString::clone(&doc.text))
                     .language(doc.kind.language)
                     .line_number(true)
                     .folding(false)
-                    .searchable(true)
+                    .searchable(true);
+                state.set_highlighter_factory(crate::ui::syntax::editor_factory(), cx);
+                state
             });
             if let Some(stored) = self.code_doc_mut(id) {
                 stored.editor = Some(Entity::clone(&editor));

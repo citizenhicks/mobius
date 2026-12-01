@@ -6,6 +6,7 @@ const PATCH: &str = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/
 
 #[gpui::test]
 fn selecting_a_changed_file_expands_it(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
     let doc = cx.new(|cx| {
         DiffDoc::new(
             "chat".parse().unwrap(),

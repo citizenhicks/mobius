@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
     });
     app.run(|cx| {
         gpui_component::init(cx);
+        ui::install_markdown_highlighting(cx);
         // Remote images in interface documents load through GPUI's HTTP client.
         match host::http::ImageClient::new() {
             Ok(client) => cx.set_http_client(std::sync::Arc::new(client)),

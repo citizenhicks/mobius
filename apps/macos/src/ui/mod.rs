@@ -15,10 +15,12 @@ mod runtime;
 #[path = "../../tests/ui/snapshot/mod.rs"] // rules-allow: snapshot harness in tests/ui/
 mod snapshot;
 mod storage;
+mod syntax;
 pub mod theme;
 mod transcript;
 pub use navigation::install_menus;
 pub(crate) use primitives::FontSet;
+pub(crate) use syntax::install_markdown_highlighting;
 
 use crate::gateway::{Gateway, GatewayState};
 use gpui::prelude::*;

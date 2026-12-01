@@ -86,7 +86,7 @@ impl DiffDoc {
         let collapse = text.lines().count() > EXPANDED_ROWS;
         let DiffDocument { files, truncated } = document;
         let state = cx.new(|cx| {
-            let mut state = DiffState::new(files, cx);
+            let mut state = crate::ui::syntax::diff_state(files, cx);
             if collapse {
                 set_all_collapsed(&mut state, true, cx);
             }
@@ -430,7 +430,7 @@ impl RenderOnce for InlineDiff {
             InlineState {
                 truncated: document.truncated,
                 lines: text.lines().count(),
-                state: cx.new(|cx| DiffState::new(document.files, cx)),
+                state: cx.new(|cx| crate::ui::syntax::diff_state(document.files, cx)),
             }
         });
         let inline = inline.read(cx);
