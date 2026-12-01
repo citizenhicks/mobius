@@ -83,6 +83,9 @@ pub struct Checkpoint {
     pub pending_messages: Vec<QueuedMessage>,
     /// The active execution.
     pub active_execution: Option<ActiveExecution>,
+    /// Most recent safe model-call failure in the active context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_reply: Option<super::FailedReply>,
     /// The active model step.
     pub active_model_step: Option<ActiveModelStep>,
     /// The execution stats.
@@ -129,6 +132,7 @@ impl Checkpoint {
             last_usage: None,
             pending_messages: Vec::new(),
             active_execution: None,
+            failed_reply: None,
             active_model_step: None,
             execution_stats: ExecutionStats::default(),
             pending_tools: Vec::new(),

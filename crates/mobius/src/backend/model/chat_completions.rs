@@ -11,7 +11,7 @@ use serde::ser::SerializeSeq as _;
 use serde_json::Value;
 
 use super::provider::{BaseUrl, ProviderBuildConfig};
-use super::transport::{ApiKeyModel, SseHandler};
+use super::transport::{ApiKeyModel, ErrorFields, ErrorMapping, SseHandler};
 use super::{
     ImageDataUrl, MAX_TOOL_CALLS, MediaPreparation, Model, ModelEventSink, ModelOutput,
     ModelRequest, PromptCacheMode, ToolDefinition, image_input, usage_i64,
@@ -47,6 +47,8 @@ pub(super) trait Dialect: Send + Sync + 'static {
 
 /// A streamed Chat Completions response that normalizes into model output.
 pub(super) trait ChatStream: SseHandler + Default {
+    fn state_mut(&mut self) -> &mut ChatStreamState;
+
     /// Validates the completed stream.
     /// # Errors
     /// Returns an incomplete or invalid stream.
@@ -58,6 +60,7 @@ pub(super) trait ChatStream: SseHandler + Default {
 pub struct ChatCompletions<D> {
     pub(super) config: ApiKeyModel,
     dialect: PhantomData<D>,
+    error_mapping: ErrorMapping,
     headers: Option<&'static BTreeMap<String, String>>,
     service_tier: Option<String>,
     max_tokens: Option<u64>,
@@ -98,6 +101,7 @@ impl<D> ChatCompletions<D> {
         Self {
             config,
             dialect: PhantomData,
+            error_mapping: super::openai::classify_error,
             headers: None,
             service_tier: None,
             max_tokens: None,
@@ -168,9 +172,11 @@ async fn send_response<D: Dialect>(
         body,
         D::NAME,
         model.headers,
+        model.error_mapping,
     )
     .await?;
     let mut stream = D::Stream::default();
+    stream.state_mut().error_mapping = Some(model.error_mapping);
     super::transport::read_sse(response, D::NAME, &events, &mut stream).await?;
     stream.finish()
 }
@@ -574,6 +580,7 @@ pub(super) fn content_text(content: Option<&Value>) -> Cow<'_, str> {
 
 #[derive(Default)]
 pub(super) struct ChatStreamState {
+    error_mapping: Option<ErrorMapping>,
     tools: BTreeMap<usize, PendingTool>,
     usage: TokenUsage,
     done: bool,
@@ -593,11 +600,19 @@ impl ChatStreamState {
             return Ok(None);
         }
         let chunk: Value = serde_json::from_str(data)?;
-        if let Some(message) = chunk.pointer("/error/message").and_then(Value::as_str) {
-            return Err(Error::Provider(
+        if chunk
+            .get("error")
+            .or_else(|| chunk.pointer("/choices/0/error"))
+            .is_some_and(|error| !error.is_null())
+        {
+            let fields = ErrorFields::parse(&chunk);
+            let message = fields.message.unwrap_or("request failed");
+            let mapping = self.error_mapping.unwrap_or(super::openai::classify_error);
+            return Err(Error::Provider(mapping(
                 crate::ProviderError::new(format!("{provider} stream error: {message}"))
-                    .with_code(super::transport::response_error_code(&chunk)),
-            ));
+                    .with_request_id(fields.request_id.map(str::to_owned)),
+                fields,
+            )));
         }
         // OpenAI-compatible servers send `"usage": null` on every chunk before the last.
         if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
@@ -740,6 +755,7 @@ pub(super) async fn post(
     body: Vec<u8>,
     provider: &str,
     headers: Option<&BTreeMap<String, String>>,
+    mapping: ErrorMapping,
 ) -> Result<reqwest::Response> {
     let request = client
         .post(base_url.operation_url(super::endpoints::default_path(
@@ -750,6 +766,7 @@ pub(super) async fn post(
     super::transport::send_checked(
         super::transport::provider_request(request, headers, api_key),
         provider,
+        mapping,
     )
     .await
 }
@@ -800,6 +817,10 @@ impl SseHandler for TextStream {
 }
 
 impl ChatStream for TextStream {
+    fn state_mut(&mut self) -> &mut ChatStreamState {
+        &mut self.stream
+    }
+
     fn finish(self) -> Result<ModelOutput> {
         let (calls, usage) = self.stream.finish("Chat Completions")?;
         let has_tools = !calls.is_empty();
@@ -869,6 +890,7 @@ pub(super) fn build_compatible(
     if let Some(effort) = config.reasoning_effort {
         model = model.with_reasoning_effort(effort)?;
     }
+    model.error_mapping = definition.error_mapping;
     model.headers = Some(definition.headers);
     model.max_tokens = definition.max_output_tokens;
     model.service_tier = config.service_tier;

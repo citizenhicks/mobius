@@ -447,6 +447,7 @@ fn error(message: &str) -> EventMsg {
         retryable: false,
         status: None,
         retry_after: None,
+        reply_retry: None,
         failure: None,
     })
 }

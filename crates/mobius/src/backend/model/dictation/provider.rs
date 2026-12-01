@@ -81,6 +81,7 @@ pub struct DictationProvider {
     pub(super) auth: Option<ApiKeyAuthorization>,
     pub(super) headers: &'static BTreeMap<String, String>,
     pub(super) settings: ModelTransportSettings,
+    pub(super) error_mapping: transport::ErrorMapping,
 }
 
 impl Debug for DictationProvider {
@@ -112,6 +113,7 @@ impl DictationProvider {
         authorization::validate_api_key(key.as_deref())?;
         Ok(Self {
             base_url,
+            error_mapping: definition.error_mapping,
             api: definition.dictation,
             auth: key.map(ApiKeyAuthorization::new),
             headers: definition.headers,
@@ -236,7 +238,7 @@ impl DictationProvider {
             Some(self.headers),
             authorization.as_ref().map(|auth| auth.token.as_ref()),
         );
-        let response = transport::send_checked(request, "dictation").await?;
+        let response = transport::send_checked(request, "dictation", self.error_mapping).await?;
         let bytes = transport::read_limited(response, MAX_TRANSCRIPT_BYTES, "dictation").await?;
         let transcript: Transcript = serde_json::from_slice(&bytes)
             .map_err(|_json| Error::Provider("invalid dictation transcript response".into()))?;

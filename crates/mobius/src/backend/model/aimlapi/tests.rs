@@ -123,6 +123,7 @@ async fn api_key_does_not_follow_a_redirect_to_another_host() {
         b"{}".to_vec(),
         "AI/ML API",
         None,
+        super::super::openai::classify_error,
     )
     .await
     .expect_err("a redirect is not followed");

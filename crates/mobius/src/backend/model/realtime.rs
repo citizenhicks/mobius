@@ -350,7 +350,7 @@ impl RealtimeTransport {
             )
             .await?;
         if !response.status().is_success() {
-            return Err(status_error(response, "Realtime").await);
+            return Err(status_error(response, "Realtime", super::openai::classify_error).await);
         }
         let (cleanup, answer_sdp) = self.negotiate(response, request.session_id).await?;
         validate_sdp(&answer_sdp)?;
@@ -576,9 +576,13 @@ impl RealtimeTransport {
         .await
         .map_err(|error| match error {
             super::transport::WebSocketConnectError::Unauthorized(response)
-            | super::transport::WebSocketConnectError::Http(response) => Error::Provider(
-                super::transport::handshake_error("Realtime sideband", &response),
-            ),
+            | super::transport::WebSocketConnectError::Http(response) => {
+                Error::Provider(super::transport::handshake_error(
+                    "Realtime sideband",
+                    &response,
+                    super::openai::classify_error,
+                ))
+            }
             super::transport::WebSocketConnectError::Request(error)
             | super::transport::WebSocketConnectError::Transport(error) => socket_error(error),
             super::transport::WebSocketConnectError::InvalidHeader(message) => {

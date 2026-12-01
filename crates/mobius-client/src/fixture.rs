@@ -184,6 +184,7 @@ impl Script {
             retryable: true,
             status: None,
             retry_after: None,
+            reply_retry: None,
             failure,
         });
         self.apply(None, msg, Vec::new());

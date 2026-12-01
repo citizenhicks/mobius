@@ -26,12 +26,11 @@ use super::responses_wire::{RequestMetadata, ResponsesBody, WireInput, WireTools
 use super::transport::SseDecoder;
 use super::transport::frame_data;
 use super::transport::read_limited;
-use super::transport::status_error;
+use super::transport::{ErrorMapping, status_error};
 use super::usage_i64;
 use super::{RealtimeVoiceCall, RealtimeVoiceRequest};
 use crate::BoxFuture;
 use crate::Error;
-use crate::FailureClass;
 use crate::ProviderError;
 use crate::Result;
 use crate::protocol::ModelEvent;
@@ -68,6 +67,7 @@ pub(super) static CATALOG: std::sync::LazyLock<super::provider::ModelCatalog> =
 
 /// OpenAI Responses API configuration.
 pub struct OpenAi {
+    error_mapping: ErrorMapping,
     client: Client,
     transport: super::ModelTransportSettings,
     auth: Option<Arc<dyn OpenAiAuthorization>>,
@@ -185,6 +185,7 @@ impl OpenAi {
             decisions_path: None,
             required_tool_choice: None,
             tool_discovery: ToolDiscoveryWire::Rebuild,
+            error_mapping: super::openai::classify_error,
             web_search_event_type: "web_search_call",
         })
     }
@@ -213,6 +214,11 @@ impl OpenAi {
             })
             .transpose()?;
         Ok(self)
+    }
+
+    pub(super) const fn with_error_mapping(mut self, mapping: ErrorMapping) -> Self {
+        self.error_mapping = mapping;
+        self
     }
 
     pub(super) fn with_service_tier(mut self, service_tier: Option<String>) -> Self {
@@ -378,7 +384,7 @@ impl OpenAi {
             })
             .await?;
         if !response.status().is_success() {
-            return Err(status_error(response, "Responses").await);
+            return Err(status_error(response, "Responses", self.error_mapping).await);
         }
 
         let mut sse = SseDecoder::default();
@@ -405,7 +411,11 @@ impl OpenAi {
                         return Ok(output);
                     }
                     StreamStep::Failed(event) => {
-                        return Err(Error::Provider(response_provider_error(&event, None)));
+                        return Err(Error::Provider(mapped_response_error(
+                            &event,
+                            None,
+                            self.error_mapping,
+                        )));
                     }
                 }
             }
@@ -431,7 +441,7 @@ impl OpenAi {
             self.send_authorized(endpoint, &body, false, None).await?
         };
         if !response.status().is_success() {
-            return Err(status_error(response, "Images").await);
+            return Err(status_error(response, "Images", self.error_mapping).await);
         }
         api.decode(&read_limited(response, MAX_IMAGE_RESPONSE_BYTES, "Images").await?)
     }
@@ -446,7 +456,7 @@ impl OpenAi {
         let body = super::decisions::Body::new(&self.model, request);
         let response = self.send_authorized(path, &body, false, None).await?;
         if !response.status().is_success() {
-            return Err(status_error(response, "Decisions").await);
+            return Err(status_error(response, "Decisions", self.error_mapping).await);
         }
         let bytes =
             read_limited(response, super::decisions::MAX_RESPONSE_BYTES, "Decisions").await?;
@@ -1251,33 +1261,35 @@ fn decode_usage(usage: Option<&Value>) -> Result<TokenUsage> {
 mod tests;
 
 pub(super) fn response_error(event: &Value) -> String {
-    event
-        .pointer("/response/error/message")
-        .or_else(|| event.pointer("/error/message"))
-        .or_else(|| event.get("message"))
-        .and_then(Value::as_str)
+    super::transport::ErrorFields::parse(event)
+        .message
         .unwrap_or("response failed")
         .to_owned()
 }
 
 pub(super) fn response_provider_error(event: &Value, retry_after: Option<String>) -> ProviderError {
-    let message = response_error(event);
+    mapped_response_error(event, retry_after, super::openai::classify_error)
+}
+
+pub(super) fn mapped_response_error(
+    event: &Value,
+    retry_after: Option<String>,
+    mapping: ErrorMapping,
+) -> ProviderError {
+    let fields = super::transport::ErrorFields::parse(event);
+    let message = fields.message.unwrap_or("response failed");
     let error = match event
         .get("status")
         .and_then(Value::as_u64)
+        .or(fields.numeric_code)
         .and_then(|status| u16::try_from(status).ok())
         .filter(|status| (400..=599).contains(status))
     {
         Some(status) => ProviderError::http(message, status, retry_after),
         None => ProviderError::new(message),
     };
-    let error = error.with_code(super::transport::response_error_code(event));
-    if error.class() != FailureClass::Other {
-        return error;
-    }
-    let error_type = event
-        .pointer("/error/type")
-        .or_else(|| event.pointer("/response/error/type"))
-        .and_then(Value::as_str);
-    error.with_code(error_type)
+    mapping(
+        error.with_request_id(fields.request_id.map(str::to_owned)),
+        fields,
+    )
 }

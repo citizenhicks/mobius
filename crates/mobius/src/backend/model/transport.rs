@@ -29,13 +29,17 @@ pub(super) fn provider_request(
 }
 
 /// Sends an HTTP request whose adapter expects a successful status.
-pub(super) async fn send_checked(request: RequestBuilder, provider: &str) -> Result<Response> {
+pub(super) async fn send_checked(
+    request: RequestBuilder,
+    provider: &str,
+    mapping: ErrorMapping,
+) -> Result<Response> {
     let response = request
         .send()
         .await
         .map_err(|error| request_error(error, provider))?;
     if !response.status().is_success() {
-        return Err(status_error(response, provider).await);
+        return Err(status_error(response, provider, mapping).await);
     }
     Ok(response)
 }
@@ -431,7 +435,66 @@ pub(super) fn request_error(error: reqwest::Error, provider: &str) -> Error {
     Error::Http(error.without_url())
 }
 
-pub(super) async fn status_error(mut response: Response, provider: &str) -> Error {
+/// Borrowed facts from the provider envelope, shared by HTTP and stream decoders.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ErrorFields<'a> {
+    pub code: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub numeric_code: Option<u64>,
+    pub error_type: Option<&'a str>,
+    pub metadata: Option<&'a serde_json::Value>,
+    pub request_id: Option<&'a str>,
+    pub message: Option<&'a str>,
+}
+
+impl<'a> ErrorFields<'a> {
+    pub(super) fn parse(event: &'a serde_json::Value) -> Self {
+        use serde_json::Value;
+        let response = event.get("response").unwrap_or(event);
+        let detail = response
+            .get("error")
+            .or_else(|| response.pointer("/choices/0/error"))
+            .unwrap_or(response);
+        let metadata = detail.get("metadata");
+        let code = detail.get("code");
+        Self {
+            error_type: response
+                .get("error_type")
+                .or_else(|| detail.get("error_type"))
+                .or_else(|| metadata.and_then(|m| m.get("error_type")))
+                .and_then(Value::as_str),
+            metadata,
+            request_id: event
+                .get("request_id")
+                .or_else(|| response.get("id"))
+                .and_then(Value::as_str)
+                .filter(|id| {
+                    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+                }),
+            code: code.and_then(serde_json::Value::as_str),
+            numeric_code: code.and_then(serde_json::Value::as_u64),
+            kind: detail.get("type").and_then(serde_json::Value::as_str),
+            message: detail
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| detail.as_str()),
+        }
+    }
+}
+
+pub(super) type ErrorMapping = fn(ProviderError, ErrorFields<'_>) -> ProviderError;
+
+pub(super) async fn status_error(
+    mut response: Response,
+    provider: &str,
+    mapping: ErrorMapping,
+) -> Error {
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|id| id.to_str().ok())
+        .filter(|id| id.len() <= 256)
+        .map(str::to_owned);
     let status = response.status();
     let retry_after = response
         .headers()
@@ -455,7 +518,10 @@ pub(super) async fn status_error(mut response: Response, provider: &str) -> Erro
             }
         }
     }
-    Error::Provider(http_provider_error(provider, status, &bytes, retry_after))
+    Error::Provider(
+        http_provider_error(provider, status, &bytes, retry_after, mapping)
+            .with_request_id(request_id),
+    )
 }
 
 pub(super) fn http_provider_error(
@@ -463,11 +529,32 @@ pub(super) fn http_provider_error(
     status: reqwest::StatusCode,
     body: &[u8],
     retry_after: Option<String>,
+    mapping: ErrorMapping,
 ) -> ProviderError {
     let event = serde_json::from_slice::<serde_json::Value>(body).ok();
-    let message = http_error_message_from_json(provider, status, event.as_ref(), body);
-    ProviderError::http(message, status.as_u16(), retry_after)
-        .with_code(event.as_ref().and_then(response_error_code))
+    let mut fields = event
+        .as_ref()
+        .map_or_else(ErrorFields::default, ErrorFields::parse);
+    let raw;
+    let detail = if let Some(message) = fields.message {
+        message.trim()
+    } else {
+        raw = String::from_utf8_lossy(body);
+        if event.is_none() {
+            fields.message = Some(&raw);
+        }
+        raw.trim()
+    };
+    let message = if detail.is_empty() {
+        format!("{provider} HTTP {status}")
+    } else {
+        format!("{provider} HTTP {status}: {detail}")
+    };
+    mapping(
+        ProviderError::http(message, status.as_u16(), retry_after)
+            .with_request_id(fields.request_id.map(str::to_owned)),
+        fields,
+    )
 }
 
 /// Maps a rejected WebSocket handshake to the provider's HTTP error.
@@ -576,6 +663,7 @@ where
 pub(super) fn handshake_error(
     provider: &str,
     response: &tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>,
+    mapping: ErrorMapping,
 ) -> ProviderError {
     let retry_after = response
         .headers()
@@ -584,7 +672,7 @@ pub(super) fn handshake_error(
         .map(str::to_owned);
     let body = response.body().as_deref().unwrap_or_default();
     let body = body.get(..MAX_ERROR_BYTES).unwrap_or(body);
-    http_provider_error(provider, response.status(), body, retry_after)
+    http_provider_error(provider, response.status(), body, retry_after, mapping)
 }
 
 /// Derives a provider WebSocket URL from an HTTP API URL, keeping TLS.
@@ -593,56 +681,6 @@ pub(super) fn socket_url(mut url: reqwest::Url) -> Result<reqwest::Url> {
     url.set_scheme(scheme)
         .map_err(|()| Error::Invalid("invalid provider socket scheme".into()))?;
     Ok(url)
-}
-
-pub(super) fn response_error_code(event: &serde_json::Value) -> Option<&str> {
-    let mut codes = [
-        "/error/code",
-        "/response/error/code",
-        "/error/type",
-        "/response/error/type",
-    ]
-    .into_iter()
-    .filter_map(|pointer| event.pointer(pointer).and_then(serde_json::Value::as_str))
-    .filter(|code| !code.is_empty());
-    let first = codes.next()?;
-    Some(
-        codes
-            .find(|code| ProviderError::is_quota_code(code))
-            .unwrap_or(first),
-    )
-}
-
-/// `{prefix} HTTP {status}`, followed by the human part of the body when it has one, so
-/// frontends show the provider's message rather than its raw JSON.
-fn http_error_message_from_json(
-    prefix: &str,
-    status: impl std::fmt::Display,
-    json: Option<&serde_json::Value>,
-    body: &[u8],
-) -> String {
-    let detail = error_detail(json, body);
-    if detail.is_empty() {
-        format!("{prefix} HTTP {status}")
-    } else {
-        format!("{prefix} HTTP {status}: {detail}")
-    }
-}
-
-/// A JSON error's `message` (nested under `error` or top-level, or `error` itself when it is
-/// a string), else the trimmed text.
-fn error_detail(json: Option<&serde_json::Value>, body: &[u8]) -> String {
-    let message = json.and_then(|value| {
-        let error = value.get("error").unwrap_or(value);
-        error
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| error.as_str())
-    });
-    match message {
-        Some(message) => message.trim().to_owned(),
-        None => String::from_utf8_lossy(body).trim().to_owned(),
-    }
 }
 
 pub(super) struct ApiKeyModel {

@@ -619,7 +619,36 @@ impl Runner {
         started: &ModelStepStartedEvent,
         model_events: &ModelEventTracker,
         error: Error,
+        no_streamed_tools: bool,
     ) -> Result<()> {
+        if no_streamed_tools
+            && !model_events.hosted_tools_executed()
+            && self.state.pending_tools.is_empty()
+            && self.state.pending_approval.is_none()
+            && let Error::Provider(provider) = &error
+            && let Some(active) = &self.state.active_execution
+            && !active.idle
+        {
+            let offer = Arc::new(crate::protocol::ReplyRetry {
+                model: Arc::clone(&self.runtime.model),
+                turn_id: Arc::clone(&started.turn_id),
+                step_id: Arc::clone(&started.model_step_id),
+                submission_id: Arc::clone(submission_id),
+                route: Arc::clone(&self.runtime.model_route),
+                retry_of: active.retry_of.as_ref().map(Arc::clone),
+                status: provider.status(),
+                request_id: provider.request_id().map(Arc::from),
+            });
+            let failed = crate::backend::checkpoint::FailedReply {
+                offer,
+                step: started.clone(), // rules-allow: durable retry owns the request identity
+                author: Arc::clone(&active.author),
+                stop_hook_active: active.stop_hook_active,
+                context_epoch: self.state.context_epoch,
+                context_count: self.state.context.len(),
+            };
+            self.state.make_mut().failed_reply = Some(failed);
+        }
         let events = Self::model_step_terminal_events(
             submission_id,
             started,
@@ -828,8 +857,14 @@ impl Runner {
                             }
                             outcome => {
                                 let error = outcome.err().unwrap_or(Error::Provider(error));
-                                self.fail_model_step(submission_id, &started, &model_events, error)
-                                    .await?;
+                                self.fail_model_step(
+                                    submission_id,
+                                    &started,
+                                    &model_events,
+                                    error,
+                                    true,
+                                )
+                                .await?;
                                 return Ok(ModelStepRequest::Finished);
                             }
                         }
@@ -871,8 +906,14 @@ impl Runner {
                     value: Err(error), ..
                 })
                 | Err(error) => {
-                    self.fail_model_step(submission_id, &started, &model_events, error)
-                        .await?;
+                    self.fail_model_step(
+                        submission_id,
+                        &started,
+                        &model_events,
+                        error,
+                        streamed.originals.is_empty(),
+                    )
+                    .await?;
                     return Ok(ModelStepRequest::Finished);
                 }
                 Ok(Wait::Interrupted {
@@ -898,8 +939,14 @@ impl Runner {
         error: Error,
     ) -> Result<Option<NormalizedModelStep>> {
         step.streamed.cancel();
-        self.fail_model_step(submission_id, &step.started, &step.model_events, error)
-            .await?;
+        self.fail_model_step(
+            submission_id,
+            &step.started,
+            &step.model_events,
+            error,
+            false,
+        )
+        .await?;
         Ok(None)
     }
 

@@ -703,6 +703,11 @@ pub enum Op {
         /// The registered route name.
         route: String,
     },
+    /// Retries the model call identified by a gateway-issued recovery offer.
+    RetryReply {
+        /// Failed model request.
+        step_id: Arc<str>,
+    },
     /// Requests that the frontend reopen an existing session.
     ResumeSession {
         /// The session identifier to reopen.

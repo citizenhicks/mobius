@@ -180,6 +180,7 @@ pub struct ProviderError(Box<ProviderErrorInner>);
 
 #[derive(Debug)]
 struct ProviderErrorInner {
+    request_id: Option<String>,
     message: String,
     status: Option<u16>,
     retryable: bool,
@@ -220,6 +221,7 @@ impl ProviderError {
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self(Box::new(ProviderErrorInner {
+            request_id: None,
             message: message.into(),
             status: None,
             retryable: false,
@@ -232,6 +234,7 @@ impl ProviderError {
     #[must_use]
     pub fn retryable(message: impl Into<String>) -> Self {
         Self(Box::new(ProviderErrorInner {
+            request_id: None,
             message: message.into(),
             status: None,
             retryable: true,
@@ -242,6 +245,7 @@ impl ProviderError {
 
     pub(crate) fn circuit_open(message: impl Into<String>, retry_after: String) -> Self {
         Self(Box::new(ProviderErrorInner {
+            request_id: None,
             message: message.into(),
             status: None,
             retryable: false,
@@ -254,6 +258,7 @@ impl ProviderError {
     #[must_use]
     pub fn stream_interrupted(retry_after: Option<String>) -> Self {
         Self(Box::new(ProviderErrorInner {
+            request_id: None,
             message: "model response stream was interrupted".into(),
             status: None,
             retryable: true,
@@ -274,16 +279,11 @@ impl ProviderError {
             403 => FailureClass::Forbidden,
             429 => FailureClass::RateLimited,
             408 | 500..=599 => FailureClass::Transient,
-            // ponytail: providers without a context-length code are matched on their message.
-            400..=499 if Self::mentions_context_length(&message) => {
-                FailureClass::ContextLengthExceeded
-            }
-            // ponytail: providers without a credit code are matched on their message too.
-            400..=499 if Self::mentions_credit(&message) => FailureClass::OutOfCredits,
             400..=499 => FailureClass::InvalidRequest,
             _ => FailureClass::Other,
         };
         Self(Box::new(ProviderErrorInner {
+            request_id: None,
             message,
             status: Some(status),
             retryable: status == 408 || status == 429 || (500..=599).contains(&status),
@@ -292,66 +292,30 @@ impl ProviderError {
         }))
     }
 
-    fn mentions_context_length(message: &str) -> bool {
-        let message = message.to_ascii_lowercase();
-        ["prompt is too long", "context length", "context window"]
-            .iter()
-            .any(|needle| message.contains(needle))
-    }
-
-    fn mentions_credit(message: &str) -> bool {
-        let message = message.to_ascii_lowercase();
-        ["requires more credits", "insufficient credits"]
-            .iter()
-            .any(|needle| message.contains(needle))
-    }
-
-    pub(crate) fn with_code(mut self, code: Option<&str>) -> Self {
-        let Some(code) = code else {
-            return self;
-        };
-        if Self::is_quota_code(code) {
-            self.0.retryable = false;
-            self.0.class = FailureClass::OutOfCredits;
-            return self;
-        }
-        match code {
-            "context_length_exceeded" => self.0.class = FailureClass::ContextLengthExceeded,
-            "content_policy_violation" | "content_filter" => {
-                self.0.class = FailureClass::ContentPolicy;
-            }
-            "authentication_error"
-            | "permission_error"
-            | "invalid_api_key"
-            | "expired_secret_key" => {
-                self.0.class = FailureClass::Authentication;
-            }
-            "invalid_request_error" if self.0.class == FailureClass::Other => {
-                self.0.class = FailureClass::InvalidRequest;
-            }
-            "rate_limit_error" | "rate_limit_exceeded" => {
-                self.0.class = FailureClass::RateLimited;
-                self.0.retryable = true;
-            }
-            "overloaded_error" | "server_error" => {
-                self.0.class = FailureClass::Transient;
-                self.0.retryable = true;
-            }
-            _ => {}
+    pub(crate) fn with_class(mut self, class: FailureClass) -> Self {
+        if self.0.class != class {
+            self.0.class = class;
+            self.0.retryable = matches!(
+                class,
+                FailureClass::RateLimited
+                    | FailureClass::Transient
+                    | FailureClass::StreamInterrupted
+            );
         }
         self
     }
 
-    pub(crate) fn is_quota_code(code: &str) -> bool {
-        matches!(
-            code,
-            "insufficient_quota"
-                | "quota_exceeded"
-                | "billing_hard_limit_reached"
-                | "billing_not_active"
-                | "usage_limit_reached"
-                | "credit_limit_exceeded"
-        )
+    pub(crate) fn with_request_id(mut self, id: Option<String>) -> Self {
+        if id.is_some() {
+            self.0.request_id = id;
+        }
+        self
+    }
+
+    /// Upstream correlation identifier, when returned with a failed request.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.0.request_id.as_deref()
     }
 
     /// Returns the provider's HTTP status code, when one was received.
@@ -530,30 +494,4 @@ pub(crate) fn preview_json(value: &serde_json::Value) -> String {
 
 pub(crate) fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
     value.split_at(value.floor_char_boundary(max_bytes)).0
-}
-
-#[cfg(test)]
-mod provider_error_tests {
-    use super::*;
-
-    #[test]
-    fn provider_error_with_code_marks_transient_and_rate_limited_retryable() {
-        let rate = ProviderError::new("slow down").with_code(Some("rate_limit_error"));
-        assert!(rate.is_retryable(), "rate_limit_error should be retryable");
-        assert_eq!(rate.class(), FailureClass::RateLimited);
-
-        let overloaded = ProviderError::new("busy").with_code(Some("overloaded_error"));
-        assert!(
-            overloaded.is_retryable(),
-            "overloaded_error should be retryable"
-        );
-        assert_eq!(overloaded.class(), FailureClass::Transient);
-
-        let quota = ProviderError::retryable("quota").with_code(Some("insufficient_quota"));
-        assert!(
-            !quota.is_retryable(),
-            "insufficient_quota must not be retryable"
-        );
-        assert_eq!(quota.class(), FailureClass::OutOfCredits);
-    }
 }

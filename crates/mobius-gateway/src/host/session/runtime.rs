@@ -260,7 +260,7 @@ impl HostState {
                     let _mutation = self.begin_session_mutation()?;
                     if matches!(
                         submission.submission().op,
-                        Op::Message { .. } | Op::CapabilityCommand { .. }
+                        Op::Message { .. } | Op::CapabilityCommand { .. } | Op::RetryReply { .. }
                     ) {
                         self.bind_bot().await?;
                     }

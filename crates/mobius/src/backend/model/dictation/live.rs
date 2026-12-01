@@ -57,7 +57,7 @@ impl DictationProvider {
             &headers,
         )
         .await
-        .map_err(connect_error)?;
+        .map_err(|error| connect_error(error, self.error_mapping))?;
         let transcription = match language {
             Some(lang) => json!({ "model": model, "languages": [lang] }),
             None => json!({ "model": model }),
@@ -114,7 +114,7 @@ impl DictationProvider {
                                 }
                                 "error" | "conversation.item.input_audio_transcription.failed" => {
                                     let detail = serde_json::from_str(&frame)?;
-                                    return Err(Error::Provider(responses::response_provider_error(&detail, None)));
+                                    return Err(Error::Provider(responses::mapped_response_error(&detail, None, self.error_mapping)));
                                 }
                                 _ => {}
                             }
@@ -160,10 +160,10 @@ async fn send(socket: &mut ModelWebSocket, event: Value, limit: Duration) -> Res
         .map_err(|_error| Error::Provider("live dictation write failed".into()))
 }
 
-fn connect_error(error: WebSocketConnectError) -> Error {
+fn connect_error(error: WebSocketConnectError, mapping: transport::ErrorMapping) -> Error {
     match error {
         WebSocketConnectError::Unauthorized(reply) | WebSocketConnectError::Http(reply) => {
-            Error::Provider(transport::handshake_error("dictation", &reply))
+            Error::Provider(transport::handshake_error("dictation", &reply, mapping))
         }
         WebSocketConnectError::Other(error) => error,
         WebSocketConnectError::InvalidHeader(message) => Error::Invalid(message),

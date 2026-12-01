@@ -450,7 +450,7 @@ impl ActiveTurnRouter<'_> {
                 route_submission_result(self.router.events, id, result, pending_messages, messages)
                     .await
             }
-            Op::SetModel { .. } | Op::ResumeSession { .. } => {
+            Op::RetryReply { .. } | Op::SetModel { .. } | Op::ResumeSession { .. } => {
                 warn(
                     self.router.events,
                     id,

@@ -14,6 +14,27 @@ use super::SessionFileReference;
 use super::WebSearchAction;
 use super::required_option;
 
+/// Identifies the safe retry offered by this specific failed model request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyRetry {
+    /// Model selected for this attempt.
+    pub model: Arc<str>,
+    /// User turn containing this model step.
+    pub turn_id: Arc<str>,
+    /// Unique model attempt to claim.
+    pub step_id: Arc<str>,
+    /// Submission that produced the error.
+    pub submission_id: Arc<str>,
+    /// Registered model route that produced the error.
+    pub route: Arc<str>,
+    /// Failed step which this manual attempt retried.
+    pub retry_of: Option<Arc<str>>,
+    /// HTTP status, if provided.
+    pub status: Option<u16>,
+    /// Upstream correlation identifier, when supplied.
+    pub request_id: Option<Arc<str>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Data for error event.
 pub struct ErrorEvent {
@@ -27,6 +48,9 @@ pub struct ErrorEvent {
     pub status: Option<u16>,
     /// The retry after.
     pub retry_after: Option<String>,
+    /// Manual recovery offered by the actor for this failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_retry: Option<Arc<ReplyRetry>>,
     /// Why a model provider call failed, when it did; frontends explain it from this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<crate::FailureClass>,
@@ -69,6 +93,7 @@ impl ErrorEvent {
             retryable,
             status,
             retry_after,
+            reply_retry: None,
             failure: error.failure(),
         }
     }

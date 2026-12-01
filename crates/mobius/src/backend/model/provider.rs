@@ -578,6 +578,7 @@ pub struct ProviderDefinition {
     native_custom_endpoints: bool,
     credentialless_endpoints: bool,
     builder: ProviderBuilder,
+    pub(super) error_mapping: super::transport::ErrorMapping,
     pub(super) replay_reasoning_field: Option<&'static str>,
     pub(super) web_search_type: Option<&'static str>,
     pub(super) decisions_path: Option<&'static str>,
@@ -611,6 +612,7 @@ impl ProviderDefinition {
         builder: ProviderBuilder,
     ) -> Self {
         Self {
+            error_mapping: super::openai::classify_error,
             replay_reasoning_field: None,
             web_search_type: metadata.web_search_type.as_deref(),
             decisions_path: metadata.decisions_path.as_deref(),
@@ -643,6 +645,14 @@ impl ProviderDefinition {
             credentialless_endpoints: false,
             builder,
         }
+    }
+
+    pub(super) const fn with_error_mapping(
+        mut self,
+        mapping: super::transport::ErrorMapping,
+    ) -> Self {
+        self.error_mapping = mapping;
+        self
     }
 
     /// Marks a provider whose model transport accepts native image input.

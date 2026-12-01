@@ -71,21 +71,7 @@ impl LiveCheckpoint {
 
 impl Runner {
     pub(super) async fn run(&mut self, mut inbox: SubmissionInbox) -> Result<()> {
-        self.stop_resumed_turn_at_session_start().await?;
-        if let Some(pending) = self.state.pending_approval.as_ref().map(Arc::clone) {
-            if let Err(error) = self.resume_pending(&mut inbox, &pending).await {
-                self.fail_turn(&pending.submission_id, error).await?;
-            }
-        } else if let Some(active) = self.state.active_execution.as_ref() {
-            let submission_id = Arc::clone(&active.submission_id);
-            let turn_id = Arc::clone(&active.turn_id);
-            if let Err(error) = self
-                .continue_turn(&mut inbox, &submission_id, &turn_id)
-                .await
-            {
-                self.fail_turn(&submission_id, error).await?;
-            }
-        }
+        self.restore_active_turn(&mut inbox).await?;
         loop {
             if let Some(message) = self
                 .config
@@ -161,11 +147,31 @@ impl Runner {
                 Op::SetModel { route } => {
                     self.set_model(submission.id, route).await?;
                 }
+                Op::RetryReply { step_id } => {
+                    self.retry_reply(&mut inbox, submission.id, &step_id)
+                        .await?;
+                }
                 Op::ResumeSession { session_id } => {
                     self.request_resume(submission.id, session_id).await?;
                 }
             }
         }
+    }
+
+    async fn restore_active_turn(&mut self, inbox: &mut SubmissionInbox) -> Result<()> {
+        self.stop_resumed_turn_at_session_start().await?;
+        if let Some(pending) = self.state.pending_approval.as_ref().map(Arc::clone) {
+            if let Err(error) = self.resume_pending(inbox, &pending).await {
+                self.fail_turn(&pending.submission_id, error).await?;
+            }
+        } else if let Some(active) = self.state.active_execution.as_ref() {
+            let submission_id = Arc::clone(&active.submission_id);
+            let turn_id = Arc::clone(&active.turn_id);
+            if let Err(error) = self.continue_turn(inbox, &submission_id, &turn_id).await {
+                self.fail_turn(&submission_id, error).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn set_model(&mut self, submission_id: Arc<str>, route: String) -> Result<()> {

@@ -478,6 +478,10 @@ async fn streaming_tool_error_or_mismatch_does_not_retry_and_records_unknown_res
             .await
             .expect("load checkpoint")
             .expect("saved checkpoint");
+        assert!(
+            saved.failed_reply.is_none(),
+            "an uncertain tool outcome cannot be retried"
+        );
         assert_eq!(
             canonical_tool_items(&saved.context),
             [

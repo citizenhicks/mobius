@@ -23,6 +23,7 @@ pub(super) fn provider() -> ProviderDefinition {
         None,
         build_provider,
     )
+    .with_error_mapping(classify_error)
     .with_image_input()
     .with_image_generation()
     .with_credentialless_endpoints()
@@ -41,6 +42,7 @@ fn build_provider(
         config.http,
         config.transport,
     )?
+    .with_error_mapping(provider().error_mapping)
     .with_web_search_event_type(
         MANIFEST
             .web_search_type
@@ -73,4 +75,174 @@ fn build_provider(
         }
     };
     Ok(Arc::new(provider))
+}
+
+/// Router policy rejections use a numeric 403 code and a rule-specific message.
+fn classify_error(
+    error: crate::ProviderError,
+    fields: super::transport::ErrorFields<'_>,
+) -> crate::ProviderError {
+    use crate::FailureClass::*;
+    // Router guardrails can reject before an upstream model supplies a typed error.
+    let forbidden = error.status().map(u64::from).or(fields.numeric_code) == Some(403);
+    if forbidden
+        && (fields.message.is_some_and(|text| {
+            text.starts_with("Request blocked by content filter:")
+                || text.starts_with("Request blocked: prompt injection patterns detected")
+        }) || fields.metadata.is_some_and(|metadata| {
+            metadata
+                .get("flagged_input")
+                .is_some_and(serde_json::Value::is_string)
+                && metadata
+                    .get("reasons")
+                    .is_some_and(serde_json::Value::is_array)
+        }))
+    {
+        return error.with_class(ContentPolicy);
+    }
+    let class = match fields.error_type {
+        Some("content_policy_violation") => ContentPolicy,
+        Some("refusal" | "permission_denied") => Forbidden,
+        Some("authentication") => Authentication,
+        Some("payment_required") => OutOfCredits,
+        Some("context_length_exceeded") => ContextLengthExceeded,
+        Some("rate_limit_exceeded") => RateLimited,
+        Some("provider_overloaded" | "provider_unavailable" | "server" | "timeout") => Transient,
+        Some("invalid_request" | "invalid_prompt") => InvalidRequest,
+        _ => return super::openai::classify_error(error, fields),
+    };
+    error.with_class(class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FailureClass;
+    use crate::backend::model::transport::http_provider_error;
+
+    #[tokio::test]
+    async fn selecting_chat_completions_preserves_the_router_policy() {
+        use super::super::endpoints::ProviderModelKind;
+        use super::super::provider::ProviderCredential;
+        use super::super::test_support::{
+            loopback_listener, model_request, read_http_request, record_events,
+        };
+        use tokio::io::AsyncWriteExt as _;
+
+        let (listener, address) = loopback_listener().await;
+        let router = provider();
+        let base = BaseUrl::new(format!("http://{address}/v1")).unwrap();
+        let endpoint = router
+            .with_group_endpoint(
+                ProviderModelKind::Language,
+                &base,
+                "chat_completions",
+                "chat/completions",
+            )
+            .unwrap();
+        let transport = super::super::ModelTransportSettings::default();
+        let model = router
+            .build(ProviderBuildConfig {
+                capability: None,
+                tool_discovery: None,
+                credential: ProviderCredential::ApiKey("fixture".into()),
+                model: "fixture-model".into(),
+                base_url: Some(endpoint),
+                reasoning_effort: None,
+                service_tier: None,
+                web_search: HostedWebSearch::Off,
+                http: transport.streaming_client().unwrap(),
+                transport,
+            })
+            .unwrap();
+        let peer = tokio::spawn(async move {
+            for (line, mime, body) in [
+                (
+                    "403 Forbidden",
+                    "application/json",
+                    r#"{"error":{"code":403,"message":"Request blocked by content filter: tool arguments"}}"#,
+                ),
+                (
+                    "200 OK",
+                    "text/event-stream",
+                    "data: {\"id\":\"gen-fixture\",\"error\":{\"code\":403,\"metadata\":{\"error_type\":\"content_policy_violation\"}}}\n\n",
+                ),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(
+                    read_http_request(&mut socket)
+                        .await
+                        .starts_with("POST /v1/chat/completions ")
+                );
+                socket.write_all(format!("HTTP/1.1 {line}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let input = [serde_json::json!({"role":"user","content":"hello"})];
+        let request = super::super::ModelRequest {
+            input: (&input).into(),
+            ..model_request()
+        };
+        for request_id in [None, Some("gen-fixture")] {
+            let Err(Error::Provider(error)) = model.respond(request, record_events().0).await
+            else {
+                panic!("expected provider rejection")
+            };
+            assert_eq!(
+                error.class(),
+                FailureClass::ContentPolicy,
+                "{request_id:?}: {error}"
+            );
+            assert_eq!(error.request_id(), request_id);
+        }
+        peer.await.unwrap();
+    }
+
+    #[test]
+    fn moderation_is_scoped_to_the_router_that_issued_the_rejection() {
+        let body = br#"{"error":{"code":403,"message":"Request blocked by content filter: Content filter redaction would produce invalid tool call arguments"}}"#;
+        let status = reqwest::StatusCode::FORBIDDEN;
+        let nested = serde_json::json!({"response": {"error": {"code": 403, "message": "Request blocked by content filter: a rule matched"}}});
+        let stream =
+            super::super::responses::mapped_response_error(&nested, None, provider().error_mapping);
+        assert_eq!(stream.class(), FailureClass::ContentPolicy);
+        assert!(!stream.is_retryable());
+        for event in [
+            serde_json::json!({"response":{"error_type":"content_policy_violation","error":{"code":"server_error"}}}),
+            serde_json::json!({"error":{"code":403,"metadata":{"error_type":"content_policy_violation"}}}),
+        ] {
+            let failure = super::super::responses::mapped_response_error(
+                &event,
+                None,
+                provider().error_mapping,
+            );
+            assert_eq!(failure.class(), FailureClass::ContentPolicy);
+            assert!(!failure.is_retryable());
+        }
+        assert_eq!(
+            http_provider_error("Responses", status, body, None, provider().error_mapping).class(),
+            FailureClass::ContentPolicy
+        );
+        assert_eq!(
+            http_provider_error(
+                "Responses",
+                status,
+                body,
+                None,
+                super::super::openai::generic_provider().error_mapping
+            )
+            .class(),
+            FailureClass::Forbidden
+        );
+        assert_eq!(
+            http_provider_error(
+                "Responses",
+                status,
+                br#"{"error":{"code":403,"message":"Account denied"}}"#,
+                None,
+                classify_error
+            )
+            .class(),
+            FailureClass::Forbidden
+        );
+    }
 }

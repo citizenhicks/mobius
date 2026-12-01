@@ -139,6 +139,9 @@ pub enum TranscriptItemContent {
         /// Why a model provider call failed, when one did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<mobius::FailureClass>,
+        /// Manual recovery offered for this specific request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_retry: Option<Arc<mobius::protocol::ReplyRetry>>,
     },
     /// Where a fork of `parent` begins: inherited history above it, the chat's own below.
     ForkPoint {

@@ -205,6 +205,16 @@ impl TranscriptReducer {
             rendered.block.text = text;
             rendered.block.format = FrontendBlockFormat::Markdown;
         }
+        // Keep provider failures as typed notices across live and replay reductions.
+        if let EventMsg::Error(error) = &event.msg
+            && (error.failure.is_some() || error.reply_retry.is_some())
+        {
+            blocks.retain(|rendered| {
+                !(rendered.capability == "agent"
+                    && rendered.block.role == FrontendBlockRole::Notice
+                    && rendered.block.text == error.message.as_ref())
+            });
+        }
         let rendered = !blocks.is_empty();
         match &event.msg {
             EventMsg::SessionConfigured(_) => self.resumed |= self.follows_turn,
@@ -229,6 +239,7 @@ impl TranscriptReducer {
             EventMsg::AssistantMessage(message) => self.assistant(&mut step, message),
             EventMsg::Error(error) if !rendered => {
                 let notice = Notice {
+                    reply_retry: error.reply_retry.as_ref(),
                     failure: error.failure,
                     ..Notice::new(FrontendTone::Error, &error.message)
                 };
@@ -682,6 +693,7 @@ impl TranscriptReducer {
             tone: notice.tone,
             text: Arc::clone(notice.text),
             failure: notice.failure,
+            reply_retry: notice.reply_retry.map(Arc::clone),
         };
         let item = self.set(step, id, 0, content);
         item.terminal |= terminal;
@@ -1600,6 +1612,7 @@ mod tests;
 struct Notice<'text> {
     tone: FrontendTone,
     text: &'text Arc<str>,
+    reply_retry: Option<&'text Arc<mobius::protocol::ReplyRetry>>,
     failure: Option<mobius::FailureClass>,
 }
 
@@ -1608,6 +1621,7 @@ impl<'text> Notice<'text> {
         Self {
             tone,
             text,
+            reply_retry: None,
             failure: None,
         }
     }

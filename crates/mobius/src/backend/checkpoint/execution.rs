@@ -25,6 +25,23 @@ pub enum ExecutionPhase {
     },
 }
 
+/// Minimal state to restart an uncommitted provider step against the existing context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedReply {
+    /// Published recovery handle.
+    pub offer: Arc<crate::protocol::ReplyRetry>,
+    /// Original model request and owning session.
+    pub step: crate::protocol::ModelStepStartedEvent,
+    /// Original author whose permissions and tool exposure must be retained.
+    pub author: Arc<MessageAuthor>,
+    /// Whether the turn was already running its stop hook.
+    pub stop_hook_active: bool,
+    /// Active context identity at failure.
+    pub context_epoch: u64,
+    /// Active context length at failure.
+    pub context_count: usize,
+}
+
 /// Mutable state for the user turn currently running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveExecution {
@@ -47,6 +64,9 @@ pub struct ActiveExecution {
     /// The model step whose tools may still be executing or awaiting approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_step_id: Option<Arc<str>>,
+    /// Failed request which started this manual retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<Arc<str>>,
     /// The next model step.
     pub next_model_step: usize,
     /// The stop hook active.

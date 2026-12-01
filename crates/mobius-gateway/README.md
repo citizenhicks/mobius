@@ -328,6 +328,15 @@ A release can change either, both or neither. Check the previous released
 artifacts against the candidate, including refusal before writes for an
 incompatible store. Pre-1.0 runtimes implement only the current pair.
 
+An error notice with a `reply_retry` field advertises `retry_reply` for its specific
+failed model step. The authenticated client submits the step ID with a fresh
+submission ID. The session claims the checkpoint before starting the model.
+A subsequent failed attempt links to the previous step through `retry_of`.
+
+Pending storage break for release preparation: a released storage-1 writer with a
+strict checkpoint header cannot read a session containing the new `failed_reply`
+field. Test downgrade refusal with a saved, retryable failure before shipping.
+
 Authenticated clients may send `set_notifications` with a request ID and a `disabled` array
 containing `sessions` and/or `bots` to suppress unsolicited catalog updates. An empty array
 restores them. Preferences last for that connection; initial and recovery `ready` snapshots,

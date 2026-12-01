@@ -101,12 +101,14 @@ impl Serialize for Header<'_> {
             last_usage,
             pending_messages,
             active_execution,
+            failed_reply,
             active_model_step,
             execution_stats,
             pending_tools,
             pending_approval,
         } = self.0;
-        let mut header = serializer.serialize_struct("Checkpoint", 19)?;
+        let mut header =
+            serializer.serialize_struct("Checkpoint", 19 + usize::from(failed_reply.is_some()))?;
         header.serialize_field("session_id", session_id)?;
         header.serialize_field("session_context", session_context)?;
         header.serialize_field("metadata", metadata)?;
@@ -121,6 +123,9 @@ impl Serialize for Header<'_> {
         header.serialize_field("total_usage", total_usage)?;
         header.serialize_field("last_usage", last_usage)?;
         header.serialize_field("pending_messages", pending_messages)?;
+        if let Some(failed) = failed_reply {
+            header.serialize_field("failed_reply", failed)?;
+        }
         header.serialize_field("active_execution", active_execution)?;
         header.serialize_field("active_model_step", active_model_step)?;
         header.serialize_field("execution_stats", execution_stats)?;
@@ -150,6 +155,7 @@ pub(super) struct DecodedHeader {
     total_usage: crate::protocol::TokenUsage,
     last_usage: Option<crate::protocol::TokenUsage>,
     pending_messages: Vec<crate::backend::checkpoint::QueuedMessage>,
+    failed_reply: Option<crate::backend::checkpoint::FailedReply>,
     active_execution: Option<crate::backend::checkpoint::ActiveExecution>,
     active_model_step: Option<crate::backend::checkpoint::ActiveModelStep>,
     execution_stats: crate::backend::checkpoint::ExecutionStats,
@@ -180,6 +186,7 @@ impl DecodedHeader {
             total_usage: self.total_usage,
             last_usage: self.last_usage,
             pending_messages: self.pending_messages,
+            failed_reply: self.failed_reply,
             active_execution: self.active_execution,
             active_model_step: self.active_model_step,
             execution_stats: self.execution_stats,

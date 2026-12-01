@@ -23,6 +23,70 @@ impl Middleware for FailFirstMessageSubmit {
 }
 
 #[tokio::test]
+async fn explicit_retry_survives_restart_and_claims_the_step_once() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let checkpoints = test_checkpoints(workspace.path());
+    let model = Arc::new(ScriptedModel::default());
+    let config = || {
+        config_with_model(
+            workspace.path(),
+            Arc::<SqliteCheckpoint>::clone(&checkpoints),
+            "retry-session",
+            "test",
+            Arc::<ScriptedModel>::clone(&model),
+        )
+    };
+    let mut first = create_agent(config()).await.expect("first agent");
+    first
+        .sender()
+        .submit(user_op("keep this input"))
+        .expect("submit");
+    let offer = collect_until_turn_end(&mut first)
+        .await
+        .into_iter()
+        .find_map(|event| match event {
+            EventMsg::Error(error) => error.reply_retry,
+            _ => None,
+        })
+        .expect("explicit retry offered");
+    drop(first);
+
+    model
+        .outputs
+        .lock()
+        .unwrap()
+        .push_back(scripted_message("recovered"));
+    let mut resumed = create_agent(config()).await.expect("restart agent");
+    let retry = || Op::RetryReply {
+        step_id: Arc::clone(&offer.step_id),
+    };
+    resumed.sender().submit(retry()).expect("retry");
+    let events = collect_until_turn_end(&mut resumed).await;
+    assert!(events.iter().any(
+        |event| matches!(event, EventMsg::TurnComplete(done) if done.turn_id == offer.turn_id)
+    ));
+    let stale = resumed.sender().submit(retry()).expect("duplicate retry");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = resumed.next_event().await.expect("agent event");
+            if event.submission_id.as_ref() == Some(&stale)
+                && matches!(event.msg, EventMsg::Warning(_))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("stale attempt rejected");
+    let inputs = model.inputs.lock().unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(
+        inputs[0], inputs[1],
+        "manual retry reuses the committed model input"
+    );
+}
+
+#[tokio::test]
 async fn failed_message_submit_leaves_the_accepted_message_for_restart() {
     let workspace = tempfile::tempdir().expect("workspace");
     let checkpoints = test_checkpoints(workspace.path());
@@ -290,6 +354,7 @@ async fn restart_recovers_streamed_calls_without_reexecuting_them() {
         failed_tool_calls: 0,
         usage: TokenUsage::default(),
         tool_step_id: None,
+        retry_of: None,
         next_model_step: 0,
         stop_hook_active: false,
         phase: crate::backend::checkpoint::ExecutionPhase::Model,

@@ -28,7 +28,7 @@ use super::provider::BaseUrl;
 use super::provider::HostedWebSearch;
 use super::provider::ProviderBuildConfig;
 use super::provider::ProviderDefinition;
-use super::transport::status_error;
+use super::transport::{ErrorFields, status_error};
 use super::usage_i64;
 use crate::BoxFuture;
 use crate::Result;
@@ -218,7 +218,7 @@ impl Anthropic {
         if response.status().is_success() {
             Ok(response)
         } else {
-            Err(status_error(response, "Anthropic").await)
+            Err(status_error(response, "Anthropic", classify_error).await)
         }
     }
 }
@@ -329,14 +329,11 @@ impl<'a> StreamState<'a> {
             }
             Some("message_stop") => self.stopped = true,
             Some("error") => {
-                let message = event
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Anthropic stream error");
-                return Err(Error::Provider(
-                    ProviderError::new(message)
-                        .with_code(super::transport::response_error_code(&event)),
-                ));
+                let fields = ErrorFields::parse(&event);
+                return Err(Error::Provider(classify_error(
+                    ProviderError::new(fields.message.unwrap_or("Anthropic stream error")),
+                    fields,
+                )));
             }
             Some("ping" | _) | None => {}
         }
@@ -1353,3 +1350,28 @@ fn build_provider(
 
 #[cfg(test)]
 mod tests;
+
+fn classify_error(error: ProviderError, fields: ErrorFields<'_>) -> ProviderError {
+    use crate::FailureClass::*;
+    let class = match fields.kind {
+        Some("overloaded_error" | "api_error") => Transient,
+        Some("rate_limit_error") => RateLimited,
+        Some("authentication_error") => Authentication,
+        Some("permission_error") => Forbidden,
+        Some("billing_error") => OutOfCredits,
+        Some("invalid_request_error") => {
+            if fields
+                .message
+                .is_some_and(|text| text.to_ascii_lowercase().contains("prompt is too long"))
+            {
+                ContextLengthExceeded
+            } else if error.class() == Other {
+                InvalidRequest
+            } else {
+                error.class()
+            }
+        }
+        _ => return error,
+    };
+    error.with_class(class)
+}

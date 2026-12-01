@@ -329,6 +329,9 @@ pub fn validate_submission(submission: &Submission) -> Result<()> {
         Op::SetModel { route } => {
             crate::validate_identifier("model route", route, crate::MAX_IDENTIFIER_BYTES)
         }
+        Op::RetryReply { step_id } => {
+            crate::validate_identifier("model step", step_id, crate::MAX_IDENTIFIER_BYTES)
+        }
         Op::ResumeSession { .. } => Ok(()),
     }
 }

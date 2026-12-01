@@ -280,6 +280,10 @@ impl MistralStream {
 }
 
 impl ChatStream for MistralStream {
+    fn state_mut(&mut self) -> &mut ChatStreamState {
+        &mut self.stream
+    }
+
     fn finish(self) -> Result<ModelOutput> {
         let (calls, usage) = self.stream.finish(MistralDialect::NAME)?;
         let end_turn = calls.is_empty();

@@ -139,6 +139,7 @@ fn quota_errors_are_terminal_while_transient_limits_remain_retryable() {
             reqwest::StatusCode::TOO_MANY_REQUESTS,
             &serde_json::to_vec(&body).expect("JSON error"),
             Some("3".into()),
+            super::super::openai::classify_error,
         );
         assert_eq!(error.is_retryable(), retryable);
         assert_eq!(error.status(), Some(429));
@@ -195,6 +196,7 @@ fn provider_failures_are_classified_by_status_code_and_message() {
             reqwest::StatusCode::from_u16(status).expect("status"),
             &serde_json::to_vec(&body).expect("JSON error"),
             None,
+            super::super::openai::classify_error,
         );
         assert_eq!(error.class(), class, "{status} {body}");
     }

@@ -27,8 +27,8 @@ use super::super::responses::CompletedResponse;
 use super::super::responses::ResponsesStream;
 use super::super::responses::StreamStep;
 use super::super::responses::response_error;
+use super::super::transport::ErrorFields;
 use super::super::transport::account_stream_bytes;
-use super::super::transport::response_error_code;
 use crate::Error;
 use crate::ProviderError;
 use crate::Result;
@@ -360,9 +360,13 @@ pub(super) async fn connect(
         super::super::transport::WebSocketConnectError::Unauthorized(_) => {
             Error::Auth("WebSocket authorization was rejected".into())
         }
-        super::super::transport::WebSocketConnectError::Http(response) => Error::Provider(
-            super::super::transport::handshake_error("WebSocket", &response),
-        ),
+        super::super::transport::WebSocketConnectError::Http(response) => {
+            Error::Provider(super::super::transport::handshake_error(
+                "WebSocket",
+                &response,
+                super::super::openai::classify_error,
+            ))
+        }
         super::super::transport::WebSocketConnectError::Request(error) => socket_error(&error),
         super::super::transport::WebSocketConnectError::Transport(error) => {
             log_websocket_error("connect", &error);
@@ -457,10 +461,14 @@ pub(super) async fn read_exchange_with_timeout(
 pub(super) fn failed_exchange(event: &mut Value, output_delivered: bool) -> Result<Exchange> {
     let retry_after = response_retry_after(event);
     let event = &*event;
-    let code = response_error_code(event);
+    let fields = ErrorFields::parse(event);
+    let code = fields.code.or(fields.kind);
     let message = response_error(event);
     if event.get("status").and_then(Value::as_u64) == Some(402)
-        || code.is_some_and(ProviderError::is_quota_code)
+        || [fields.code, fields.kind]
+            .into_iter()
+            .flatten()
+            .any(super::super::openai::is_quota_code)
     {
         return Err(Error::Provider(
             super::super::responses::response_provider_error(event, retry_after),

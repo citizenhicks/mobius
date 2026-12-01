@@ -96,7 +96,13 @@ impl Runner {
         else {
             return Err(error);
         };
-        let event = ErrorEvent::from_error(&error);
+        let mut event = ErrorEvent::from_error(&error);
+        event.reply_retry = self
+            .state
+            .failed_reply
+            .as_ref()
+            .filter(|failed| failed.offer.submission_id == *submission_id)
+            .map(|failed| Arc::clone(&failed.offer));
         let message = match &error {
             Error::Stopped(reason) if reason == FRONTEND_DISCONNECTED_REASON => {
                 FRONTEND_DISCONNECTED_REASON.into()
@@ -280,6 +286,67 @@ impl Runner {
         Ok(())
     }
 
+    pub(super) async fn retry_reply(
+        &mut self,
+        inbox: &mut SubmissionInbox,
+        submission_id: Arc<str>,
+        step_id: &str,
+    ) -> Result<()> {
+        let Some(failed) = self.state.failed_reply.as_ref().filter(|failed| {
+            failed.offer.step_id.as_ref() == step_id
+                && failed.offer.route == self.runtime.model_route
+                && failed.step.session_id == self.state.session_id
+                && failed.context_epoch == self.state.context_epoch
+                && failed.context_count == self.state.context.len()
+        }) else {
+            return self
+                .emit(
+                    submission_id,
+                    EventMsg::Warning(crate::protocol::WarningEvent {
+                        message: "This reply is no longer available to retry.".into(),
+                    }),
+                )
+                .await;
+        };
+        let previous = super::LiveCheckpoint(Arc::clone(&self.state.0));
+        let turn_id = Arc::clone(&failed.step.turn_id);
+        let retry_of = Arc::clone(&failed.offer.step_id);
+        let next_step = failed.step.step_index;
+        let stop_hook = failed.stop_hook_active;
+        self.begin_turn(
+            &submission_id,
+            Arc::clone(&turn_id),
+            Arc::clone(&failed.author),
+        )?;
+        let active = self
+            .state
+            .make_mut()
+            .active_execution
+            .as_mut()
+            .ok_or_else(|| Error::Checkpoint("missing retry execution".into()))?;
+        active.retry_of = Some(retry_of);
+        active.next_model_step = next_step;
+        active.stop_hook_active = stop_hook;
+        let started = turn_event(
+            &submission_id,
+            EventMsg::TurnStarted(TurnStartedEvent {
+                idle: false,
+                turn_id: Arc::clone(&turn_id),
+                model_context_window: Some(self.config.context_window),
+            }),
+        );
+        if let Err(error) = self.persist_with_events(vec![started], None).await {
+            self.state = previous;
+            return Err(error);
+        }
+        drop(previous);
+        self.turn_end_turn_id = None;
+        if let Err(error) = self.continue_turn(inbox, &submission_id, &turn_id).await {
+            self.fail_turn(&submission_id, error).await?;
+        }
+        Ok(())
+    }
+
     fn begin_turn(
         &mut self,
         submission_id: &Arc<str>,
@@ -291,6 +358,7 @@ impl Runner {
                 "cannot start a turn while another execution is active".into(),
             ));
         }
+        self.state.make_mut().failed_reply = None;
         self.state.make_mut().active_execution = Some(ActiveExecution {
             submission_id: Arc::clone(submission_id),
             author,
@@ -301,6 +369,7 @@ impl Runner {
             failed_tool_calls: 0,
             usage: crate::protocol::TokenUsage::default(),
             tool_step_id: None,
+            retry_of: None,
             next_model_step: 0,
             stop_hook_active: false,
             phase: ExecutionPhase::Model,

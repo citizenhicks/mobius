@@ -38,6 +38,7 @@ async fn credentialless_post_uses_custom_path_and_omits_authorization() {
         b"{}".to_vec(),
         "Kimi",
         None,
+        super::super::openai::classify_error,
     )
     .await
     .expect("credentialless request");
