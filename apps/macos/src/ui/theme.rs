@@ -77,17 +77,65 @@ impl Accent {
         self.rgb().into()
     }
 
+    /// The colour in the palette on screen.
     pub(crate) fn rgb(self) -> Rgba {
-        match self {
-            Self::Blue => color(0.369, 0.506, 0.675),
-            Self::Teal => color(0.561, 0.737, 0.733),
-            Self::Green => color(0.639, 0.745, 0.549),
-            Self::Yellow => color(0.922, 0.796, 0.545),
-            Self::Orange => color(0.816, 0.529, 0.439),
-            Self::Red => color(0.749, 0.380, 0.416),
-            Self::Purple => color(0.706, 0.557, 0.678),
+        self.rgb_in(TintPalette::current())
+    }
+
+    pub(crate) fn rgb_in(self, palette: TintPalette) -> Rgba {
+        match (palette, self) {
+            (TintPalette::Nord, Self::Blue) => color(0.369, 0.506, 0.675),
+            (TintPalette::Nord, Self::Teal) => color(0.561, 0.737, 0.733),
+            (TintPalette::Nord, Self::Green) => color(0.639, 0.745, 0.549),
+            (TintPalette::Nord, Self::Yellow) => color(0.922, 0.796, 0.545),
+            (TintPalette::Nord, Self::Orange) => color(0.816, 0.529, 0.439),
+            (TintPalette::Nord, Self::Red) => color(0.749, 0.380, 0.416),
+            (TintPalette::Nord, Self::Purple) => color(0.706, 0.557, 0.678),
             // A soft off-white (nord4): pure white glares on faces and dark surfaces.
-            Self::White => rgb(0xd8_de_e9),
+            (TintPalette::Nord, Self::White) => rgb(0xd8_de_e9),
+            (TintPalette::Vivid, Self::Blue) => rgb(0x2f_7b_ff),
+            (TintPalette::Vivid, Self::Teal) => rgb(0x12_c8_b4),
+            (TintPalette::Vivid, Self::Green) => rgb(0x3c_cb_5a),
+            (TintPalette::Vivid, Self::Yellow) => rgb(0xff_c2_1a),
+            (TintPalette::Vivid, Self::Orange) => rgb(0xff_7a_1a),
+            (TintPalette::Vivid, Self::Red) => rgb(0xf2_3b_2f),
+            (TintPalette::Vivid, Self::Purple) => rgb(0x8b_3d_f0),
+            (TintPalette::Vivid, Self::White) => rgb(0xe9_ec_f4),
+        }
+    }
+}
+
+/// Which hues the eight tints take: the soft Nord ones, or brighter ones.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TintPalette {
+    Nord,
+    #[default]
+    #[serde(other)]
+    Vivid,
+}
+
+thread_local! {
+    // GPUI has one UI thread. Tints are read where there is no App context, as the font
+    // set is; Preferences::palette owns it.
+    static TINT_PALETTE: std::cell::Cell<TintPalette> = const { std::cell::Cell::new(TintPalette::Vivid) };
+}
+
+impl TintPalette {
+    pub const ALL: [Self; 2] = [Self::Nord, Self::Vivid];
+
+    pub fn current() -> Self {
+        TINT_PALETTE.get()
+    }
+
+    pub(in crate::ui) fn install(self) {
+        TINT_PALETTE.set(self);
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nord => "Nord",
+            Self::Vivid => "Vivid",
         }
     }
 }
@@ -289,11 +337,13 @@ impl Palette {
             text,
         } = Neutrals::new(is_dark, colors);
         let panel: Hsla = panel.into();
-        let (accent_fill, accent_soft) = if tint == Accent::Blue {
-            (fill.into(), soft.into())
-        } else {
-            tinted_fills(hue, tint, is_dark, panel)
-        };
+        // The tuned fills are the Nord blue's; any other hue takes the general mix.
+        let (accent_fill, accent_soft) =
+            if tint == Accent::Blue && TintPalette::current() == TintPalette::Nord {
+                (fill.into(), soft.into())
+            } else {
+                tinted_fills(hue, tint, is_dark, panel)
+            };
         let muted: Hsla = muted.into();
         let line: Hsla = line.into();
         let interface_accent: Hsla = hue

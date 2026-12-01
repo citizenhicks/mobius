@@ -1,4 +1,4 @@
-//! Mood glyphs, beat ranges, brows and blush.
+//! Moods: the eyes each one draws and its beat range.
 
 use std::ops::Range;
 
@@ -16,15 +16,15 @@ pub(crate) enum BotMood {
 }
 
 impl BotMood {
-    pub(super) fn eyes(self) -> &'static str {
+    /// Left and right eye.
+    pub(super) fn eyes(self) -> [Eye; 2] {
         match self {
-            Self::Idle | Self::Watching => "o o",
-            Self::Listening => "O O",
-            Self::Thinking => "- -",
-            Self::Happy => "^ ^",
-            Self::Dizzy => "+ +",
-            Self::Wink => "o -",
-            Self::Sleepy => "u u",
+            Self::Idle | Self::Watching | Self::Thinking => [Eye::Oval; 2],
+            Self::Listening => [Eye::Round; 2],
+            Self::Happy => [Eye::Up; 2],
+            Self::Dizzy => [Eye::Cross; 2],
+            Self::Wink => [Eye::Oval, Eye::Up],
+            Self::Sleepy => [Eye::Down; 2],
         }
     }
 
@@ -41,47 +41,29 @@ impl BotMood {
     pub(super) fn blinks(self) -> bool {
         matches!(self, Self::Idle | Self::Watching)
     }
-
-    /// BotFace.swift `brows`: the same table on both platforms.
-    pub(super) fn brows(self) -> Brows {
-        let (lift, slope, skew, blush) = match self {
-            Self::Idle => (0., 0., 0., 0.22),
-            Self::Watching => (-0.08, -0.05, 0., 0.18),
-            Self::Listening => (-0.2, -0.1, 0., 0.2),
-            Self::Thinking => (0.05, 0.3, 0., 0.12),
-            Self::Happy => (-0.15, -0.15, 0., 0.55),
-            Self::Dizzy => (-0.05, 0.1, -0.18, 0.3),
-            Self::Wink => (-0.05, 0., -0.12, 0.5),
-            Self::Sleepy => (0.1, -0.3, 0., 0.25),
-        };
-        Brows {
-            lift,
-            slope,
-            skew,
-            blush,
-        }
-    }
 }
 
-/// Brows and blush for a mood, in eye-glyph sizes: `lift` moves both brows down,
-/// `slope` drops their inner ends, `skew` raises the left brow over the right, and
-/// `blush` is the cheeks' opacity.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Brows {
-    pub(super) lift: f32,
-    pub(super) slope: f32,
-    pub(super) skew: f32,
-    pub(super) blush: f32,
+/// One drawn eye: a tall oval at rest, round when listening, an arc up or down, a
+/// cross, or the oval shut for a blink.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Eye {
+    Oval,
+    Round,
+    Up,
+    Down,
+    Cross,
+    Shut,
 }
 
-impl Brows {
-    pub(super) fn lerp(self, to: Self, t: f32) -> Self {
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        Self {
-            lift: mix(self.lift, to.lift),
-            slope: mix(self.slope, to.slope),
-            skew: mix(self.skew, to.skew),
-            blush: mix(self.blush, to.blush),
+impl Eye {
+    /// The eye's number in the renderer; a shut eye is the oval, squashed by the blink.
+    pub(super) fn drawing(self) -> f32 {
+        match self {
+            Self::Oval | Self::Shut => 0.,
+            Self::Round => 1.,
+            Self::Up => 2.,
+            Self::Down => 3.,
+            Self::Cross => 4.,
         }
     }
 }

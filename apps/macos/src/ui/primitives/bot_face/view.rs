@@ -1,16 +1,18 @@
 //! The lively face: an entity that beats, blinks and winks, turning its glide without
 //! rendering and rendering only when its eyes or mood change.
 
-use super::draw::{DETAIL, Eyes, clock, face, moving_face};
-use super::mood::BotMood;
+use super::draw::{DETAIL, clock, face, moving_face};
+use super::mood::{BotMood, Eye};
 use super::pose::{Course, Glide, Live, MOOD_SPRING, POSE_SPRING, Pose, Spring, between};
 use crate::numeric::ToFloat;
 use crate::ui::primitives::controls::palette;
 use crate::ui::primitives::{FontSet, motion};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, Motion,
-    MotionExt as _, MotionFrame, MouseButton, ParentElement, Pixels, Render, SharedString, Styled,
-    Subscription, Task, Window, div, point,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, FontWeight,
+    Hsla, InteractiveElement, IntoElement, Motion, MotionExt as _, MotionFrame, MouseButton,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, point,
 };
 use mobius_gateway::wire::BotShape;
 use std::time::{Duration, Instant};
@@ -18,6 +20,9 @@ use std::time::{Duration, Instant};
 /// Seconds a z drifts, and between one z and the next.
 const Z_LIFE: f32 = 2.4;
 const Z_GAP: f32 = 0.8;
+
+/// A drag that turns the face it started on.
+struct Spin(EntityId);
 
 /// A face that moves like SwiftUI's; see the module note on cost.
 pub(crate) struct BotFaceView {
@@ -29,8 +34,10 @@ pub(crate) struct BotFaceView {
     live: Live,
     blinking: bool,
     winking: bool,
+    /// Where a drag began and the spin it began from, while the face is turned by hand.
+    drag: Option<(Point<Pixels>, Point<f32>)>,
     beat: Option<Task<()>>,
-    /// Cogs turn and z's drift counting from here.
+    /// The z's drift counting from here.
     since: Instant,
     _activation: Subscription,
 }
@@ -53,6 +60,7 @@ pub(crate) fn lively_face(
         live: Live::new(Glide::still(Pose::resting(mood))),
         blinking: false,
         winking: false,
+        drag: None,
         beat: None,
         since: Instant::now(),
         _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -109,7 +117,7 @@ impl BotFaceView {
     /// One beat task per mood, as BotFace.swift's loop: spring to a new pose, hold for
     /// the mood's beat, and now and then blink before the next pose.
     fn ensure_beat(&mut self, window: &Window, cx: &Context<Self>) {
-        if self.beat.is_some() || !motion::is_animating(window, cx) {
+        if self.beat.is_some() || self.drag.is_some() || !motion::is_animating(window, cx) {
             return;
         }
         let mood = self.shown_mood();
@@ -194,10 +202,10 @@ impl Render for BotFaceView {
         }
         let mood = self.shown_mood();
         let ambient = (animating && self.size >= DETAIL).then_some(self.since);
-        let eyes = match mood {
-            _ if self.blinking => Eyes::Glyphs("- -"),
-            BotMood::Thinking if self.size >= DETAIL => Eyes::Cogs(ambient),
-            mood => Eyes::Glyphs(mood.eyes()),
+        let eyes = if self.blinking {
+            [Eye::Shut; 2]
+        } else {
+            mood.eyes()
         };
         let zs = ambient
             .filter(|_| mood == BotMood::Sleepy)
@@ -213,6 +221,11 @@ impl Render for BotFaceView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|face, _, _, cx| {
+                    // A click is one full turn: the pose starts a turn behind and the
+                    // next beat springs it back to face front.
+                    let mut pose = face.live.glide.get().at(Instant::now());
+                    pose.spin.x -= std::f32::consts::TAU;
+                    face.live.set(Glide::still(pose));
                     face.winking = true;
                     face.beat = None;
                     cx.notify();
@@ -229,6 +242,53 @@ impl Render for BotFaceView {
                     .detach();
                 }),
             );
+        let me = cx.entity_id();
+        let face = face
+            .when(self.size >= DETAIL, |face| {
+                face.on_drag(Spin(me), |_, _, _, cx| cx.new(|_| Empty))
+                    .on_drag_move(cx.listener(|face, moved: &DragMoveEvent<Spin>, _, cx| {
+                        if moved.drag(cx).0 == cx.entity_id() {
+                            face.turn_to(moved.event.position, cx);
+                        }
+                    }))
+            })
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|face, _: &MouseUpEvent, _, cx| face.release(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|face, _: &MouseUpEvent, _, cx| face.release(cx)),
+            );
         moving_face(face, self.size, &course)
+    }
+}
+
+impl BotFaceView {
+    /// Turns the body under the pointer: a face width is half a turn.
+    fn turn_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let mut pose = self.live.glide.get().at(Instant::now());
+        let (from, spin) = *self.drag.get_or_insert((at, pose.spin));
+        let half_turn = std::f32::consts::PI;
+        pose.spin = point(
+            spin.x + (at.x - from.x) / self.size * half_turn,
+            (spin.y + (at.y - from.y) / self.size * half_turn).clamp(-1.2, 1.2),
+        );
+        self.beat = None;
+        self.live.set(Glide::still(pose));
+        cx.notify();
+    }
+
+    /// Lets go of a turned body: the next beat swings it to face front the shorter way.
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_none() {
+            return;
+        }
+        let mut pose = self.live.glide.get().at(Instant::now());
+        let turn = std::f32::consts::TAU;
+        pose.spin.x -= (pose.spin.x / turn).round() * turn;
+        self.live.set(Glide::still(pose));
+        self.beat = None;
+        cx.notify();
     }
 }

@@ -2,7 +2,7 @@
 //! drawn face follows, still or live.
 
 use super::draw::DETAIL;
-use super::mood::{BotMood, Brows};
+use super::mood::BotMood;
 use crate::numeric::ToFloat;
 use crate::ui::primitives::motion;
 use gpui::{AnyElement, IntoElement, Motion, MotionExt as _, MotionFrame, Pixels, Point, point};
@@ -18,7 +18,7 @@ pub(super) struct Spring {
     bounce: f32,
 }
 
-/// SwiftUI pose, mood and cog springs, in seconds.
+/// SwiftUI pose and mood springs, in seconds.
 pub(super) const POSE_SPRING: Spring = Spring {
     duration: 0.45,
     bounce: 0.4,
@@ -27,18 +27,15 @@ pub(super) const MOOD_SPRING: Spring = Spring {
     duration: 0.35,
     bounce: 0.5,
 };
-const COG_SPRING: Spring = Spring {
-    duration: 0.3,
-    bounce: 0.3,
-};
-const COG_TICK: f32 = 0.6;
 
 /// Offsets are fractions of the face size so every size moves alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Pose {
     pub(super) head: Point<f32>,
     pub(super) gaze: Point<f32>,
-    pub(super) brows: Brows,
+    /// Extra turn from a drag or a click, in radians: right and down are positive. Every
+    /// pose a beat picks has none, so a turned body swings back to face front.
+    pub(super) spin: Point<f32>,
 }
 
 impl Pose {
@@ -56,7 +53,7 @@ impl Pose {
         Self {
             head: point(0., if mood == BotMood::Sleepy { 0.04 } else { 0. }),
             gaze: point(0., gaze),
-            brows: mood.brows(),
+            spin: point(0., 0.),
         }
     }
 
@@ -65,7 +62,7 @@ impl Pose {
         let mut pose = Self {
             head: point(between(-0.04..0.04), between(-0.03..0.03)),
             gaze: point(between(-0.2..0.2), between(-0.08..0.08)),
-            brows: mood.brows(),
+            spin: point(0., 0.),
         };
         match mood {
             BotMood::Idle => {}
@@ -94,7 +91,7 @@ impl Pose {
         Self {
             head: point(mix(self.head.x, to.head.x), mix(self.head.y, to.head.y)),
             gaze: point(mix(self.gaze.x, to.gaze.x), mix(self.gaze.y, to.gaze.y)),
-            brows: self.brows.lerp(to.brows, t),
+            spin: point(mix(self.spin.x, to.spin.x), mix(self.spin.y, to.spin.y)),
         }
     }
 }
@@ -117,13 +114,6 @@ impl Spring {
         1. - (-zeta * omega * t).exp()
             * ((damped * t).cos() + zeta * omega / damped * (damped * t).sin())
     }
-}
-
-/// A thinking cog's turn after `clock` seconds: one tooth (an eighth of a turn) per
-/// tick, snapping with a small mechanical overshoot.
-pub(super) fn cog_turn(clock: f32) -> f32 {
-    let ticks = (clock / COG_TICK).floor();
-    (ticks + COG_SPRING.at(clock - ticks * COG_TICK)) * std::f32::consts::FRAC_PI_4
 }
 
 /// A pose change in progress: `from` springs to `to` from `start`, as SwiftUI's

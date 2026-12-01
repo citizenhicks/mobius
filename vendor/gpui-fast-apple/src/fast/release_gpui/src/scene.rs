@@ -1546,4 +1546,5 @@ pub struct MotionTransform {
     pub reveal_edge: f32,
     /// Zero when the motion has no reveal.
     pub reveal_feather: f32,
+    pub custom: [f32; 2],
 }

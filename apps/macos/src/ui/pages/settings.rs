@@ -5,8 +5,10 @@ use super::*;
 use crate::host::platform::{
     DesktopPermission, DictationModel, FoundationStatus, PermissionStatus,
 };
-use crate::numeric::Saturating;
+use crate::numeric::{Saturating, ToFloat};
+use crate::ui::theme::TintPalette;
 use crate::ui::transcript::TurnMotion;
+use gpui::{Motion, MotionExt as _, MotionFrame};
 use gpui_component::button::ButtonCustomVariant;
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::text::TextView;
@@ -108,6 +110,179 @@ fn theme_preview(p: &Palette) -> Div {
         )
 }
 
+/// One choice of a picture picker: its drawing in a tile ringed with the accent when chosen.
+fn picture_tile(label: &'static str, chosen: bool, p: &Palette, cx: &App) -> Button {
+    Button::new(label)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .hover(p.hover)
+                .active(p.pressed),
+        )
+        .flex_1()
+        .h(height::REGULAR * 2.)
+        .p(space::XS)
+        .border_2()
+        .border_color(if chosen {
+            p.accent
+        } else {
+            transparent_black()
+        })
+        .toggled(chosen)
+        .accessibility_label(label)
+        .tooltip(label)
+}
+
+/// The row of tiles a picture picker lays its choices in.
+fn picture_tiles(id: &'static str, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .w(width::FIELD)
+        .gap(space::S)
+        .p(space::XS)
+        .tile_corners()
+        .bg(p.inset)
+}
+
+/// Four of a palette's tints overlapping, the front one with a Bot's eyes.
+fn tint_preview(tints: TintPalette, p: &Palette) -> Div {
+    let swatches = [Accent::Blue, Accent::Green, Accent::Yellow, Accent::Red];
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h_full()
+        .control_corners()
+        .bg(p.canvas)
+        .children(swatches.into_iter().enumerate().map(|(at, tint)| {
+            let front = at + 1 == swatches.len();
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(space::XS)
+                .size(glyph::ICON)
+                .when(at > 0, |swatch| swatch.ml(-space::S))
+                .pill_corners()
+                .bg(tint.rgb_in(tints))
+                .when(front, |swatch| {
+                    swatch.children((0..2).map(|_| {
+                        div()
+                            .w(space::XXS)
+                            .h(space::XS)
+                            .pill_corners()
+                            .bg(gpui::black().opacity(0.8))
+                    }))
+                })
+        }))
+}
+
+/// One loop of a sending drawing, in seconds.
+const SEND_LOOP: f64 = 3.2;
+/// A drawn reply line and the gap under it.
+const SEND_PITCH: Pixels = px(6.);
+/// How far the Glide drawing's message starts below the top.
+const SEND_DROP: Pixels = px(28.);
+const SEND_REPLIES: usize = 3;
+
+/// 0 to 1 between `from` and `to`, eased at both ends.
+fn eased(from: f32, to: f32, phase: f32) -> f32 {
+    let t = ((phase - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Where a sending drawing is in its loop at `at`, 0 to 1.
+fn send_phase(at: std::time::Instant) -> f32 {
+    (motion::seconds(at) % SEND_LOOP / SEND_LOOP).to_f32()
+}
+
+/// A tiny transcript sending one message: Follow scrolls up a line as each reply line
+/// arrives, Glide lifts the message to the top and fills the reply in below it. Still, it
+/// shows where each ends.
+fn send_preview(turn: TurnMotion, animating: bool, p: &Palette) -> Div {
+    let line = |width: f32| {
+        div()
+            .w(relative(width))
+            .h(space::XXS)
+            .flex_shrink_0()
+            .pill_corners()
+            .bg(p.muted)
+    };
+    let moving = |element: Div, sample: fn(f32) -> MotionFrame| {
+        if !animating {
+            return element.into_any_element();
+        }
+        element
+            .with_motion(Motion::new(move |at| sample(send_phase(at))).max_fps(motion::AMBIENT_FPS))
+            .into_any_element()
+    };
+    let reply = |at: usize| {
+        let line = line(if at + 1 == SEND_REPLIES { 0.5 } else { 0.8 });
+        if !animating {
+            return line.into_any_element();
+        }
+        let start = 0.38 + 0.14 * at.to_f32();
+        line.with_motion(
+            Motion::opacity(move |at| eased(start, start + 0.08, send_phase(at)))
+                .max_fps(motion::AMBIENT_FPS),
+        )
+        .into_any_element()
+    };
+    let message = div()
+        .w(relative(0.45))
+        .h(space::S)
+        .flex_shrink_0()
+        .ml_auto()
+        .control_corners()
+        .bg(p.accent);
+    let column = div()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .w_full()
+        .when(turn == TurnMotion::Follow, |column| {
+            column.child(line(0.7)).child(line(0.4))
+        })
+        .child(message)
+        .children((0..SEND_REPLIES).map(reply));
+    // Both fade out and back in where the loop starts over.
+    let column = moving(
+        column,
+        match turn {
+            TurnMotion::Follow => |phase| MotionFrame {
+                offset: point(
+                    px(0.),
+                    SEND_PITCH
+                        * (0..SEND_REPLIES)
+                            .map(|at| {
+                                let start = 0.38 + 0.14 * at.to_f32();
+                                1. - eased(start, start + 0.08, phase)
+                            })
+                            .sum::<f32>(),
+                ),
+                opacity: eased(0., 0.06, phase) * (1. - eased(0.94, 1., phase)),
+                ..MotionFrame::default()
+            },
+            TurnMotion::Glide => |phase| MotionFrame {
+                offset: point(px(0.), SEND_DROP * (1. - eased(0.1, 0.32, phase))),
+                opacity: eased(0., 0.06, phase) * (1. - eased(0.94, 1., phase)),
+                ..MotionFrame::default()
+            },
+        },
+    );
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .p(space::XS)
+        .control_corners()
+        .overflow_hidden()
+        .bg(p.canvas)
+        .child(column)
+}
+
 /// `(version, notes)` for each release, newest first, without the notes' own title.
 static RELEASE_NOTES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let mut notes: Vec<_> = ReleaseNotes::iter()
@@ -196,14 +371,21 @@ impl Workspace {
                             .control(theme),
                     )
                     .child(
+                        Row::new("tints-row", "Colours")
+                            .subtitle(
+                                "Soft Nord hues, or brighter ones, for accents, providers and Bots.",
+                            )
+                            .control(self.tint_picker(cx)),
+                    )
+                    .child(
                         Row::new("accent-row", "Accent")
                             .subtitle("Colours buttons, switches, links and selection.")
                             .control(accent),
                     )
+                    .child(self.turn_motion_row(window, cx))
                     .child(background)
                     .child(foreground)
-                    .child(Self::font_row(cx))
-                    .child(self.turn_motion_row(cx)),
+                    .child(Self::font_row(cx)),
             )
             .child(self.background_section(cx))
     }
@@ -212,66 +394,50 @@ impl Workspace {
         let p = self.palette;
         let light = Palette::new(false, self.accent, self.light_colors);
         let dark = Palette::new(true, self.accent, self.dark_colors);
-        div()
-            .id("theme")
-            .flex()
-            .w(width::FIELD)
-            .gap(space::S)
-            .p(space::XS)
-            .tile_corners()
-            .bg(p.inset)
-            .children(Appearance::ALL.map(|appearance| {
-                let preview = match appearance {
-                    Appearance::System => div()
-                        .flex()
-                        .w_full()
-                        .h_full()
-                        .control_corners()
-                        .overflow_hidden()
-                        .child(theme_preview(&light).flex_1().min_w_0())
-                        .child(theme_preview(&dark).flex_1().min_w_0()),
-                    Appearance::Light => theme_preview(&light),
-                    Appearance::Dark => theme_preview(&dark),
-                };
-                Button::new(appearance.label())
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .hover(p.hover)
-                            .active(p.pressed),
-                    )
-                    .flex_1()
-                    .h(height::REGULAR * 2.)
-                    .p(space::XS)
-                    .border_2()
-                    .border_color(if appearance == self.appearance {
-                        p.accent
-                    } else {
-                        transparent_black()
-                    })
-                    .toggled(appearance == self.appearance)
-                    .accessibility_label(appearance.label())
-                    .tooltip(appearance.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance(appearance, this.accent, cx);
-                    }))
-                    .child(preview)
-            }))
+        picture_tiles("theme", &p).children(Appearance::ALL.map(|appearance| {
+            let preview = match appearance {
+                Appearance::System => div()
+                    .flex()
+                    .w_full()
+                    .h_full()
+                    .control_corners()
+                    .overflow_hidden()
+                    .child(theme_preview(&light).flex_1().min_w_0())
+                    .child(theme_preview(&dark).flex_1().min_w_0()),
+                Appearance::Light => theme_preview(&light),
+                Appearance::Dark => theme_preview(&dark),
+            };
+            picture_tile(appearance.label(), appearance == self.appearance, &p, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_appearance(appearance, this.accent, cx);
+                }))
+                .child(preview)
+        }))
     }
 
-    fn turn_motion_row(&self, cx: &Context<Self>) -> Row {
+    fn tint_picker(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        picture_tiles("tints", &p).children(TintPalette::ALL.map(|tints| {
+            picture_tile(tints.label(), tints == self.tint_palette, &p, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_tint_palette(tints, cx);
+                }))
+                .child(tint_preview(tints, &p))
+        }))
+    }
+
+    fn turn_motion_row(&self, window: &Window, cx: &Context<Self>) -> Row {
+        let p = self.palette;
         let selected = self.turn_motion;
-        let items = TurnMotion::ALL
-            .into_iter()
-            .map(|motion| {
-                MenuChoice::new(
-                    motion.label(),
-                    motion == selected,
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_turn_motion(motion, cx);
-                    }),
-                )
-            })
-            .collect();
+        let animating = motion::is_animating(window, cx);
+        let picker =
+            picture_tiles("turn-motion-picker", &p).children(TurnMotion::ALL.map(|turn| {
+                picture_tile(turn.label(), turn == selected, &p, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_turn_motion(turn, cx);
+                    }))
+                    .child(send_preview(turn, animating, &p))
+            }));
         Row::new("turn-motion", "When you send")
             .subtitle(match selected {
                 TurnMotion::Follow => "The transcript keeps its end in view as the reply arrives.",
@@ -279,13 +445,7 @@ impl Workspace {
                     "Your message glides to the top and the reply fills in below it."
                 }
             })
-            .control(menu_select(
-                "turn-motion-picker",
-                selected.label(),
-                None,
-                items,
-                cx,
-            ))
+            .control(picker)
     }
 
     fn font_row(cx: &Context<Self>) -> Row {

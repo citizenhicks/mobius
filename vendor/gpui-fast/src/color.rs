@@ -747,6 +747,8 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    /// A soft solid lit per pixel by the Metal quad shader (Fast, macOS).
+    Blob = 4,
 }
 
 /// A color space for color interpolation.
@@ -805,6 +807,11 @@ impl std::fmt::Debug for Background {
                 "Checkerboard({:?}, {})",
                 self.solid, self.gradient_angle_or_pattern_height
             ),
+            BackgroundTag::Blob => write!(
+                f,
+                "Blob({:?}, {})",
+                self.solid, self.gradient_angle_or_pattern_height
+            ),
         }
     }
 }
@@ -843,6 +850,36 @@ pub fn checkerboard(color: impl Into<Hsla>, size: f32) -> Background {
         tag: BackgroundTag::Checkerboard,
         solid: color.into(),
         gradient_angle_or_pattern_height: size,
+        ..Default::default()
+    }
+}
+
+/// A soft solid lit per pixel in the Metal quad shader, with two eyes on its surface
+/// (macOS; other renderers draw nothing for it). `shape` numbers the solid, `turn` is its
+/// yaw and pitch in radians, `blink` scales the eyes' height, `eyes` numbers the left and
+/// right eye drawings and `eye_height` lifts them from the centre. A `Motion`'s
+/// `MotionFrame::custom` adds to `turn`, so the solid can turn without a new frame.
+pub fn blob(
+    tint: impl Into<Hsla>,
+    shape: u32,
+    turn: [f32; 2],
+    blink: f32,
+    eyes: [f32; 2],
+    eye_height: f32,
+) -> Background {
+    // Hue, saturation and lightness carry the values: alpha is scaled by opacity.
+    let stop = |h, s, l, percentage| LinearColorStop {
+        color: Hsla { h, s, l, a: 1. },
+        percentage,
+    };
+    Background {
+        tag: BackgroundTag::Blob,
+        solid: tint.into(),
+        gradient_angle_or_pattern_height: shape as f32,
+        colors: [
+            stop(turn[0], turn[1], blink, eyes[0]),
+            stop(eyes[1], eye_height, 0., 0.),
+        ],
         ..Default::default()
     }
 }
@@ -943,6 +980,7 @@ impl Background {
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
+            BackgroundTag::Blob => self.solid.is_transparent(),
         }
     }
 }

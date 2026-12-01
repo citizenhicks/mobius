@@ -1,6 +1,6 @@
 use super::backdrop::Background;
 use super::primitives::FontSet;
-use super::theme::{Accent, Appearance, Colors, Palette};
+use super::theme::{Accent, Appearance, Colors, Palette, TintPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Preferences {
     pub appearance: Appearance,
     pub accent: Accent,
+    /// The hues the tints take everywhere.
+    pub tint_palette: TintPalette,
     pub font_set: FontSet,
     /// How the transcript moves for a message the reader sends.
     pub turn_motion: super::transcript::TurnMotion,
@@ -42,6 +44,7 @@ impl Default for Preferences {
         Self {
             appearance: Appearance::default(),
             accent: Accent::default(),
+            tint_palette: TintPalette::default(),
             font_set: FontSet::default(),
             turn_motion: Default::default(),
             dark_colors: Colors::default(),
@@ -84,6 +87,7 @@ impl Preferences {
             self.light_colors
         };
         self.font_set.install();
+        self.tint_palette.install();
         Palette::new(is_dark, self.accent, colors)
     }
 
@@ -123,6 +127,20 @@ mod tests {
         assert_eq!(decoded.dark_colors, value.dark_colors);
         assert_eq!(decoded.light_colors, value.light_colors);
         assert_eq!(decoded.drafts, value.drafts);
+    }
+
+    #[test]
+    fn tint_palette_persists_and_older_files_get_the_default() {
+        let value = Preferences {
+            tint_palette: TintPalette::Nord,
+            ..Default::default()
+        };
+        let mut json = serde_json::to_value(&value).unwrap();
+        let decoded: Preferences = serde_json::from_value(json.clone()).unwrap(); // rules-allow: the value is decoded again below without the key
+        assert_eq!(decoded.tint_palette, TintPalette::Nord);
+        json.as_object_mut().unwrap().remove("tint_palette");
+        let decoded: Preferences = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.tint_palette, TintPalette::Vivid);
     }
 
     #[test]

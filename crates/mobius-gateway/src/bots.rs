@@ -557,7 +557,9 @@ impl BotStore {
             let id = Uuid::new_v4().to_string();
             let handle = next_handle(state, name, &id);
             let tint = next_appearance(&state.bots, &BOT_TINTS, |bot| bot.tint).unwrap_or_default();
-            let shape = next_appearance(&state.bots, &BotShape::ALL, |bot| bot.shape)
+            // Only the first seven: clients released before the X and pill cannot decode
+            // them, so those are assigned by a person on a client that has them.
+            let shape = next_appearance(&state.bots, &BotShape::ALL[..7], |bot| bot.shape)
                 .unwrap_or(BotShape::Circle);
             let bot = StoredBot {
                 id: id.into(),
