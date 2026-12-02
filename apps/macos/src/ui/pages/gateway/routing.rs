@@ -67,6 +67,19 @@ impl Workspace {
                 _listeners: listeners,
             });
         }
+        page.child(
+            Section::new("Agent routing")
+                .child(Group::new().children(self.auto_routing_rows("gateway-routing", cx))),
+        )
+    }
+
+    /// The gateway's dictation model, saved as it is picked.
+    pub(in crate::ui) fn dictation_page(&self, cx: &Context<Self>) -> Page {
+        let page = page("gateway-dictation", PageHeader::new("Dictation"));
+        let Some(gateway) = &self.client.state.gateway else {
+            return page;
+        };
+        let catalog = &gateway.agent_catalog;
         let selected = &catalog.dictation.selection;
         let mut shown = SharedString::default();
         let items = catalog
@@ -97,16 +110,10 @@ impl Workspace {
             .collect();
         let picker = menu_select("dictation-route", shown, None, items, cx);
         page.child(
-            Section::new("Agent routing")
-                .child(Group::new().children(self.auto_routing_rows("gateway-routing", cx))),
-        )
-        .child(
-            Section::new("Dictation").child(
-                Group::new().child(
-                    Row::new("default-dictation", "Dictation model")
-                        .subtitle("Transcribes speech into your message draft.")
-                        .control(picker),
-                ),
+            Group::new().child(
+                Row::new("default-dictation", "Dictation model")
+                    .subtitle("Transcribes speech into your message draft.")
+                    .control(picker),
             ),
         )
     }

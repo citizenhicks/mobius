@@ -54,6 +54,14 @@ impl Workspace {
                 "Auto"
             }
         });
+        let dictation = state.gateway.as_ref().map(|gateway| {
+            let dictation = &gateway.agent_catalog.dictation;
+            dictation
+                .choices
+                .iter()
+                .find(|choice| choice.target == dictation.selection)
+                .map_or_default(mobius_gateway::wire::DictationChoice::display)
+        });
         let devices = state
             .clients
             .as_ref()
@@ -79,6 +87,10 @@ impl Workspace {
         let routing = card("Auto routing", "hi.split", GatewayPage::Routing);
         CardGrid::new()
             .card(loaded(routing, auto.map(str::to_owned)))
+            .card(loaded(
+                card("Dictation", "hi.mic01", GatewayPage::Dictation),
+                dictation,
+            ))
             .card(loaded(
                 card("Paired devices", "hi.smartPhone01", GatewayPage::Devices),
                 devices,

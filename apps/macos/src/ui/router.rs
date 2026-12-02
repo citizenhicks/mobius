@@ -73,6 +73,7 @@ pub(super) enum ProviderPart {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum GatewayPage {
     Routing,
+    Dictation,
     Machine(GatewayRef),
     Devices,
     GitHub,

@@ -61,6 +61,7 @@ impl Workspace {
             GatewayPage::Machine(gateway) => self.machine_page(gateway, cx),
             GatewayPage::Devices => self.devices_page(cx),
             GatewayPage::Routing => self.routing_page(window, cx),
+            GatewayPage::Dictation => self.dictation_page(cx),
             GatewayPage::GitHub => self.github_page(cx),
             GatewayPage::Ssh => self.ssh_page(cx),
         }
@@ -140,7 +141,10 @@ impl Workspace {
         match page {
             GatewayPage::Machine(gateway) => self.machine_actions(gateway, cx),
             GatewayPage::Ssh => vec![self.create_ssh_identity_button(cx)],
-            GatewayPage::Devices | GatewayPage::GitHub | GatewayPage::Routing => Vec::new(),
+            GatewayPage::Devices
+            | GatewayPage::GitHub
+            | GatewayPage::Routing
+            | GatewayPage::Dictation => Vec::new(),
         }
     }
 }

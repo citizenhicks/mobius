@@ -249,7 +249,7 @@ impl Workspace {
         let route = match catalog.map(|c| c.dictation.resolved.as_ref()) {
             Some(Some(DictationTarget::Route { id })) => Some(id.as_ref()),
             Some(None) => {
-                self.report("The selected dictation model is unavailable. Choose one in Gateway → Auto routing.");
+                self.report("The selected dictation model is unavailable. Choose one in Gateway → Dictation.");
                 return;
             }
             None | Some(Some(DictationTarget::OnDevice {})) => None,
