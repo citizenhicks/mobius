@@ -18,6 +18,7 @@ mod storage;
 mod syntax;
 pub mod theme;
 mod transcript;
+mod welcome;
 pub use navigation::install_menus;
 pub(crate) use primitives::FontSet;
 pub(crate) use syntax::install_markdown_highlighting;
@@ -232,6 +233,10 @@ impl Workspace {
         #[cfg(feature = "snapshot")]
         Self::start_snapshots(window, cx);
         cx.defer_in(window, |this, _, cx| this.refresh_appearance(cx));
+        // The snapshot harness opens the welcome from its own scenario.
+        if !preferences.welcome_completed && !cfg!(feature = "snapshot") {
+            cx.defer_in(window, Self::welcome_once);
+        }
         Self {
             native,
             dictating: false,

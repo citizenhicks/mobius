@@ -186,12 +186,6 @@ const SEND_PITCH: Pixels = px(6.);
 const SEND_DROP: Pixels = px(28.);
 const SEND_REPLIES: usize = 3;
 
-/// 0 to 1 between `from` and `to`, eased at both ends.
-fn eased(from: f32, to: f32, phase: f32) -> f32 {
-    let t = ((phase - from) / (to - from)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
 /// Where a sending drawing is in its loop at `at`, 0 to 1.
 fn send_phase(at: std::time::Instant) -> f32 {
     (motion::seconds(at) % SEND_LOOP / SEND_LOOP).to_f32()
@@ -224,7 +218,7 @@ fn send_preview(turn: TurnMotion, animating: bool, p: &Palette) -> Div {
         }
         let start = 0.38 + 0.14 * at.to_f32();
         line.with_motion(
-            Motion::opacity(move |at| eased(start, start + 0.08, send_phase(at)))
+            Motion::opacity(move |at| motion::eased(start, start + 0.08, send_phase(at)))
                 .max_fps(motion::AMBIENT_FPS),
         )
         .into_any_element()
@@ -257,16 +251,16 @@ fn send_preview(turn: TurnMotion, animating: bool, p: &Palette) -> Div {
                         * (0..SEND_REPLIES)
                             .map(|at| {
                                 let start = 0.38 + 0.14 * at.to_f32();
-                                1. - eased(start, start + 0.08, phase)
+                                1. - motion::eased(start, start + 0.08, phase)
                             })
                             .sum::<f32>(),
                 ),
-                opacity: eased(0., 0.06, phase) * (1. - eased(0.94, 1., phase)),
+                opacity: motion::eased(0., 0.06, phase) * (1. - motion::eased(0.94, 1., phase)),
                 ..MotionFrame::default()
             },
             TurnMotion::Glide => |phase| MotionFrame {
-                offset: point(px(0.), SEND_DROP * (1. - eased(0.1, 0.32, phase))),
-                opacity: eased(0., 0.06, phase) * (1. - eased(0.94, 1., phase)),
+                offset: point(px(0.), SEND_DROP * (1. - motion::eased(0.1, 0.32, phase))),
+                opacity: motion::eased(0., 0.06, phase) * (1. - motion::eased(0.94, 1., phase)),
                 ..MotionFrame::default()
             },
         },

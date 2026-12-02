@@ -30,5 +30,11 @@ pub const FRAME: Duration = Duration::from_millis(33);
 pub const SMOOTH_FPS: f32 = 60.;
 /// GPU motion in the background of a scene: pulses, ticking cogs and drifting z's.
 pub const AMBIENT_FPS: f32 = 30.;
+/// 0 to 1 as `t` goes from `from` to `to`, eased at both ends and flat outside them.
+pub fn eased(from: f32, to: f32, t: f32) -> f32 {
+    let t = ((t - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 /// The shared loading spinner makes one turn.
 pub const SPINNER_PERIOD: Duration = Duration::from_millis(900);

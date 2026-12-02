@@ -277,17 +277,12 @@ const LINE_WIDTH: f32 = 0.5;
 const LINE_ALPHA: [f32; 2] = [0.18, 0.4];
 const LINE_FADE: f32 = 0.7;
 
-fn smoothstep(from: f32, to: f32, t: f32) -> f32 {
-    let t = ((t - from) / (to - from)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
 /// The picture blended row by row into its frost, which darkens toward the bottom.
 fn graded(image: &RgbaImage, frosted: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
     let mut graded = imageops::resize(frosted, width, height, imageops::FilterType::Triangle);
     for (y, (row, sharp)) in graded.rows_mut().zip(image.rows()).enumerate() {
-        let mix = smoothstep(GRADE_FROM, GRADE_TO, y.to_f32() / height.to_f32());
+        let mix = motion::eased(GRADE_FROM, GRADE_TO, y.to_f32() / height.to_f32());
         let shade = 1. - GRADE_SHADE * mix;
         for (pixel, sharp) in row.zip(sharp) {
             for (channel, sharp) in pixel.0.iter_mut().zip(sharp.0).take(3) {
@@ -704,7 +699,7 @@ pub(super) fn scanlines(cx: &App) -> Option<Div> {
                     // Rendered as instanced quads so sub-pixel hairlines stay crisp without
                     // unpadded texture-atlas linear filtering bleed.
                     while y < bottom {
-                        let fade = 1. - smoothstep(0., LINE_FADE, y / window_height);
+                        let fade = 1. - motion::eased(0., LINE_FADE, y / window_height);
                         let line = Bounds::new(
                             point(bounds.origin.x, px(y)),
                             size(bounds.size.width, px(LINE_WIDTH)),

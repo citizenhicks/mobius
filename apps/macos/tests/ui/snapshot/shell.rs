@@ -18,6 +18,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
+    ("welcome", |this, window, cx| {
+        this.new_chat(window, cx);
+        Workspace::show_welcome(0, window, cx);
+    }),
+    ("welcome-provider", |this, window, cx| {
+        this.new_chat(window, cx);
+        Workspace::show_welcome(1, window, cx);
+    }),
+    ("welcome-bot", |this, window, cx| {
+        this.new_chat(window, cx);
+        Workspace::show_welcome(2, window, cx);
+    }),
+    ("welcome-chat", |this, window, cx| {
+        this.new_chat(window, cx);
+        Workspace::show_welcome(3, window, cx);
+    }),
     ("motion-sidebar", |this, window, cx| {
         this.new_chat(window, cx);
         watch("motion:sidebar".into());

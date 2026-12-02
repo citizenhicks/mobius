@@ -35,7 +35,11 @@ const RULES: &[(&str, &[(&str, &str)])] = &[
     (".text_lg()", &[]),
     (".text_xl()", &[]),
     // Glyphs, spinners, rings and control boxes take `glyph::` or `height::` sizes.
-    (".size(px(", &[]),
+    (
+        ".size(px(",
+        // A view laid over the welcome's scene scales with the scene's artboard.
+        &[("ui/welcome.rs", ".size(px(side * SCALE))")],
+    ),
     (".with_size(px(", &[]),
     ("Spinner::new(px(", &[]),
     // Corners come from `Shape` and `pill_quad`, never a radius picked at the call site.
@@ -44,6 +48,8 @@ const RULES: &[(&str, &[(&str, &str)])] = &[
     (
         "corner_radii",
         &[
+            // The welcome's scenes are drawings: their boxes scale with the artboard.
+            ("ui/welcome.rs", ".corner_radii(px(radius * SCALE))"),
             // The picture behind a frosted surface, painted with the surface's corners.
             ("ui/backdrop.rs", "corner_radii(corners)"),
             // The library draws the chart's bars and takes their corners as data.

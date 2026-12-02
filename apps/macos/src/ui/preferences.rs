@@ -37,6 +37,14 @@ pub(super) struct Preferences {
     pub full_access_notices: BTreeSet<String>,
     /// The session card's section ids, top to bottom, for every chat.
     pub session_card_order: Vec<String>,
+    /// Whether the first-run welcome was shown. A file written before the welcome existed
+    /// belongs to someone who already knows the app, so a missing key reads as shown.
+    #[serde(default = "shown")]
+    pub welcome_completed: bool,
+}
+
+const fn shown() -> bool {
+    true
 }
 
 impl Default for Preferences {
@@ -61,6 +69,7 @@ impl Default for Preferences {
             pinned_bots: BTreeMap::new(),
             full_access_notices: BTreeSet::new(),
             session_card_order: Vec::new(),
+            welcome_completed: false,
         }
     }
 }
@@ -141,6 +150,17 @@ mod tests {
         json.as_object_mut().unwrap().remove("tint_palette");
         let decoded: Preferences = serde_json::from_value(json).unwrap();
         assert_eq!(decoded.tint_palette, TintPalette::Vivid);
+    }
+
+    #[test]
+    fn only_a_first_launch_owes_the_welcome() {
+        assert!(!Preferences::default().welcome_completed);
+        let mut json = serde_json::to_value(Preferences::default()).unwrap();
+        let fresh: Preferences = serde_json::from_value(json.clone()).unwrap(); // rules-allow: the value is decoded again below without the key
+        assert!(!fresh.welcome_completed);
+        json.as_object_mut().unwrap().remove("welcome_completed");
+        let older: Preferences = serde_json::from_value(json).unwrap();
+        assert!(older.welcome_completed);
     }
 
     #[test]
