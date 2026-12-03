@@ -10,12 +10,12 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::sha256::Sha256;
 use mobius::backend::sandbox::CommandAuthorization;
 use mobius::middleware::extensions::{
     ExtensionHook, ExtensionPackageKind, MANIFEST, inspect_package, valid_package_name,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use tokio::process::Command;
 use url::Url;
 
@@ -665,7 +665,7 @@ fn tree_digest(root: &Path) -> Result<String> {
     let mut files = 0;
     let mut bytes = 0;
     PackageTree::Digest(&mut hash).walk(root, Path::new(""), &mut files, &mut bytes)?;
-    Ok(crate::sha256::hex(&hash.finish()))
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 enum PackageTree<'a> {

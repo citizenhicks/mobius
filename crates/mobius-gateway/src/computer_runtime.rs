@@ -18,10 +18,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::sha256::Sha256;
 use mobius::backend::model::provider::HttpResponse;
 use mobius::backend::sandbox::ProcessGroupGuard;
 use mobius::middleware::computer_control::{self, ComputerRuntime};
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
@@ -141,7 +141,7 @@ fn managed_directory_for(state_dir: &Path, config: &ComputerConfig) -> PathBuf {
         }
         hash.update([0]);
     }
-    let revision = crate::sha256::hex(&hash.finish());
+    let revision = format!("{:x}", hash.finalize());
     crate::config::resource_directory(state_dir, "-runtimes")
         .join("computer-control")
         .join(revision)
@@ -533,7 +533,7 @@ async fn download(
         hash.update(&chunk);
         file.write_all(&chunk).await?;
     }
-    if crate::sha256::hex(&hash.finish()) != checksum {
+    if format!("{:x}", hash.finalize()) != checksum {
         return Err(Error::Internal(
             "Node runtime checksum did not match".into(),
         ));

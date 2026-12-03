@@ -9,7 +9,6 @@ use base64::engine::general_purpose::STANDARD;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::sha256::Sha256;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
 
@@ -497,9 +496,10 @@ fn replay_receipt(
 
 // A receipt retains only a bounded fingerprint of the key-sorted payload.
 pub(crate) fn payload_digest(data: &Value) -> Result<[u8; 32]> {
+    use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, data)?;
-    Ok(hash.finish())
+    Ok(hash.finalize().into())
 }
 
 #[derive(Clone, Copy)]

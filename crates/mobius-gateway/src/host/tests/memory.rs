@@ -1,6 +1,7 @@
 use super::bots::gateway_with_bot;
 use super::*;
 use crate::wire::{HarnessKind, MemoryRecord, WorkspaceInfo};
+use sha2::Digest as _;
 
 fn write_page(dir: &std::path::Path, name: &str, frontmatter: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
@@ -24,12 +25,12 @@ async fn memory_pages_list_with_their_project_bot_links_and_edit_by_id() {
     let owner =
         serde_json::json!({"bot": &*bot.id, "project": {"id": "project-1", "label": "/work/one"}});
     // The on-disk layout is the store's contract with people who edit pages by hand.
-    let digest = crate::sha256::digest(
+    let digest = sha2::Sha256::digest(
         serde_json::to_string(&(&*bot.id, "project-1"))
             .unwrap()
             .as_bytes(),
     );
-    let scope = format!("s-{}", crate::sha256::hex(&digest[..16]));
+    let scope = format!("s-{digest:.32x}");
     std::fs::create_dir_all(root.join(&scope)).unwrap();
     std::fs::write(root.join(&scope).join("_scope.json"), owner.to_string()).unwrap();
     write_page(

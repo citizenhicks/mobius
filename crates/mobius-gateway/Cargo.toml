@@ -36,6 +36,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
@@ -50,7 +51,7 @@ aws-lc-rs = { version = "1", default-features = false }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+rcgen.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 plist = { version = "1", default-features = false }
 

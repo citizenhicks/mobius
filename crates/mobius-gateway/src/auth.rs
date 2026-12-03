@@ -547,7 +547,8 @@ pub(crate) fn credential_matches(candidate: &str, expected: &[u8; 32]) -> bool {
 }
 
 pub(crate) fn digest(value: &str) -> [u8; 32] {
-    crate::sha256::digest(value.as_bytes())
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(value).into()
 }
 
 fn pairing_client_id(candidate: &[u8; 32]) -> String {

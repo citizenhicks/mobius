@@ -217,12 +217,15 @@ impl ReadyPayload {
 /// A stable digest of one catalog value's wire form.
 #[must_use]
 pub fn content_revision(value: &impl Serialize) -> String {
-    let mut hasher = crate::sha256::Sha256::new();
-    if let Err(error) = serde_json::to_writer(&mut hasher, value) {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    // Serde emits short fragments. Feed larger blocks into the digest while
+    // keeping memory bounded even when a session catalog is large.
+    if let Err(error) = serde_json::to_writer(std::io::BufWriter::new(&mut hasher), value) {
         tracing::warn!(%error, "catalog revision covers a partially serialized record");
     }
     // The first 16 digest bytes, as 32 hex digits.
-    crate::sha256::hex(&hasher.finish()[..16])
+    format!("{:.32x}", hasher.finalize())
 }
 
 /// A cacheable part of the Ready catalog.

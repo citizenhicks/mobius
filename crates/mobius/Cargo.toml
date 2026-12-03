@@ -56,6 +56,6 @@ libc = "0.2"
 whichdisk = { version = "0.6", default-features = false }
 
 [dev-dependencies]
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+rcgen.workspace = true
 rusqlite = { workspace = true, features = ["hooks"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

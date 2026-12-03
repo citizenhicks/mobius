@@ -62,6 +62,7 @@ fn identities_in(directory: &Path) -> std::result::Result<Vec<SshIdentityRecord>
 }
 
 fn parse_public_key(label: &str, value: &[u8]) -> Option<SshIdentityRecord> {
+    use sha2::{Digest as _, Sha256};
     if value.is_empty() || value.len() > MAX_PUBLIC_KEY_BYTES {
         return None;
     }
@@ -84,7 +85,7 @@ fn parse_public_key(label: &str, value: &[u8]) -> Option<SshIdentityRecord> {
         return None;
     }
     let fingerprint =
-        base64::engine::general_purpose::STANDARD_NO_PAD.encode(crate::sha256::digest(&blob));
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob));
     Some(SshIdentityRecord {
         label: label.into(),
         algorithm: algorithm.into(),
