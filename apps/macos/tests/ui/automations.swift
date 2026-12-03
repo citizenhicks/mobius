@@ -158,6 +158,8 @@ func watchMenu() throws {
 do {
     switch args[2] {
     case "overview":
+        _ = try control("Bots")
+        if let skip = try visible("Skip") { try click(skip) }
         try press("Bots")
         _ = try control("New automation")
     case "sources":
