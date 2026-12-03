@@ -36,6 +36,12 @@ The iPhone and iPad app connects to the same gateway and is maintained separatel
 
 ## Transport encryption
 
+**Project policy effective July 1, 2027.** Wherever Möbius controls TLS, it will accept only NIST-standardized post-quantum algorithms for public-key authentication and key establishment. A connection must meet both requirements to proceed. The documented platform exceptions continue to apply where the platform controls the protocol or TLS negotiation.
+
+The paired gateway channel already uses ML-DSA-65 to authenticate the gateway, standalone ML-KEM-768 to establish session keys, and AES-256-GCM to encrypt application data. [NIST signature standard (FIPS 204)](https://csrc.nist.gov/pubs/fips/204/final) · [NIST key-establishment standard (FIPS 203)](https://csrc.nist.gov/pubs/fips/203/final)
+
+### Current connection policy
+
 | Connection | Key exchange and peer authentication |
 | --- | --- |
 | Möbius client ↔ gateway, through a relay | TLS 1.3, standalone ML-KEM-768, and a paired ML-DSA-65 public key. The relay forwards encrypted records. Pairing, login, chat, remote desktop and gateway-carried audio share this channel. |
