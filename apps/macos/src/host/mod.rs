@@ -3,5 +3,6 @@
 
 pub mod agent_browser;
 pub mod browser;
+mod cloud_http;
 pub mod http;
 pub mod platform;

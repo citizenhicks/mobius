@@ -27,7 +27,7 @@ let package = Package(
                 "NativePanel.swift",
                 "NativeTitles.swift", "NativeRecaps.swift", "OnDeviceWriters.swift", "NativeVoice.swift", "NativePaths.swift", "NativeCloud.swift",
                 "NativeThumbnails.swift",
-                "NativeCloudClient.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
+                "NativeCloudClient.swift", "NativeCloudHTTP.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
             ]),
         .testTarget(name: "MobiusNativeTests", dependencies: ["MobiusNative"], path: "tests"),
     ]

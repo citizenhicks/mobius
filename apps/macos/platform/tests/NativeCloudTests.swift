@@ -397,33 +397,6 @@ private func client(_ status: Int, _ body: String) -> CloudClient {
     #expect(condition())
 }
 
-private final class OversizedCloudResponseProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(repeating: 0, count: 64 * 1024 + 1))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-@MainActor @Test func liveCloudTransportBoundsTheResponseWhileStreaming() async throws {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.protocolClasses = [OversizedCloudResponseProtocol.self]
-    let session = URLSession(configuration: configuration)
-    defer { session.invalidateAndCancel() }
-    let transport = CloudClient.liveTransport(session: session)
-    let request = URLRequest(url: URL(string: "https://cloud.invalid/")!)
-    await #expect(throws: CloudFailure("möbius Cloud returned too much data.")) {
-        _ = try await transport(request)
-    }
-}
-
 @Test func cloudConfigLayersTheUserFileOverTheBundledDefaults() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -467,8 +440,28 @@ private final class OversizedCloudResponseProtocol: URLProtocol {
 @Test func cloudConfigRejectsUnsafeValues() throws {
     var valid = config
     #expect(valid.isValid)
+    for origin in ["https://mobius.thinkingsand.dev/", "https://MOBIUS.THINKINGSAND.DEV:443/"] {
+        valid.api = URL(string: origin)!
+        #expect(CloudConfig.isBundledCloudAPI(valid.api))
+    }
+    for origin in [
+        "http://mobius.thinkingsand.dev/", "https://mobius.thinkingsand.dev:8443/",
+        "https://mobius.thinkingsand.dev.example/", "https://mobius.thinkingsand.dev@evil.example/",
+        "https://custom.example/",
+    ] {
+        valid.api = URL(string: origin)!
+        #expect(!CloudConfig.isBundledCloudAPI(valid.api))
+    }
+    valid = config
+    valid.api = URL(string: "https://mobius.thinkingsand.dev/")!
+    #expect(valid.usesBundledCloudRelay)
+    valid.gateway = "wss://mobius-{id}.thinkingsand.dev:8443"
+    #expect(!valid.usesBundledCloudRelay)
+    valid.gateway = "wss://mobius-{id}.thinkingsand.dev.example"
+    #expect(!valid.usesBundledCloudRelay)
     valid.api = URL(string: "http://localhost:8787/")!
-    #expect(valid.isValid)
+    #expect(!valid.isValid)
+    valid = config
     for change in [
         { (c: inout CloudConfig) in c.api = URL(string: "http://cloud.example.com/")! },
         { $0.gateway = "ws://gw-{id}.example.com" }, { $0.gateway = "wss://gw.example.com" },
@@ -477,6 +470,7 @@ private final class OversizedCloudResponseProtocol: URLProtocol {
         { $0.providers = ["one", "two", "three", "four", "five"] },
         { $0.api = URL(string: "https://user:password@cloud.example.com/")! },
         { $0.api = URL(string: "https://cloud.example.com/?query=1")! },
+        { $0.api = URL(string: "https://cloud.example.com:65536/")! },
         { $0.site = "https://cloud.example.com/#fragment" },
         { $0.gateway = "wss://gw-{id}.example.com?query=1" },
         { $0.gateway = "ws://gw-{id}.localhost:8787" },

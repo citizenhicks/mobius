@@ -108,10 +108,17 @@ pub fn gateway_endpoint(
     };
     match status {
         0 => Ok(endpoint),
-        1 => endpoint.with_websocket_bearer(std::str::from_utf8(&token).map_err(|error| {
-            tracing::warn!(%error, "Cloud gateway token from Keychain is not UTF-8");
-            mobius_gateway::Error::Invalid("Invalid Cloud sign-in credential.".into())
-        })?),
+        1 | 2 => {
+            let endpoint = if status == 2 {
+                endpoint.with_platform_relay()?
+            } else {
+                endpoint
+            };
+            endpoint.with_websocket_bearer(std::str::from_utf8(&token).map_err(|error| {
+                tracing::warn!(%error, "Cloud gateway token from Keychain is not UTF-8");
+                mobius_gateway::Error::Invalid("Invalid Cloud sign-in credential.".into())
+            })?)
+        }
         _ => Err(mobius_gateway::Error::Invalid(
             "Sign in to the Cloud gateway's account in Settings → Account before connecting."
                 .into(),
@@ -626,6 +633,7 @@ impl Native {
     pub fn new(_cx: &gpui::App) -> Self {
         // SAFETY: The process-lifetime callback retains no GPUI pointer; it only wakes a channel.
         unsafe { mobius_native_set_wake(Some(native_wake)) };
+        super::cloud_http::install();
         Self {
             _main_thread: PhantomData,
         }

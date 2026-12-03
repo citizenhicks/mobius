@@ -31,6 +31,13 @@ A build without either configuration has no Cloud sign-in. Changing the API URL
 requires a new sign-in; 0.17.7 also requires existing Cloud users to sign in once again
 because credentials are now isolated by the complete service URL.
 
+Account requests use Rust TLS 1.3 with AES-256-GCM and either ML-KEM-768 or
+X25519MLKEM768. A custom HTTPS origin requires an ML-DSA-65 certificate chain
+under a trusted root configured through `SSL_CERT_FILE`. The bundled Cloudflare
+API at `https://mobius.thinkingsand.dev:443` and its exact signed-in gateway
+relay also accept public CA signatures. Account HTTP refuses redirects. Browser
+sign-in runs in the system authentication session.
+
 ## Build and run
 
 Requires Apple Silicon, macOS 26+, Xcode command-line tools, Rust 1.100.0, CMake and
