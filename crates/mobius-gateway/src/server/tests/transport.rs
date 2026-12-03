@@ -747,51 +747,24 @@ async fn local_only_watch_setup_omits_external_sources() {
 
 #[tokio::test]
 async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
-    use base64::Engine as _;
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
-    use rustls::pki_types::{CertificateDer, ServerName};
+    use crate::tests::{authority, localhost_cert, pem};
+    use rcgen::PKCS_ML_DSA_65 as PQ;
+    use rustls::pki_types::ServerName;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    fn files(
-        dir: &std::path::Path,
-        name: &str,
-        alg: &'static rcgen::SignatureAlgorithm,
-    ) -> (TlsConfig, CertificateDer<'static>) {
-        fn pem(label: &str, der: &[u8]) -> String {
-            format!(
-                "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-                base64::engine::general_purpose::STANDARD.encode(der)
-            )
-        }
-        let ca = KeyPair::generate_for(alg).unwrap();
-        let mut params = CertificateParams::default();
-        params.distinguished_name.push(DnType::CommonName, name);
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let anchor = params.self_signed(&ca).unwrap();
-        let leaf = KeyPair::generate_for(alg).unwrap();
-        let cert = CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .signed_by(&leaf, &Issuer::new(params, ca))
-            .unwrap();
-        let certificate = dir.join(format!("{name}.pem"));
-        let private_key = dir.join(format!("{name}.key"));
-        std::fs::write(
-            &certificate,
-            pem("CERTIFICATE", cert.der()) + &pem("CERTIFICATE", anchor.der()),
-        )
-        .unwrap();
-        std::fs::write(&private_key, pem("PRIVATE KEY", &leaf.serialize_der())).unwrap();
-        (
-            TlsConfig {
-                certificate,
-                private_key,
-            },
-            anchor.der().clone(),
-        )
-    }
-
     let dir = tempfile::tempdir().unwrap();
-    let (gateway, authority) = files(dir.path(), "gateway", &rcgen::PKCS_ML_DSA_65);
+    let ca = authority(&PQ, "gateway");
+    let (leaf, key) = localhost_cert(&ca, &PQ);
+    let gateway = TlsConfig {
+        certificate: dir.path().join("gateway.pem"),
+        private_key: dir.path().join("gateway.key"),
+    };
+    std::fs::write(
+        &gateway.certificate,
+        pem("CERTIFICATE", &leaf) + &pem("CERTIFICATE", &ca.0),
+    )
+    .unwrap();
+    std::fs::write(&gateway.private_key, pem("PRIVATE KEY", &key)).unwrap();
     let (server, grant) = configured_test_server_with(dir.path().join("state"), |config| {
         config.tls = Some(gateway);
     })
@@ -806,7 +779,7 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
         ..rustls::crypto::CryptoProvider::clone(&mobius::protocol::tls::PROVIDER)
     };
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(authority).unwrap();
+    roots.add(ca.0).unwrap();
     let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()

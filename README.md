@@ -49,6 +49,7 @@ The paired gateway channel already uses ML-DSA-65 to authenticate the gateway, s
 | Gateway ↔ model API, OAuth endpoint or provider WebSocket | The configured provider client offers standalone and hybrid ML-KEM and can negotiate conventional TLS 1.3 or TLS 1.2. It verifies the destination certificate and hostname. This applies to the provider operation, including custom provider base URLs. |
 | Incoming third-party HTTPS webhooks | One ML-DSA-65 identity serves the port. The listener chooses pure when offered. Hybrid is available only to HTTP/1.1 webhook senders. |
 | Generic external HTTPS, runtime downloads and extension Git | TLS 1.3 and AES-256-GCM. Either standalone ML-KEM-768 or X25519MLKEM768 is required. Both accept a verified ML-DSA-65, RSA or ECDSA identity. Git operations at exactly `github.com:443` can negotiate conventional TLS and trust public CAs only. |
+| Managed npm install | Only the Playwright tarballs pinned in the gateway lockfile may use conventional HTTPS at `registry.npmjs.org:443`. The gateway verifies the hostname and public CA chain, refuses redirects, and npm checks each SHA-512 integrity hash. Custom registries require the ordinary external TLS profile. |
 | Rust WSS relays and macOS Cloud account HTTPS | Require the ordinary external TLS 1.3 profile. Quick Tunnel relays on port 443, the bundled macOS Cloud API and its matched hosted relay trust public CAs only. Custom origins can also use operator roots. Account HTTPS refuses redirects. |
 | iOS outer WSS and Cloud account HTTPS | Apple’s system TLS 1.3 verifies the endpoint. The app refuses redirects and cannot enforce a PQ exchange on this leg. The paired gateway channel inside WSS stays pure. |
 | Apple sign-in, APNs and platform control APIs | Apple identity tokens use RS256. Apple client and APNs provider tokens use ES256. Managed hosting and tunnel control APIs use platform HTTPS, whose group and signature can be classical. |
@@ -82,7 +83,7 @@ Here **hybrid** means X25519MLKEM768. The separate WebPKI probes verified RSA-PS
 | Runtime or Git source | Tested host | Result with the Rust transport for that operation |
 | --- | --- | --- |
 | Node.js | `nodejs.org` | ECDSA. HEAD for the pinned 26.13.1 macOS ARM64 archive returned 200. |
-| npm registry | `registry.npmjs.org` | TLS version rejected before fetching a package. For cold setup, set `npm_config_registry` to an HTTPS mirror that supports the ordinary profile and serves the locked tarballs. A preinstalled runtime also works. |
+| npm registry | `registry.npmjs.org` | Cold setup fetched both locked Playwright 1.65.0 tarballs from the default registry and launched Chromium. A separate probe verified TLS 1.2 with X25519 and ECDSA. |
 | Playwright Chromium | `cdn.playwright.dev` → `storage.googleapis.com` | RSA-PSS at the redirect and ECDSA at Google Storage. HEAD for Chrome 158.0.8127.18 returned 200 on Linux x64 and macOS ARM64. |
 | GitLab, Codeberg and SourceHut | `gitlab.com`, `codeberg.org`, `git.sr.ht` | Each returned a public Git upload-pack advertisement. The Rust client also verified both hops through the GitLab 308 and Codeberg 301 redirects. |
 | GitHub | `github.com` | Git transport negotiated TLS 1.3, X25519 and AES-128-GCM and received a public Git upload-pack advertisement (200). |

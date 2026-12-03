@@ -492,8 +492,9 @@ pub(crate) fn resource_roots(
 fn download_client(
     config: &ComputerConfig,
     ca_file: Option<&Path>,
+    npm_registry: Option<&url::Url>,
 ) -> Result<mobius::backend::model::provider::HttpClient> {
-    mobius::protocol::tls::external::http_client_builder(ca_file)
+    mobius::protocol::tls::external::download_http_client_builder(ca_file, npm_registry)
         .map_err(|e| Error::Invalid(format!("computer download trust: {e}")))?
         .https_only(true)
         .referer(false)
@@ -509,7 +510,7 @@ async fn download(
     checksum: &str,
     config: &ComputerConfig,
 ) -> Result<()> {
-    let client = download_client(config, config.ca_file.as_deref())?;
+    let client = download_client(config, config.ca_file.as_deref(), None)?;
     let mut response = client
         .get(url)
         .send()

@@ -4819,7 +4819,6 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
- "rcgen",
  "regex",
  "reqwest",
  "rusqlite",

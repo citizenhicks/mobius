@@ -36,42 +36,22 @@ async fn each_installer_can_read_only_its_approved_artifacts() {
     }
 }
 
-use base64::Engine as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 fn tls_source(dir: &Path) -> (PathBuf, tokio_rustls::TlsAcceptor) {
-    use rcgen::{
-        BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, PKCS_ML_DSA_65,
-    };
-    let ca = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
-    let mut params = CertificateParams::default();
-    params
-        .distinguished_name
-        .push(DnType::CommonName, "mirror test root");
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let root = params.self_signed(&ca).unwrap();
+    use rcgen::PKCS_ML_DSA_65 as PQ;
+    let ca = crate::tests::authority(&PQ, "mirror test root");
     let trust = dir.join("ca.pem");
-    std::fs::write(
-        &trust,
-        format!(
-            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-            base64::engine::general_purpose::STANDARD.encode(root.der())
-        ),
-    )
-    .unwrap();
-    let key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
-    let leaf = CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .signed_by(&key, &Issuer::new(params, ca))
-        .unwrap();
+    crate::tests::write_roots(&trust, [&ca]);
+    let (leaf, key) = crate::tests::localhost_cert(&ca, &PQ);
     let tls = mobius::protocol::tls::server_builder()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
-            vec![leaf.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            vec![leaf],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key).into(),
         )
         .unwrap();
     (trust, tokio_rustls::TlsAcceptor::from(Arc::new(tls)))

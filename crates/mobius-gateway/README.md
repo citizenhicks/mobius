@@ -192,7 +192,7 @@ mobius-gateway connect --endpoint tls://gateway.example:8741
 
 Webhook senders can negotiate HTTP/1.1 with ALPN and X25519MLKEM768 on the same port, using the same ML-DSA-65 identity and chain. The listener selects standalone ML-KEM-768 whenever the sender offers it. Hybrid connections enter the HTTP watch-hook handler. Gateway pairing, commands and upgraded channels require pure TLS.
 
-Model APIs, provider login and managed Live use the configured provider’s HTTPS endpoint with hostname and CA verification. Model operations offer standalone and hybrid ML-KEM and can negotiate conventional TLS 1.3 or 1.2. Generic URL tools, downloads and other Git origins require TLS 1.3, AES-256-GCM and standalone ML-KEM-768 or X25519MLKEM768. Either exchange accepts a verified ML-DSA-65, RSA or ECDSA identity. Git checkout at exactly `github.com:443` may use conventional TLS. [Tested endpoints](../../README.md#provider-compatibility)
+Model APIs, provider login and managed Live use the configured provider’s HTTPS endpoint with hostname and CA verification. Model operations offer standalone and hybrid ML-KEM and can negotiate conventional TLS 1.3 or 1.2. Generic URL tools, downloads and other Git origins require TLS 1.3, AES-256-GCM and standalone ML-KEM-768 or X25519MLKEM768. Either exchange accepts a verified ML-DSA-65, RSA or ECDSA identity. Git checkout at exactly `github.com:443` and the two lockfile-pinned Playwright tarballs at `registry.npmjs.org:443` may use conventional TLS with public CAs. The npm client refuses redirects and verifies SHA-512 integrity. [Tested endpoints](../../README.md#provider-compatibility)
 
 ### Pair a device
 

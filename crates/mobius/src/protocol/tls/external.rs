@@ -75,14 +75,14 @@ pub enum TrustRoots {
 }
 
 #[derive(Clone, Copy)]
-enum Purpose {
+enum Profile {
     External(TrustRoots),
-    Model,
-    GitHub,
+    Compatible(TrustRoots),
 }
 
-impl Purpose {
-    fn config(self, mut roots: rustls::RootCertStore) -> Result<Arc<ClientConfig>, Error> {
+impl Profile {
+    fn config(self, ca_file: Option<&Path>) -> Result<Arc<ClientConfig>, Error> {
+        let mut roots = super::managed_roots(ca_file)?;
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the store owns its anchors
         let (provider, versions) = match self {
             Self::External(_) => (
@@ -92,7 +92,7 @@ impl Purpose {
                 },
                 super::policy::VERSIONS,
             ),
-            Self::Model | Self::GitHub => {
+            Self::Compatible(_) => {
                 let mut provider = aws_lc_rs::default_provider();
                 provider.kx_groups.clone_from(&PROVIDER.kx_groups);
                 provider.kx_groups.extend([
@@ -113,29 +113,25 @@ impl Purpose {
 
     fn cached(self) -> Result<Arc<ClientConfig>, Error> {
         static EXTERNAL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        static MODEL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        static GITHUB: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static COMPAT_OPERATOR: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static COMPAT_PUBLIC: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         static HOSTED: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        let cache = match self {
-            Self::External(TrustRoots::Operator) => &EXTERNAL,
-            Self::Model => &MODEL,
-            Self::External(TrustRoots::Public) => &HOSTED,
-            Self::GitHub => &GITHUB,
+        let (Self::External(roots) | Self::Compatible(roots)) = self;
+        let ca_file = match roots {
+            TrustRoots::Public => None,
+            TrustRoots::Operator => std::env::var_os("SSL_CERT_FILE").map(PathBuf::from),
+        };
+        let cache = match (self, &ca_file) {
+            (Self::External(_), None) => &HOSTED,
+            (Self::External(_), Some(_)) => &EXTERNAL,
+            (Self::Compatible(_), None) => &COMPAT_PUBLIC,
+            (Self::Compatible(_), Some(_)) => &COMPAT_OPERATOR,
         };
         if let Some(config) = cache.get() {
             return Ok(Arc::clone(config));
         }
-        let ca_file = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
-        let config = self.load(ca_file.as_deref())?;
+        let config = self.config(ca_file.as_deref())?;
         Ok(Arc::clone(cache.get_or_init(|| config)))
-    }
-
-    fn load(self, operator_ca: Option<&Path>) -> Result<Arc<ClientConfig>, Error> {
-        let ca_file = match self {
-            Self::External(TrustRoots::Operator) | Self::Model => operator_ca,
-            Self::External(TrustRoots::Public) | Self::GitHub => None,
-        };
-        self.config(super::managed_roots(ca_file)?)
     }
 }
 
@@ -145,10 +141,28 @@ impl Purpose {
 /// Returns an error for invalid certificates or TLS configuration.
 pub fn http_client_builder(ca_file: Option<&Path>) -> Result<reqwest::ClientBuilder, Error> {
     let config = match ca_file {
-        Some(path) => Purpose::External(TrustRoots::Operator).load(Some(path))?,
-        None => Purpose::External(TrustRoots::Operator).cached()?,
+        Some(path) => Profile::External(TrustRoots::Operator).config(Some(path))?,
+        None => Profile::External(TrustRoots::Operator).cached()?,
     };
     Ok(http_builder(&config))
+}
+
+/// Selects TLS for the managed installer. Only the official npm registry may
+/// use conventional TLS. The caller restricts that client to locked tarballs.
+/// Custom registries and other downloads use ordinary external TLS.
+/// # Errors
+/// Returns an error if the selected TLS configuration cannot be built.
+pub fn download_http_client_builder(
+    ca_file: Option<&Path>,
+    npm_registry: Option<&reqwest::Url>,
+) -> Result<reqwest::ClientBuilder, Error> {
+    if npm_registry.is_some_and(|url| url.as_str() == "https://registry.npmjs.org/") {
+        let config = Profile::Compatible(TrustRoots::Public).cached()?;
+        return Ok(http_builder(&config)
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none()));
+    }
+    http_client_builder(ca_file)
 }
 
 fn http_builder(config: &ClientConfig) -> reqwest::ClientBuilder {
@@ -163,12 +177,12 @@ pub async fn connect_git_tls(
     host: &str,
     port: u16,
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let purpose = if github_git_origin(host, port) {
-        Purpose::GitHub
+    let profile = if github_git_origin(host, port) {
+        Profile::Compatible(TrustRoots::Public)
     } else {
-        Purpose::External(TrustRoots::Operator)
+        Profile::External(TrustRoots::Operator)
     };
-    let config = purpose.cached().map_err(io::Error::other)?;
+    let config = profile.cached().map_err(io::Error::other)?;
     let name = ServerName::try_from(host)
         .map_err(io::Error::other)?
         .to_owned();
@@ -202,7 +216,7 @@ impl TrustRoots {
     /// # Errors
     /// Returns an error if the selected TLS profile cannot be configured.
     pub fn http_client_builder(self) -> Result<reqwest::ClientBuilder, Error> {
-        Ok(http_builder(Purpose::External(self).cached()?.as_ref()))
+        Ok(http_builder(Profile::External(self).cached()?.as_ref()))
     }
 
     /// Connects a gateway relay over WSS with ordinary PQ TLS.
@@ -218,7 +232,7 @@ impl TrustRoots {
                 "relay requires WSS",
             )));
         }
-        websocket_tls(request, config, true, Purpose::External(self)).await
+        websocket_tls(request, config, true, Profile::External(self)).await
     }
 }
 
@@ -230,7 +244,13 @@ pub async fn connect_model_websocket(
     config: WebSocketConfig,
     nodelay: bool,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
-    websocket_tls(request, config, nodelay, Purpose::Model).await
+    websocket_tls(
+        request,
+        config,
+        nodelay,
+        Profile::Compatible(TrustRoots::Operator),
+    )
+    .await
 }
 
 /// Builds a client for requests to a configured model API. Provider credentials
@@ -238,7 +258,7 @@ pub async fn connect_model_websocket(
 /// # Errors
 /// Returns an error if the operator’s CA bundle cannot be loaded.
 pub fn model_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
-    let config = Purpose::Model.cached()?;
+    let config = Profile::Compatible(TrustRoots::Operator).cached()?;
     Ok(http_builder(&config).redirect(reqwest::redirect::Policy::none()))
 }
 
@@ -246,7 +266,7 @@ async fn websocket_tls(
     request: Request,
     config: WebSocketConfig,
     nodelay: bool,
-    purpose: Purpose,
+    profile: Profile,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
     let uri = request.uri();
     if uri.scheme_str() == Some("ws") && !uri.host().is_some_and(loopback) {
@@ -254,7 +274,7 @@ async fn websocket_tls(
             "plaintext WebSockets require loopback",
         )));
     }
-    let tls = purpose.cached().map_err(io::Error::other)?;
+    let tls = profile.cached().map_err(io::Error::other)?;
     tokio_tungstenite::connect_async_tls_with_config(
         request,
         Some(config),

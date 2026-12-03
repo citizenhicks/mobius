@@ -23,6 +23,8 @@ pub mod sandbox;
 pub mod server;
 pub mod storage_usage;
 pub mod telemetry;
+#[cfg(test)]
+mod tests;
 pub mod wire;
 
 pub use harness::mobius::extensions::MAX_EXTENSION_SOURCE_BYTES;

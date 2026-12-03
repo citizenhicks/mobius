@@ -58,16 +58,22 @@ impl Mirror {
             .flatten()
             .or_else(|| std::env::var_os("NODE_EXTRA_CA_CERTS"))
             .map(PathBuf::from);
+        let registry = source(&registry)?;
+        let client = super::download_client(
+            config,
+            config.ca_file.as_deref().or(ca.as_deref()),
+            npm.then_some(&registry),
+        )?;
         Ok(Self {
             connection_timeout: HEADER_TIMEOUT
                 + Duration::from_secs(config.download_timeout_seconds),
             listener: TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
             prefix: format!("/{}/", uuid::Uuid::new_v4()),
             npm,
-            registry: source(&registry)?,
+            registry,
             chromium: source(chromium.as_deref().unwrap_or(&browsers))?,
             browsers: source(&browsers)?,
-            client: super::download_client(config, config.ca_file.as_deref().or(ca.as_deref()))?,
+            client,
         })
     }
 
