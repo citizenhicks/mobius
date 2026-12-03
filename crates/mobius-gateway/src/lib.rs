@@ -18,7 +18,6 @@ mod git;
 mod harness;
 mod host;
 mod hostnames;
-mod process_environment;
 mod publication;
 pub mod sandbox;
 pub mod server;

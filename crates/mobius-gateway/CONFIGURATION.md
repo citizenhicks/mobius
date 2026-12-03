@@ -314,10 +314,19 @@ start_page = "about:blank"
 
 System Node, external Playwright and system Chromium can be combined without bundled
 Node/browsers. Mismatched workers fail with instructions to re-export current resources.
-Installer subprocesses inherit proxy, download mirror and CA settings, not provider
-credentials. Their executable search path contains the selected Node directory plus
-`/usr/bin` and `/bin`; it does not inherit the gateway's ambient `PATH`. PEM CA configuration also applies to Node archive downloads; `SSL_CERT_FILE`
-is mapped to Node's extra CA setting.
+Managed npm and Playwright downloads require TLS 1.3 with AES-256-GCM,
+ML-KEM-768 or X25519MLKEM768, and an ML-DSA-65 identity chain. Configure
+HTTPS mirrors with compatible certificates and install their trust roots using
+`computer.ca_file`. The installers can fetch only through a short-lived loopback
+mirror. The gateway handles upstream TLS validation, HTTPS redirects, and configured
+HTTP proxies. Stock public registries and browser CDNs with classical
+identities fail during setup. An existing complete runtime, or an operator-provisioned
+runtime, can be used without these downloads. The installer policy applies to
+package and browser acquisition. Chromium uses its own network stack for browsing.
+
+The installer executable search path contains the selected Node directory,
+`/usr/bin` and `/bin`. The child processes receive the temporary mirror address.
+The gateway reads the proxy and certificate settings for upstream connections.
 
 Browser sandboxing defaults to enabled. A root container must explicitly choose
 `computer.browser.sandbox = false` if its environment requires that policy. Root with
@@ -540,9 +549,10 @@ Legacy SSH source records require a fresh HTTPS installation for this release.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Default-endpoint provider credentials |
 | `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` | Other default-endpoint provider credentials |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | HTTP client and managed installer proxy policy, including lowercase variants. Extension Git connects directly to its HTTPS origin. |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Direct TLS and provider connections use ML-DSA-65 trust anchors from the PEM file in `SSL_CERT_FILE`. Download trust also supports PEM directory settings. |
-| `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `npm_config_cafile` | Node/npm installer CA settings |
+| `SSL_CERT_FILE` | PEM trust bundle for direct TLS, provider connections and managed downloads. |
+| `npm_config_cafile`, `NODE_EXTRA_CA_CERTS` | Additional PEM trust file for package and browser downloads. Explicit `computer.ca_file` takes precedence, then the npm-specific file for packages. |
 | `PLAYWRIGHT_DOWNLOAD_HOST`, `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST` | Browser distribution mirrors |
+| `npm_config_registry` | HTTPS package mirror for managed runtime installation. The lockfile supplies package integrity hashes. |
 | `HOME`, `USERPROFILE`, `PATH` | Native home/executable discovery |
 | `USER`, `USERNAME` | Optional local session display name |
 
