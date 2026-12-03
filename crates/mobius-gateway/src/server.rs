@@ -32,7 +32,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
-use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::accept_hdr_async_with_config;
 use tokio_tungstenite::tungstenite::handshake::server::{
     Callback, ErrorResponse, Request, Response,
@@ -440,7 +439,7 @@ impl GatewayServer {
                                     }
                                 };
                                 if http_only {
-                                    // The hybrid identity is authorized exclusively for HTTP hooks.
+                                    // A hybrid connection may carry HTTP hooks only.
                                     let hostname = stream.get_ref().1.server_name().map(str::to_owned);
                                     watch_http::serve(stream, &connection, auth_deadline, hostname.as_deref()).await
                                 } else {

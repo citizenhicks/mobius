@@ -107,19 +107,6 @@ pub struct TlsConfig {
     pub certificate: PathBuf,
     /// The private key.
     pub private_key: PathBuf,
-    /// Optional RSA/ECDSA identity for HTTPS webhook senders that use hybrid key exchange.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webhook: Option<WebhookTlsIdentity>,
-}
-
-/// Certificate chain and matching key dedicated to HTTP webhook ingress.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebhookTlsIdentity {
-    /// PEM leaf, intermediates and root CA for the HTTPS service hostname.
-    pub certificate: PathBuf,
-    /// PEM private key for the HTTPS leaf.
-    pub private_key: PathBuf,
 }
 
 /// Cloudflare Tunnel exposure selected for this gateway.
@@ -969,28 +956,11 @@ fn clear_missing_model_routes(
 }
 
 impl TlsConfig {
-    pub(crate) fn private_keys(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.private_key.as_path()).chain(
-            self.webhook
-                .as_ref()
-                .map(|identity| identity.private_key.as_path()),
-        )
-    }
-
     fn validate(&self) -> Result<()> {
-        let webhook = self.webhook.as_ref().map(|identity| {
-            [
-                ("webhook TLS certificate", &identity.certificate),
-                ("webhook TLS private key", &identity.private_key),
-            ]
-        });
         for (name, path) in [
             ("TLS certificate", &self.certificate),
             ("TLS private key", &self.private_key),
-        ]
-        .into_iter()
-        .chain(webhook.into_iter().flatten())
-        {
+        ] {
             if !path.is_absolute() || !path.is_file() {
                 return Err(Error::Invalid(format!(
                     "{name} must be an existing absolute file"

@@ -10,7 +10,6 @@ use std::sync::Mutex;
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::{Error, Result};
@@ -548,7 +547,7 @@ pub(crate) fn credential_matches(candidate: &str, expected: &[u8; 32]) -> bool {
 }
 
 pub(crate) fn digest(value: &str) -> [u8; 32] {
-    Sha256::digest(value.as_bytes()).into()
+    crate::sha256::digest(value.as_bytes())
 }
 
 fn pairing_client_id(candidate: &[u8; 32]) -> String {

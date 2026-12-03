@@ -4,4 +4,4 @@
 pub const WIRE: u16 = 3;
 
 /// Durable storage contract.
-pub const STORAGE: u32 = 2;
+pub const STORAGE: u32 = 3;

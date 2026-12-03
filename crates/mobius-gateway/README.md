@@ -190,15 +190,9 @@ mobius-gateway init --listen 0.0.0.0:8741 \
 mobius-gateway connect --endpoint tls://gateway.example:8741
 ```
 
-Webhook senders that require hybrid TLS can use the same port when the operator configures a separate HTTPS identity in `gateway.toml`:
+Webhook senders can negotiate HTTP/1.1 with ALPN and X25519MLKEM768 on the same port, using the same ML-DSA-65 identity and chain. The listener selects standalone ML-KEM-768 whenever the sender offers it. Hybrid connections enter the HTTP watch-hook handler. Gateway pairing, commands and upgraded channels require pure TLS.
 
-```toml
-[tls.webhook]
-certificate = "/absolute/path/webhook-full-chain.pem"
-private_key = "/absolute/path/webhook-key.pem"
-```
-
-This identity requires an RSA or ECDSA hostname certificate, an RSA/ECDSA issuer chain including its root, and a matching private key outside the chat workspace. Senders negotiate HTTP/1.1 with ALPN, TLS 1.3, AES-256-GCM, and X25519MLKEM768. The gateway dispatches these connections directly to its HTTP watch-hook handler. Gateway pairing, gateway commands, and WebSocket upgrades require the primary identity and its pure post-quantum channel.
+A managed gateway can receive `MOBIUS_PLATFORM_LIVE_SESSIONS_URL` from its hosting platform. This is the exact HTTPS session-creation URL on port 443. Only Live creation, attachment and hangup for that endpoint can use the platform's public certificate chain. They still require TLS 1.3, AES-256-GCM and pure or hybrid ML-KEM. Inference, custom model endpoints and Git keep the ML-DSA-65 requirement.
 
 ### Pair a device
 
@@ -319,7 +313,9 @@ CLI autostart and the dashboard use this same version check.
 
 ## Release contracts
 
-The public contracts are **wire-3** for gateway communication and **storage-2**
+Storage-3 is a clean cutoff. A gateway with storage-2 cannot open a storage-3 volume, and this release refuses storage-2. Provision the new state and pair devices before directing traffic to it. A rollback requires the matching binary and its matching pre-cutover volume.
+
+The public contracts are **wire-3** for gateway communication and **storage-3**
 for durable state. The frame carries the numeric `wire` field. Wire covers the
 encrypted WebSocket and direct connections, gateway operations and events,
 and the Mobius-owned interfaces used by clients, relays and provider adapters.

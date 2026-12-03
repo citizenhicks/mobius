@@ -22,6 +22,7 @@ mod process_environment;
 mod publication;
 pub mod sandbox;
 pub mod server;
+mod sha256;
 pub mod storage_usage;
 pub mod telemetry;
 pub mod wire;

@@ -756,7 +756,7 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
         dir: &std::path::Path,
         name: &str,
         alg: &'static rcgen::SignatureAlgorithm,
-    ) -> (crate::config::WebhookTlsIdentity, CertificateDer<'static>) {
+    ) -> (TlsConfig, CertificateDer<'static>) {
         fn pem(label: &str, der: &[u8]) -> String {
             format!(
                 "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
@@ -782,7 +782,7 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
         .unwrap();
         std::fs::write(&private_key, pem("PRIVATE KEY", &leaf.serialize_der())).unwrap();
         (
-            crate::config::WebhookTlsIdentity {
+            TlsConfig {
                 certificate,
                 private_key,
             },
@@ -791,14 +791,9 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let (gateway, _) = files(dir.path(), "gateway", &rcgen::PKCS_ML_DSA_65);
-    let (webhook, authority) = files(dir.path(), "webhook", &rcgen::PKCS_ECDSA_P256_SHA256);
+    let (gateway, authority) = files(dir.path(), "gateway", &rcgen::PKCS_ML_DSA_65);
     let (server, grant) = configured_test_server_with(dir.path().join("state"), |config| {
-        config.tls = Some(TlsConfig {
-            certificate: gateway.certificate,
-            private_key: gateway.private_key,
-            webhook: Some(webhook),
-        });
+        config.tls = Some(gateway);
     })
     .await;
     let addr = server.listener.local_addr().unwrap();
@@ -806,10 +801,10 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
     let task = tokio::spawn(server.serve_until(async {
         drop(stop.await);
     }));
-    let mut provider = mobius::protocol::tls::external::hybrid_http_provider();
-    provider
-        .kx_groups
-        .insert(0, rustls::crypto::aws_lc_rs::kx_group::MLKEM768);
+    let provider = rustls::crypto::CryptoProvider {
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        ..rustls::crypto::CryptoProvider::clone(&mobius::protocol::tls::PROVIDER)
+    };
     let mut roots = rustls::RootCertStore::empty();
     roots.add(authority).unwrap();
     let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))

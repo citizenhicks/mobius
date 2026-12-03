@@ -15,6 +15,16 @@ use super::{
 };
 use serde::de::Error as _;
 
+/// Identifies the credential being replaced using the evidence permitted on its transport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementCredential {
+    /// HMAC over this TLS session's exporter.
+    ChannelProof([u8; 32]),
+    /// Directly supplied credential digest on local plaintext TCP.
+    LocalDigest([u8; 32]),
+}
+
 const MAX_REQUEST_ID_BYTES: usize = 256;
 
 fn deserialize_envelope<'de, D>(deserializer: D) -> std::result::Result<(u16, Value), D::Error>
@@ -184,7 +194,7 @@ pub enum ClientMessage {
         /// Empty after TLS credential proof, or the one-time code on local TCP.
         code: String,
         /// Exporter-bound replacement proof on TLS, or token digest on local TCP.
-        replacing_token_digest: [u8; 32],
+        replacement: ReplacementCredential,
         /// The client label.
         client_label: String,
         /// What this connection does for the gateway.

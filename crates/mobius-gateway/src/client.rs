@@ -36,6 +36,8 @@ impl<T> Transport for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 
 type BoxedTransport = Box<dyn Transport>;
 
+const GATEWAY_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Validated plaintext-loopback, authenticated-root TLS, or WSS endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -43,6 +45,7 @@ pub struct Endpoint {
     host: String,
     port: u16,
     websocket_authorization: Option<HeaderValue>,
+    platform_relay: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +141,20 @@ impl Endpoint {
         matches!(self.security, Security::WebSocketTls)
     }
 
+    /// Selects platform PKI for a known hosted WSS relay. The inner channel is always pinned.
+    /// The application must first verify the endpoint against its bundled platform origin.
+    /// # Errors
+    /// Returns an error for endpoints other than WSS on port 443.
+    pub fn with_platform_relay(mut self) -> Result<Self> {
+        if !self.is_websocket() || self.port != 443 {
+            return Err(Error::Invalid(
+                "platform relay requires WSS on port 443".into(),
+            ));
+        }
+        self.platform_relay = true;
+        Ok(self)
+    }
+
     /// Adds a bearer credential to the secure WebSocket upgrade only.
     /// The caller must verify that this endpoint is trusted to receive the credential.
     /// Gateway protocol authentication remains separate.
@@ -213,12 +230,13 @@ impl Endpoint {
             .map_err(|error| {
                 Error::Invalid(format!("TLS endpoint has an invalid server name: {error}"))
             })?;
-        let mut stream = TlsConnector::from(Arc::clone(config))
-            .connect(name, stream)
-            .await
-            .map_err(|error| {
-                Error::Protocol(format!("TLS handshake failed: {:?}", error.kind()))
-            })?;
+        let mut stream = tokio::time::timeout(
+            GATEWAY_HANDSHAKE_TIMEOUT,
+            TlsConnector::from(Arc::clone(config)).connect(name, stream),
+        )
+        .await
+        .map_err(|elapsed| Error::Protocol(format!("gateway TLS handshake timed out: {elapsed}")))?
+        .map_err(|error| Error::Protocol(format!("TLS handshake failed: {:?}", error.kind())))?;
         crate::channel::verify_gateway(&mut stream, credential).await?;
         Ok(Box::new(stream))
     }
@@ -295,11 +313,15 @@ impl Endpoint {
 
     async fn connect_websocket(&self, pin: [u8; 32], credential: &str) -> Result<BoxedTransport> {
         let config = crate::channel::websocket_config();
-        let (websocket, _) = connect_websocket(self.websocket_request()?, config, true)
-            .await
-            .map_err(|error| self.websocket_upgrade_error(error))?;
+        let request = self.websocket_request()?;
+        let (websocket, _) = if self.platform_relay {
+            mobius::protocol::tls::external::connect_platform_relay(request, config).await
+        } else {
+            connect_websocket(request, config, true).await
+        }
+        .map_err(|error| self.websocket_upgrade_error(error))?;
         let mut transport = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            GATEWAY_HANDSHAKE_TIMEOUT,
             crate::channel::connect(websocket, pin),
         )
         .await
@@ -418,6 +440,9 @@ impl FromStr for Endpoint {
             host: host.into(),
             port,
             websocket_authorization: None,
+            platform_relay: security == Security::WebSocketTls
+                && port == 443
+                && crate::cloudflare::quick_hostname(host),
         })
     }
 }
@@ -945,6 +970,17 @@ fn format_address(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_direct_tls_peer_times_out_before_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint: Endpoint = format!("tls://{addr}").parse().unwrap();
+        let (client, peer) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let (_silent_peer, _) = peer.unwrap();
+        let result = endpoint.secure_tcp(client.unwrap(), "unused").await;
+        assert!(matches!(result, Err(Error::Protocol(message)) if message.contains("timed out")));
+    }
 
     #[tokio::test]
     async fn websocket_upgrade_errors_explain_legacy_gateways_and_redact_responses() {

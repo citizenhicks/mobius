@@ -217,13 +217,12 @@ impl ReadyPayload {
 /// A stable digest of one catalog value's wire form.
 #[must_use]
 pub fn content_revision(value: &impl Serialize) -> String {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
+    let mut hasher = crate::sha256::Sha256::new();
     if let Err(error) = serde_json::to_writer(&mut hasher, value) {
         tracing::warn!(%error, "catalog revision covers a partially serialized record");
     }
     // The first 16 digest bytes, as 32 hex digits.
-    format!("{:.32x}", hasher.finalize())
+    crate::sha256::hex(&hasher.finish()[..16])
 }
 
 /// A cacheable part of the Ready catalog.

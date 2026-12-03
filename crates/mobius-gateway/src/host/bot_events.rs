@@ -807,7 +807,6 @@ async fn project_attention(
     session_id: &SessionId,
     record: &JournalEvent,
 ) -> Result<()> {
-    use sha2::{Digest as _, Sha256};
     let EventMsg::Frontend(FrontendEvent::Widget {
         capability,
         item: widget,
@@ -818,7 +817,10 @@ async fn project_attention(
     for item in widget.pending_attention_items() {
         // Stable item identity makes repeated widget snapshots and crash replay idempotent.
         let key = serde_json::to_vec(&(session_id, capability, &widget.id, &item.id))?;
-        let id = format!("attention-{:x}", Sha256::digest(key));
+        let id = format!(
+            "attention-{}",
+            crate::sha256::hex(&crate::sha256::digest(&key))
+        );
         if bots.storage.hook_event(&id)?.is_some() {
             continue;
         }

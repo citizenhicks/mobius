@@ -5,9 +5,9 @@ use super::{
     FrameReader, GatewayHost, GatewayNotification, HOST, Instant, JoinSet, Mutex, ORIGIN, Path,
     PendingSessionFileWrite, PrivateKeyDer, ProfileSnapshot, Rejection, Request, Response, Result,
     SEC_WEBSOCKET_PROTOCOL, SelectedChat, ServerFrame, ServerMessage, SharedFrame, StatusCode,
-    TcpStream, TlsAcceptor, TlsConfig, Utc, Uuid, accept_hdr_async_with_config, broadcast,
-    handle_message, read_frame, read_frame_with_limit, selected_broadcast, validate_wire,
-    websocket_error, write_frame, write_rejection, write_server_error,
+    TcpStream, TlsConfig, Utc, Uuid, accept_hdr_async_with_config, broadcast, handle_message,
+    read_frame, read_frame_with_limit, selected_broadcast, validate_wire, websocket_error,
+    write_frame, write_rejection, write_server_error,
 };
 use crate::host::GatewayUpdate;
 use crate::wire::ProfileParts;
@@ -105,7 +105,7 @@ enum PreAuthClientMessage {
     },
     RepairPairing {
         code: String,
-        replacing_token_digest: [u8; 32],
+        replacement: crate::wire::ReplacementCredential,
         client_label: String,
         client: ClientCapabilities,
     },
@@ -960,19 +960,26 @@ async fn authenticate_client(
         ),
         PreAuthClientMessage::RepairPairing {
             code,
-            replacing_token_digest,
+            replacement,
             client_label,
             client,
         } => (
             credential_digest(&code).and_then(|digest| {
-                auth.repair_digest(&digest, &client_label, |stored| match credential {
-                    Some(bound) => crate::channel::tls::verify_proof(
-                        stored,
-                        b"replace",
-                        &bound.exporter,
-                        &replacing_token_digest,
-                    ),
-                    None => crate::auth::equal_digest(stored, &replacing_token_digest),
+                auth.repair_digest(&digest, &client_label, |stored| {
+                    match (credential, &replacement) {
+                        (Some(bound), crate::wire::ReplacementCredential::ChannelProof(proof)) => {
+                            crate::channel::tls::verify_proof(
+                                stored,
+                                b"replace",
+                                &bound.exporter,
+                                proof,
+                            )
+                        }
+                        (None, crate::wire::ReplacementCredential::LocalDigest(digest)) => {
+                            crate::auth::equal_digest(stored, digest)
+                        }
+                        _ => false,
+                    }
                 })
             }),
             client,
@@ -1178,7 +1185,7 @@ async fn write_request_result(
 
 pub(super) struct DirectTls {
     gateway: Arc<rustls::ServerConfig>,
-    webhook: Option<Arc<rustls::ServerConfig>>,
+    webhook: Arc<rustls::ServerConfig>,
 }
 
 impl DirectTls {
@@ -1186,68 +1193,33 @@ impl DirectTls {
         &self,
         stream: TcpStream,
     ) -> std::io::Result<(tokio_rustls::server::TlsStream<TcpStream>, bool)> {
-        let Some(webhook) = &self.webhook else {
-            return Ok((
-                TlsAcceptor::from(Arc::clone(&self.gateway))
-                    .accept(stream)
-                    .await?,
-                false,
-            ));
-        };
         let hello =
             tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
                 .await?;
         let client = hello.client_hello();
-        let groups = client.named_groups().unwrap_or_default();
-        let offers_pure = groups.contains(&rustls::NamedGroup::MLKEM768)
-            && client
-                .signature_schemes()
-                .contains(&rustls::SignatureScheme::ML_DSA_65);
+        let offers_pure = client
+            .named_groups()
+            .unwrap_or_default()
+            .contains(&rustls::NamedGroup::MLKEM768);
         let http_only = !offers_pure
-            && groups.contains(&rustls::NamedGroup::X25519MLKEM768)
             && client
                 .alpn()
-                .is_some_and(|mut protocols| protocols.any(|p| p == b"http/1.1"));
-        let config = if http_only { webhook } else { &self.gateway };
+                .is_some_and(|mut alpn| alpn.any(|p| p == b"http/1.1"));
+        let config = if http_only {
+            &self.webhook
+        } else {
+            &self.gateway
+        };
         Ok((hello.into_stream(Arc::clone(config)).await?, http_only))
     }
 }
 
-pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
-    use mobius::protocol::tls;
-    let gateway = direct_server(
-        &config.certificate,
-        &config.private_key,
-        Arc::clone(&tls::PROVIDER),
-    )?;
-    let webhook = config
-        .webhook
-        .as_ref()
-        .map(|identity| {
-            let mut config = direct_server(
-                &identity.certificate,
-                &identity.private_key,
-                Arc::new(tls::external::hybrid_http_provider()),
-            )?;
-            config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            Ok::<_, Error>(Arc::new(config))
-        })
-        .transpose()?;
-    Ok(DirectTls {
-        gateway: Arc::new(gateway),
-        webhook,
-    })
-}
-
 /// Reject incomplete, mixed-profile, or mismatched configured identities before accepting clients.
-fn direct_server(
-    certificate: &Path,
-    private_key: &Path,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-) -> Result<rustls::ServerConfig> {
+pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
     use rustls::{pki_types::UnixTime, sign::CertifiedKey};
-    let certificates = load_certificates(certificate)?;
-    let private_key = load_private_key(private_key)?;
+    let provider = Arc::clone(&mobius::protocol::tls::external::PROVIDER);
+    let certificates = load_certificates(&config.certificate)?;
+    let private_key = load_private_key(&config.private_key)?;
     let (leaf, issuers) = certificates
         .split_first()
         .ok_or_else(|| Error::Invalid("missing direct TLS certificate".into()))?;
@@ -1296,11 +1268,21 @@ fn direct_server(
             "direct TLS signing key does not match its allowed profile".into(),
         ));
     }
-    Ok(rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| Error::Invalid(format!("invalid TLS policy: {e}")))?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(identity))))
+    let resolver: Arc<dyn rustls::server::ResolvesServerCert> =
+        Arc::new(rustls::sign::SingleCertAndKey::from(identity));
+    let server = |provider| -> Result<_> {
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| Error::Invalid(format!("invalid TLS policy: {e}")))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::clone(&resolver));
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Arc::new(config))
+    };
+    Ok(DirectTls {
+        gateway: server(Arc::clone(&mobius::protocol::tls::PROVIDER))?,
+        webhook: server(provider)?,
+    })
 }
 
 pub(super) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
@@ -1334,6 +1316,42 @@ mod tests {
     use super::*;
     use crate::wire::{FrameReader, RunStats};
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn repair_evidence_must_match_the_transport() {
+        use crate::wire::ReplacementCredential::{ChannelProof, LocalDigest};
+        let dir = tempfile::tempdir().unwrap();
+        let (store, grant) =
+            AuthStore::initialize(dir.path().join("auth.json"), Default::default()).unwrap();
+        let old = store.pair(&grant.code, "device").unwrap();
+        let previous = crate::auth::digest(&old.token);
+        let code = store.create_pairing_code().unwrap();
+        let bound = ChannelCredential {
+            digest: crate::auth::digest(&code.code),
+            exporter: [42; 32],
+        };
+        let tag = crate::channel::tls::proof(&previous, b"replace", &bound.exporter);
+        for (credential, replacement, accepted) in [
+            (Some(&bound), LocalDigest(previous), false),
+            (None, ChannelProof(tag), false),
+            (Some(&bound), ChannelProof(tag), true),
+        ] {
+            let request = PreAuthClientMessage::RepairPairing {
+                code: if credential.is_some() {
+                    String::new()
+                } else {
+                    code.code.clone()
+                },
+                replacement,
+                client_label: "device".into(),
+                client: ClientCapabilities::default(),
+            };
+            let result = authenticate_client(request, &store, &mut tokio::io::sink(), credential)
+                .await
+                .unwrap();
+            assert_eq!(result.is_some(), accepted);
+        }
+    }
 
     fn profile() -> ProfileSnapshot {
         ProfileSnapshot {

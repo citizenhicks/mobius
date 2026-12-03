@@ -36,7 +36,8 @@ pub(crate) use self::codec::{
 pub use self::harness::*;
 pub use self::memory::*;
 pub use self::messages::{
-    ClientFrame, ClientMessage, GatewayResponseError, ServerFrame, ServerMessage,
+    ClientFrame, ClientMessage, GatewayResponseError, ReplacementCredential, ServerFrame,
+    ServerMessage,
 };
 pub use self::receiver::*;
 pub use self::records::*;

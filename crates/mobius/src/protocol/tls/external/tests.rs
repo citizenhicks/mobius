@@ -2,6 +2,8 @@ use super::*;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SignatureAlgorithm,
 };
+use rustls::crypto::SupportedKxGroup;
+use rustls::pki_types::CertificateDer;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -59,7 +61,9 @@ async fn pooled_concurrent_connections_require_the_matching_key_exchange_leaf_an
         .unwrap();
     let cases = [
         (MLKEM768, &pq_ca, &PQ, true),
-        (X25519MLKEM768, &ec_ca, &EC, true),
+        (X25519MLKEM768, &pq_ca, &PQ, true),
+        (X25519MLKEM768, &ec_ca, &EC, false),
+        (X25519, &pq_ca, &PQ, false),
         (MLKEM768, &pq_ca, &EC, false),
         (MLKEM768, &ec_ca, &PQ, false),
         (X25519MLKEM768, &pq_ca, &EC, false),
@@ -110,4 +114,29 @@ async fn pooled_concurrent_connections_require_the_matching_key_exchange_leaf_an
         }
     }))
     .await;
+}
+
+#[test]
+fn client_offers_pure_first_even_without_a_managed_root() {
+    let config = config(rustls::RootCertStore::empty()).unwrap();
+    let mut client =
+        rustls::ClientConnection::new(config, ServerName::try_from("service.example").unwrap())
+            .unwrap();
+    let mut bytes = Vec::new();
+    client.write_tls(&mut bytes).unwrap();
+    let mut acceptor = rustls::server::Acceptor::default();
+    acceptor.read_tls(&mut bytes.as_slice()).unwrap();
+    let accepted = acceptor.accept().unwrap().unwrap();
+    let hello = accepted.client_hello();
+    assert_eq!(
+        hello.named_groups().unwrap(),
+        &[
+            rustls::NamedGroup::MLKEM768,
+            rustls::NamedGroup::X25519MLKEM768
+        ]
+    );
+    assert_eq!(
+        hello.signature_schemes(),
+        &[rustls::SignatureScheme::ML_DSA_65]
+    );
 }

@@ -79,6 +79,7 @@ async fn transport(api: VoiceApi) -> (Arc<RealtimeTransport>, TcpListener) {
     (
         Arc::new(RealtimeTransport {
             api,
+            platform_live: false,
             client: crate::backend::model::provider::http_client_builder()
                 .unwrap()
                 .redirect(reqwest::redirect::Policy::none())
@@ -616,4 +617,38 @@ async fn sideband_event_backpressure_preserves_order_and_terminal_errors() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn platform_live_requires_the_provisioned_https_sessions_endpoint() {
+    let allowed = "https://platform.example/api/v1/live/sessions";
+    for (url, provisioned, expected) in [
+        (allowed, Some(allowed), true),
+        (allowed, None, false),
+        (
+            "https://other.example/api/v1/live/sessions",
+            Some(allowed),
+            false,
+        ),
+        (
+            "https://platform.example/api/v1/models",
+            Some(allowed),
+            false,
+        ),
+        (
+            "https://platform.example:8443/api/v1/live/sessions",
+            Some(allowed),
+            false,
+        ),
+        (
+            "http://platform.example/api/v1/live/sessions",
+            Some(allowed),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            configured_platform_live(&Url::parse(url).unwrap(), provisioned),
+            expected
+        );
+    }
 }

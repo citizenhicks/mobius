@@ -40,42 +40,48 @@ The iPhone and iPad app connects to the same gateway and is maintained separatel
 | --- | --- |
 | Möbius client ↔ gateway, through a relay | TLS 1.3, standalone ML-KEM-768, and a paired ML-DSA-65 public key. The relay forwards encrypted records. Pairing, login, chat, remote desktop and gateway-carried audio share this channel. |
 | Möbius client ↔ direct TLS gateway | The same pure profile with a hostname-verified ML-DSA-65 certificate chain and an independently installed CA. |
-| Gateway ↔ model API, OAuth endpoint or provider WebSocket | Prefer standalone ML-KEM-768 with ML-DSA-65 authentication when a trusted PQ CA is available. Allow X25519MLKEM768 with a valid RSA/ECDSA certificate chain and handshake signature. Reject classical-only key exchange. |
-| Incoming third-party HTTPS webhooks | The direct listener offers pure by default. An optional RSA/ECDSA identity enables hybrid for HTTP/1.1 webhook traffic on the same port. Gateway authentication always requires pure. |
-| Other Rust-managed external HTTPS, including extension Git checkouts | Apply the external profile. An extension needs a compatible smart HTTPS Git origin. Möbius no longer generates SSH keys. |
-| Apple services, managed hosting and tunnel infrastructure | Platform-managed connections have their own TLS and signing policies. The paired channel inside a managed relay still requires the pure profile. |
+| Gateway ↔ model API, OAuth endpoint or provider WebSocket | Offer ML-KEM-768 first and X25519MLKEM768 second. Both require a hostname-verified ML-DSA-65 certificate chain and ML-DSA-65 handshake signature. |
+| Incoming third-party HTTPS webhooks | One ML-DSA-65 identity serves the port. The listener chooses pure when offered. Hybrid is available only to HTTP/1.1 webhook senders. |
+| Other Rust-managed external HTTPS, including extension Git checkouts | Use the same external profile. Extension installation requires a compatible smart HTTPS Git origin. The computer runtime’s npm and Playwright installers also require a compatible HTTPS download source. |
+| Known hosted WSS relays and managed Live signaling | Rust requires pure or hybrid ML-KEM and accepts a public CA signature on the approved platform origin. iOS uses system TLS 1.3 for its outer WSS and account HTTPS. It refuses redirects but cannot enforce a PQ group there. The paired channel inside a relay stays pure. |
+| Apple sign-in, APNs and platform control APIs | Apple identity tokens use RS256. Apple client and APNs provider tokens use ES256. Managed hosting and tunnel control APIs use platform HTTPS, whose group and signature can be classical. |
 | Direct WebRTC call media | WebRTC negotiates its own DTLS-SRTP session with the media provider. It has no Möbius PQ guarantee. |
 | Local operator TCP and stored data | Local TCP uses an operator credential on loopback. Transport encryption ends at each application endpoint. Disk, backup and operating-system protections have separate owners. |
 
-Both TLS profiles require TLS 1.3 and AES-256-GCM with SHA-384. Pure removes elliptic curves and RSA from both key exchange and peer authentication. The external hybrid combines X25519 and ML-KEM for key exchange. Its RSA/ECDSA authentication remains classical. A new remote session on either gateway transport proves knowledge of the pairing credential in both directions using HMAC-SHA-256 over that session's TLS exporter. Upgrading from the Noise release requires pairing again. Programs launched by an agent, external browsers and the operating system use their own network stacks. The manual macOS updater relies on Apple Developer ID and notarization. See the [gateway installation guide](crates/mobius-gateway/README.md) for trust anchors and listener setup.
+Both TLS profiles require TLS 1.3 and AES-256-GCM with SHA-384. Pure removes elliptic curves and RSA from both key exchange and peer authentication. The external hybrid combines X25519 and ML-KEM for key exchange. Both modes authenticate with ML-DSA-65 outside the listed platform exceptions. A classical-only certificate ends the handshake before the client sends a credential. A new remote session on either gateway transport proves knowledge of the pairing credential in both directions using HMAC-SHA-256 over that session's TLS exporter. Upgrading from the Noise release requires pairing again. Programs launched by an agent, external browsers and the operating system use their own network stacks. The manual macOS updater relies on Apple Developer ID and notarization. See the [gateway installation guide](crates/mobius-gateway/README.md) for trust anchors and listener setup.
 
 On an established connection, a 26-byte prompt used 309 bytes of TLS records with either the hardened hybrid baseline or the pure gateway. Across 80 streamed chat turns per build on a simulated 60 ms RTT, 10 Mb/s link, median delivery of the first visible text was 68.64 ms with hybrid and 69.21 ms with the final pure build. Fresh inner handshakes used 2,907 bytes with hybrid and 8,018 bytes with pure. The benchmark used a local deterministic model on an Apple M4 Max.
 
+Tightening third-party authentication was measured separately against that pure gateway. In the same 80-turn chat workload, median time to first visible text was 67.73 ms before and 67.79 ms after. The 26-byte prompt used 309 encrypted bytes and the inner handshake used 8,018 bytes in both builds.
+
 ### Provider compatibility
 
-These are certificate-verified TLS probes from one network on **2026-12-03** using OpenSSL 4.1.0. Each host was tested separately with the pure and hybrid profiles. The production Rust connector independently confirmed every allow/block result. No API keys, prompts or paid requests were sent. Providers can change certificates, TLS settings and regional edges independently. A hosted runtime that cannot enforce either profile must block provider egress even when the origin supports hybrid.
+On **2026-12-03**, OpenSSL 4.1.0 offered TLS 1.3 and AES-256-GCM to each public host below, first with standalone ML-KEM-768, then with X25519MLKEM768, requiring ML-DSA-65 in both probes. The production Rust connector also attempted a handshake to each host. No credentials or HTTP requests were sent. These observations describe the edges reached from one network.
 
-| Built-in provider or service | Tested host | Pure | Hybrid authentication | Result on this route |
+| Provider or service | Tested host | Standalone + ML-DSA-65 | Hybrid + ML-DSA-65 | Direct Rust connection |
 | --- | --- | --- | --- | --- |
-| OpenAI HTTP and socket | `api.openai.com` | Rejected | ECDSA P-256 | Allowed |
-| OpenAI Codex login | `auth.openai.com` | Rejected | ECDSA P-256 | Allowed |
-| OpenAI Codex API | `chatgpt.com` | Rejected | ECDSA P-256 | Allowed |
-| Anthropic | `api.anthropic.com` | Rejected | ECDSA P-256 | Allowed |
-| Mistral | `api.mistral.ai` | Rejected | ECDSA P-256 | Allowed |
-| Kimi | `api.moonshot.ai` | Rejected | RSA-PSS | Allowed |
-| DeepSeek | `api.deepseek.com` | Timed out | RSA-PSS | Allowed |
-| OpenRouter | `openrouter.ai` | Rejected | ECDSA P-256 | Allowed |
+| OpenAI HTTP and socket | `api.openai.com` | Rejected | Rejected | Blocked |
+| OpenAI Codex login | `auth.openai.com` | Rejected | Rejected | Blocked |
+| OpenAI Codex API | `chatgpt.com` | Rejected | Rejected | Blocked |
+| Anthropic | `api.anthropic.com` | Rejected | Rejected | Blocked |
+| Mistral | `api.mistral.ai` | Rejected | Rejected | Blocked |
+| Kimi | `api.moonshot.ai` | Rejected | Rejected | Blocked |
+| DeepSeek | `api.deepseek.com` | Timed out | Unapproved signature | Blocked |
+| OpenRouter | `openrouter.ai` | Rejected | Rejected | Blocked |
 | A2Agent | `api.a2agent.me` | Rejected | Rejected | Blocked |
 | AI/ML API | `api.aimlapi.com` | TLS version alert | TLS version alert | Blocked |
 | GitHub Git HTTPS | `github.com` | Rejected | Rejected | Blocked |
-| Custom provider or Git origin | Operator-configured host | Depends on origin and trust anchors | Depends on origin | Checked when connecting |
+| Local qualification server with trusted ML-DSA-65 CA | Loopback TLS fixture | Passed | Passed | Allowed |
+| Custom provider or Git origin | Operator-configured host | Depends on origin | Depends on origin | Verified at connection |
 
-To repeat a hybrid probe, use an OpenSSL build that supports the named group. For the pure probe, substitute `-groups MLKEM768 -sigalgs mldsa65` and supply the trusted CA with `-CAfile` when needed.
+Provision private trust anchors through `SSL_CERT_FILE`. To repeat the public probes, run the following with an OpenSSL build that supports both groups. The production connector additionally restricts every issuer signature to ML-DSA-65.
 
 ```sh
 host=api.openai.com
-openssl s_client -brief -connect "$host:443" -servername "$host" -verify_hostname "$host" \
-  -verify_return_error -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519MLKEM768 </dev/null
+for group in MLKEM768 X25519MLKEM768; do
+  openssl s_client -brief -connect "$host:443" -servername "$host" -verify_hostname "$host" \
+    -verify_return_error -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups "$group" -sigalgs mldsa65 </dev/null
+done
 ```
 
 ## Benchmark

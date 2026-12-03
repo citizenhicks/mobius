@@ -582,6 +582,7 @@ pub(super) enum WebSocketConnectError {
 pub(super) async fn connect_authorized_websocket<'a, F, Fut>(
     auth: Option<&'a dyn super::authorization::OpenAiAuthorization>,
     url: &str,
+    platform_live: bool,
     max_message_bytes: usize,
     connect_timeout: Option<Duration>,
     mut authorize: F,
@@ -638,7 +639,14 @@ where
         let config = WebSocketConfig::default()
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
-        let attempt = crate::protocol::tls::external::connect_websocket(request, config, false);
+        let attempt = async {
+            use crate::protocol::tls::external;
+            if platform_live {
+                external::connect_platform_relay(request, config).await
+            } else {
+                external::connect_websocket(request, config, false).await
+            }
+        };
         let result = if let Some(limit) = connect_timeout {
             let Ok(result) = tokio::time::timeout(limit, attempt).await else {
                 return Err(WebSocketConnectError::TimedOut);

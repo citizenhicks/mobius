@@ -49,6 +49,7 @@ impl DictationProvider {
         let mut socket = transport::connect_authorized_websocket(
             self.auth.as_ref().map(|a| a as &dyn OpenAiAuthorization),
             url.as_str(),
+            false,
             MAX_TRANSCRIPT_BYTES * 2,
             Some(Duration::from_millis(
                 self.settings.socket_connect_timeout_ms,

@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use sha2::{Digest as _, Sha256};
 
 use crate::wire::SshIdentityRecord;
 
@@ -85,7 +84,7 @@ fn parse_public_key(label: &str, value: &[u8]) -> Option<SshIdentityRecord> {
         return None;
     }
     let fingerprint =
-        base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob));
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(crate::sha256::digest(&blob));
     Some(SshIdentityRecord {
         label: label.into(),
         algorithm: algorithm.into(),

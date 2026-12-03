@@ -1,7 +1,6 @@
 use super::{
     Component, Error, MAX_WORKSPACE_DIRECTORY_NAME_BYTES, Path, PathBuf, Result, TlsConfig, env, fs,
 };
-use sha2::Digest as _;
 
 /// A canonical workspace directory checked against the gateway's private boundaries.
 #[derive(Debug)]
@@ -134,8 +133,7 @@ fn validate_workspace_boundaries(
         ));
     }
     if tls.is_some_and(|tls| {
-        tls.private_keys()
-            .any(|key| fs::canonicalize(key).is_ok_and(|key| key.starts_with(path)))
+        fs::canonicalize(&tls.private_key).is_ok_and(|key| key.starts_with(path))
     }) {
         return Err(Error::Invalid(
             "TLS private key must be stored outside every chat workspace".into(),
@@ -145,8 +143,8 @@ fn validate_workspace_boundaries(
 }
 
 pub(crate) fn workspace_id(path: &Path) -> String {
-    let digest = sha2::Sha256::digest(path.as_os_str().as_encoded_bytes());
-    format!("path-v1:{digest:x}")
+    let digest = crate::sha256::digest(path.as_os_str().as_encoded_bytes());
+    format!("path-v1:{}", crate::sha256::hex(&digest))
 }
 
 pub(crate) fn local_user_name() -> Option<String> {
