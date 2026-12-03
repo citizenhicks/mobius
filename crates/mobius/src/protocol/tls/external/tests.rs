@@ -8,6 +8,9 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
+const CUSTOM: Purpose = Purpose::External(TrustRoots::Operator);
+const HOSTED: Purpose = Purpose::External(TrustRoots::Public);
+
 type Authority = (CertificateDer<'static>, Issuer<'static, KeyPair>);
 fn authority(algorithm: &'static SignatureAlgorithm, name: &str) -> Authority {
     let key = KeyPair::generate_for(algorithm).unwrap();
@@ -58,7 +61,7 @@ async fn external_connections_require_pq_exchange_and_trusted_approved_signature
     for root in [&pq_ca.0, &ec_ca.0, &ed_ca.0, &rsa_ca.0] {
         roots.add(root.clone()).unwrap();
     }
-    let client = http_builder(&Purpose::External.config(roots).unwrap())
+    let client = http_builder(&CUSTOM.config(roots).unwrap())
         .no_proxy()
         .build()
         .unwrap();
@@ -140,9 +143,7 @@ async fn external_connections_require_pq_exchange_and_trusted_approved_signature
 
 #[test]
 fn client_offers_pure_first_even_without_a_managed_root() {
-    let config = Purpose::External
-        .config(rustls::RootCertStore::empty())
-        .unwrap();
+    let config = CUSTOM.config(rustls::RootCertStore::empty()).unwrap();
     let mut client =
         rustls::ClientConnection::new(config, ServerName::try_from("service.example").unwrap())
             .unwrap();
@@ -186,10 +187,11 @@ async fn conventional_tls_is_available_only_in_an_exception_and_still_requires_t
         let server = server(vec![aws_lc_rs::kx_group::X25519], version, &ca, &EC);
         for (purpose, trusted, host, allowed) in [
             (Purpose::Model, true, "localhost", true),
-            (Purpose::Platform, true, "localhost", true),
-            (Purpose::External, true, "localhost", false),
+            (Purpose::GitHub, true, "localhost", true),
+            (CUSTOM, true, "localhost", false),
+            (HOSTED, true, "localhost", false),
             (Purpose::Model, false, "localhost", false),
-            (Purpose::Platform, true, "wrong.example", false),
+            (Purpose::GitHub, true, "wrong.example", false),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let socket = TcpStream::connect(listener.local_addr().unwrap())
@@ -208,4 +210,13 @@ async fn conventional_tls_is_available_only_in_an_exception_and_still_requires_t
             assert_eq!(peer.is_ok(), allowed);
         }
     }
+}
+
+#[test]
+fn only_operator_managed_routes_read_the_extra_ca_file() {
+    let missing = Some(Path::new("absent-operator-test-ca.pem"));
+    assert!(HOSTED.load(missing).is_ok());
+    assert!(Purpose::GitHub.load(missing).is_ok());
+    assert!(Purpose::Model.load(missing).is_err());
+    assert!(CUSTOM.load(missing).is_err());
 }

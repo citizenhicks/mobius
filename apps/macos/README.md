@@ -31,13 +31,13 @@ A build without either configuration has no Cloud sign-in. Changing the API URL
 requires a new sign-in; 0.17.7 also requires existing Cloud users to sign in once again
 because credentials are now isolated by the complete service URL.
 
-The bundled Cloud API at `https://mobius.thinkingsand.dev:443` and its exact
-signed-in gateway relay can use conventional, certificate-verified TLS 1.3 or
-1.2. The paired channel inside the relay still requires standalone ML-KEM-768
-and the pinned ML-DSA-65 identity. Custom account HTTPS origins require TLS 1.3,
-AES-256-GCM and either standalone ML-KEM-768 or X25519MLKEM768. Both exchanges
-accept a hostname-verified ML-DSA-65, RSA or ECDSA certificate. Use
-`SSL_CERT_FILE` for private trust roots. Account HTTP refuses redirects. Browser
+Cloud account HTTPS and gateway WSS require TLS 1.3, AES-256-GCM and either
+standalone ML-KEM-768 or X25519MLKEM768. Both exchanges accept a hostname-verified
+ML-DSA-65, RSA or ECDSA certificate. The bundled Cloud API at
+`https://mobius.thinkingsand.dev:443` and its matched hosted relay trust public
+CAs only. Custom origins also accept private roots from `SSL_CERT_FILE`.
+Account HTTP refuses redirects. The paired channel inside WSS requires standalone
+ML-KEM-768 and the pinned ML-DSA-65 identity. Browser
 sign-in runs in the system authentication session.
 
 ## Build and run

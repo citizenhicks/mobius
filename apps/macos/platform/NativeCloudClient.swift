@@ -117,17 +117,6 @@ struct CloudConfig: Codable, Equatable, Sendable {
         return config
     }
 
-    /// The shipped Cloudflare service is the sole platform TLS exception for account HTTP.
-    static func isBundledCloudAPI(_ api: URL) -> Bool {
-        api.scheme == "https" && api.host()?.lowercased() == "mobius.thinkingsand.dev"
-            && (api.port ?? 443) == 443 && api.user == nil && api.password == nil
-    }
-
-    /// The credential is separately matched to the exact gateway of the signed-in account.
-    var usesBundledCloudRelay: Bool {
-        Self.isBundledCloudAPI(api) && gateway == "wss://mobius-{id}.thinkingsand.dev"
-    }
-
     /// The gateway this account's Cloud must hand out; pins the bearer to it.
     func gatewayEndpoint(for userID: UUID) -> String {
         let digest = SHA256.hash(data: Data(userID.uuidString.lowercased().utf8))
@@ -256,8 +245,7 @@ struct CloudCredential: Codable, Equatable {
 }
 
 /// Called on Rust's socket worker; reads Keychain afresh for pairing, reconnects and transfers.
-/// 0 is self-hosted; 1 and 2 copy a credential (2 selects the bundled Cloudflare relay);
-/// -1 means Cloud sign-in is required.
+/// Returns 0 for a self-hosted endpoint, 1 after copying the credential, or -1 when sign-in is required.
 @_cdecl("mobius_native_cloud_gateway_token")
 public func nativeCloudGatewayToken(
     _ endpoint: UnsafePointer<CChar>, _ output: UnsafeMutablePointer<UInt8>, _ capacity: Int
@@ -270,7 +258,7 @@ public func nativeCloudGatewayToken(
         let bytes = Array(try credential.gatewayToken(for: endpoint, config: config).utf8)
         guard bytes.count == capacity else { return -1 }
         output.update(from: bytes, count: bytes.count)
-        return config.usesBundledCloudRelay ? 2 : 1
+        return 1
     } catch { return -1 }
 }
 

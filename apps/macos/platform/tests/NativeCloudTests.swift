@@ -440,25 +440,6 @@ private func client(_ status: Int, _ body: String) -> CloudClient {
 @Test func cloudConfigRejectsUnsafeValues() throws {
     var valid = config
     #expect(valid.isValid)
-    for origin in ["https://mobius.thinkingsand.dev/", "https://MOBIUS.THINKINGSAND.DEV:443/"] {
-        valid.api = URL(string: origin)!
-        #expect(CloudConfig.isBundledCloudAPI(valid.api))
-    }
-    for origin in [
-        "http://mobius.thinkingsand.dev/", "https://mobius.thinkingsand.dev:8443/",
-        "https://mobius.thinkingsand.dev.example/", "https://mobius.thinkingsand.dev@evil.example/",
-        "https://custom.example/",
-    ] {
-        valid.api = URL(string: origin)!
-        #expect(!CloudConfig.isBundledCloudAPI(valid.api))
-    }
-    valid = config
-    valid.api = URL(string: "https://mobius.thinkingsand.dev/")!
-    #expect(valid.usesBundledCloudRelay)
-    valid.gateway = "wss://mobius-{id}.thinkingsand.dev:8443"
-    #expect(!valid.usesBundledCloudRelay)
-    valid.gateway = "wss://mobius-{id}.thinkingsand.dev.example"
-    #expect(!valid.usesBundledCloudRelay)
     valid.api = URL(string: "http://localhost:8787/")!
     #expect(!valid.isValid)
     valid = config

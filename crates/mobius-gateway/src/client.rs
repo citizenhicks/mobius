@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
-use mobius::protocol::tls::external::connect_websocket;
+use mobius::protocol::tls::external::TrustRoots;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
@@ -45,7 +45,7 @@ pub struct Endpoint {
     host: String,
     port: u16,
     websocket_authorization: Option<HeaderValue>,
-    platform_relay: bool,
+    relay_roots: TrustRoots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,17 +141,17 @@ impl Endpoint {
         matches!(self.security, Security::WebSocketTls)
     }
 
-    /// Selects platform PKI for a known hosted WSS relay. The inner channel is always pinned.
-    /// The application must first verify the endpoint against its bundled platform origin.
+    /// Requires public CA roots for a known hosted WSS relay. The inner channel is always pinned.
+    /// The application must first verify the endpoint against its bundled service origin.
     /// # Errors
     /// Returns an error for endpoints other than WSS on port 443.
-    pub fn with_platform_relay(mut self) -> Result<Self> {
+    pub fn with_hosted_relay(mut self) -> Result<Self> {
         if !self.is_websocket() || self.port != 443 {
             return Err(Error::Invalid(
-                "platform relay requires WSS on port 443".into(),
+                "hosted relay requires WSS on port 443".into(),
             ));
         }
-        self.platform_relay = true;
+        self.relay_roots = TrustRoots::Public;
         Ok(self)
     }
 
@@ -314,12 +314,11 @@ impl Endpoint {
     async fn connect_websocket(&self, pin: [u8; 32], credential: &str) -> Result<BoxedTransport> {
         let config = crate::channel::websocket_config();
         let request = self.websocket_request()?;
-        let (websocket, _) = if self.platform_relay {
-            mobius::protocol::tls::external::connect_platform_relay(request, config).await
-        } else {
-            connect_websocket(request, config, true).await
-        }
-        .map_err(|error| self.websocket_upgrade_error(error))?;
+        let (websocket, _) = self
+            .relay_roots
+            .connect_relay(request, config)
+            .await
+            .map_err(|error| self.websocket_upgrade_error(error))?;
         let mut transport = tokio::time::timeout(
             GATEWAY_HANDSHAKE_TIMEOUT,
             crate::channel::connect(websocket, pin),
@@ -440,9 +439,14 @@ impl FromStr for Endpoint {
             host: host.into(),
             port,
             websocket_authorization: None,
-            platform_relay: security == Security::WebSocketTls
+            relay_roots: if security == Security::WebSocketTls
                 && port == 443
-                && crate::cloudflare::quick_hostname(host),
+                && crate::cloudflare::quick_hostname(host)
+            {
+                TrustRoots::Public
+            } else {
+                TrustRoots::Operator
+            },
         })
     }
 }

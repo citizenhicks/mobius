@@ -1,5 +1,6 @@
 //! Account HTTP runs on the shared Tokio runtime with the external TLS policy.
-use reqwest::{Client, Method, redirect::Policy};
+use mobius::protocol::tls::external::TrustRoots;
+use reqwest::{Client, Method, Url, redirect::Policy};
 use serde::Deserialize;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
@@ -9,7 +10,6 @@ use tokio::task::AbortHandle;
 #[derive(Deserialize)]
 struct Request {
     url: String,
-    platform: bool,
     method: String,
     authorization: Option<String>,
     body: Option<String>,
@@ -19,10 +19,12 @@ struct Request {
 const MAX_RESPONSE: usize = 64 * 1024;
 const OVERSIZED: i32 = -2;
 
-async fn exchange(client: &Client, request: Request) -> Result<(i32, Vec<u8>), i32> {
+async fn exchange(request: Request) -> Result<(i32, Vec<u8>), i32> {
     let method = Method::from_bytes(request.method.as_bytes()).map_err(|_invalid_method| -1)?;
-    let mut http = client
-        .request(method, request.url)
+    let url = Url::parse(&request.url).map_err(|_invalid_url| -1)?;
+    let mut http = client(&url)
+        .ok_or(-1)?
+        .request(method, url)
         .timeout(Duration::from_secs(request.timeout))
         .header(reqwest::header::ACCEPT, "application/json");
     if let Some(authorization) = request.authorization {
@@ -57,24 +59,43 @@ async fn read_response(mut response: reqwest::Response) -> Result<(i32, Vec<u8>)
     Ok((i32::from(response.status().as_u16()), data))
 }
 
-fn client(platform: bool) -> Option<&'static Client> {
-    use mobius::protocol::tls::external;
+/// The shipped account API and per-account relays authenticate with public CAs.
+pub(super) fn bundled_origin(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if url.port_or_known_default() != Some(443) {
+        return false;
+    }
+    match url.scheme() {
+        "https" => host == "mobius.thinkingsand.dev",
+        "wss" => host
+            .strip_prefix("mobius-")
+            .and_then(|s| s.strip_suffix(".thinkingsand.dev"))
+            .is_some_and(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+        _ => false,
+    }
+}
+
+fn client(url: &Url) -> Option<&'static Client> {
     static CUSTOM: OnceLock<Client> = OnceLock::new();
-    static PLATFORM: OnceLock<Client> = OnceLock::new();
-    let cache = if platform { &PLATFORM } else { &CUSTOM };
+    static HOSTED: OnceLock<Client> = OnceLock::new();
+    let (roots, cache) = if bundled_origin(url) {
+        (TrustRoots::Public, &HOSTED)
+    } else {
+        (TrustRoots::Operator, &CUSTOM)
+    };
     if let Some(client) = cache.get() {
         return Some(client);
     }
-    // Swift matches the final request URL against the bundled Cloudflare origin.
-    let builder = if platform {
-        external::platform_http_client_builder().ok()?
-    } else {
-        external::http_client_builder(None)
-            .ok()?
-            .https_only(true)
-            .redirect(Policy::none())
-    };
-    let client = builder.build().ok()?;
+    let client = roots
+        .http_client_builder()
+        .ok()?
+        .https_only(true)
+        .redirect(Policy::none())
+        .build()
+        .ok()?;
     Some(cache.get_or_init(|| client))
 }
 
@@ -88,11 +109,9 @@ extern "C" fn start(id: u64, json: *const c_char) -> *mut c_void {
         return std::ptr::null_mut();
     };
     let task = runtime.spawn(async move {
-        let result = match client(request.platform) {
-            Some(client) => exchange(client, request).await,
-            None => Err(-1),
-        };
-        let (status, bytes) = result.unwrap_or_else(|error| (error, Vec::new()));
+        let (status, bytes) = exchange(request)
+            .await
+            .unwrap_or_else(|error| (error, Vec::new()));
         // SAFETY: Swift synchronously copies these response bytes before returning.
         unsafe { mobius_native_cloud_response(id, status, bytes.as_ptr(), bytes.len()) }
     });
@@ -121,6 +140,32 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_public_roots_for_the_bundled_origin() {
+        for (url, hosted) in [
+            ("https://mobius.thinkingsand.dev/path", true),
+            ("https://MOBIUS.THINKINGSAND.DEV.:443/", true),
+            ("https://mobius.thinkingsand.dev:8443/", false),
+            ("https://mobius.thinkingsand.dev.example/", false),
+            ("https://mobius.thinkingsand.dev@custom.example/", false),
+            ("http://mobius.thinkingsand.dev/", false),
+            (
+                "wss://MOBIUS-0123456789abcdef01234567.THINKINGSAND.DEV.:443",
+                true,
+            ),
+            (
+                "wss://mobius-0123456789abcdef01234567.thinkingsand.dev:8443",
+                false,
+            ),
+            (
+                "wss://mobius-0123456789abcdef01234567.thinkingsand.dev.example",
+                false,
+            ),
+        ] {
+            assert_eq!(bundled_origin(&Url::parse(url).unwrap()), hosted);
+        }
+    }
 
     #[tokio::test]
     async fn limits_account_responses_with_and_without_a_declared_length() {

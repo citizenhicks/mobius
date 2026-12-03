@@ -95,9 +95,18 @@ pub fn configure_text() {
 /// Obtains Cloud admission from Keychain only for the signed-in account's gateway.
 /// Self-hosted endpoints are returned without any Cloud credential.
 pub fn gateway_endpoint(
-    endpoint: mobius_gateway::client::Endpoint,
+    mut endpoint: mobius_gateway::client::Endpoint,
 ) -> mobius_gateway::Result<mobius_gateway::client::Endpoint> {
-    let address = CString::new(endpoint.to_string()).map_err(|error| {
+    let address = endpoint.to_string();
+    if endpoint.is_websocket() {
+        let url = reqwest::Url::parse(&address).map_err(|error| {
+            mobius_gateway::Error::Invalid(format!("Invalid relay URL: {error}"))
+        })?;
+        if super::cloud_http::bundled_origin(&url) {
+            endpoint = endpoint.with_hosted_relay()?;
+        }
+    }
+    let address = CString::new(address).map_err(|error| {
         tracing::warn!(%error, "Gateway endpoint contains a NUL byte");
         mobius_gateway::Error::Invalid("Invalid gateway endpoint.".into())
     })?;
@@ -108,17 +117,10 @@ pub fn gateway_endpoint(
     };
     match status {
         0 => Ok(endpoint),
-        1 | 2 => {
-            let endpoint = if status == 2 {
-                endpoint.with_platform_relay()?
-            } else {
-                endpoint
-            };
-            endpoint.with_websocket_bearer(std::str::from_utf8(&token).map_err(|error| {
-                tracing::warn!(%error, "Cloud gateway token from Keychain is not UTF-8");
-                mobius_gateway::Error::Invalid("Invalid Cloud sign-in credential.".into())
-            })?)
-        }
+        1 => endpoint.with_websocket_bearer(std::str::from_utf8(&token).map_err(|error| {
+            tracing::warn!(%error, "Cloud gateway token from Keychain is not UTF-8");
+            mobius_gateway::Error::Invalid("Invalid Cloud sign-in credential.".into())
+        })?),
         _ => Err(mobius_gateway::Error::Invalid(
             "Sign in to the Cloud gateway's account in Settings → Account before connecting."
                 .into(),

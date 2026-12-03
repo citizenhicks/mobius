@@ -152,8 +152,12 @@ async fn drain_stderr(mut stderr: impl AsyncRead + Unpin) {
 }
 
 pub(crate) fn quick_hostname(host: &str) -> bool {
-    host.strip_suffix(".trycloudflare.com")
-        .is_some_and(crate::hostnames::valid_label)
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .split_once('.')
+        .is_some_and(|(label, domain)| {
+            domain.eq_ignore_ascii_case("trycloudflare.com") && crate::hostnames::valid_label(label)
+        })
 }
 
 fn quick_endpoint(candidate: &str) -> Option<Endpoint> {
@@ -226,6 +230,7 @@ mod tests {
 
     #[test]
     fn quick_endpoint_rejects_untrusted_url_shapes() {
+        assert!(quick_hostname("bright-river.TRYCLOUDFLARE.COM."));
         for candidate in [
             "http://bright-river.trycloudflare.com",
             "https://eviltrycloudflare.com",

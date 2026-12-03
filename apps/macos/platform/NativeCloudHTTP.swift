@@ -12,7 +12,6 @@ final class NativeCloudHTTP {
 
     private struct Request: Encodable {
         let url: URL
-        let platform: Bool
         let method: String
         let authorization: String?
         let body: String?
@@ -32,7 +31,7 @@ final class NativeCloudHTTP {
             let timeout = UInt64(exactly: request.timeoutInterval.rounded(.up)), timeout > 0
         else { throw CloudFailure.unavailable }
         let wire = Request(
-            url: url, platform: CloudConfig.isBundledCloudAPI(url), method: method,
+            url: url, method: method,
             authorization: request.value(forHTTPHeaderField: "Authorization"),
             body: request.httpBody.map { String(decoding: $0, as: UTF8.self) },
             timeout: timeout)

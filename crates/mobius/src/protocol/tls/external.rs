@@ -64,25 +64,35 @@ pub static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     })
 });
 
+/// Trust anchors for ordinary external TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrustRoots {
+    /// Only the bundled public WebPKI roots.
+    Public,
+    /// Public roots plus the operator's configured CA bundle.
+    Operator,
+}
+
 #[derive(Clone, Copy)]
 enum Purpose {
-    External,
+    External(TrustRoots),
     Model,
-    Platform,
+    GitHub,
 }
 
 impl Purpose {
     fn config(self, mut roots: rustls::RootCertStore) -> Result<Arc<ClientConfig>, Error> {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the store owns its anchors
         let (provider, versions) = match self {
-            Self::External => (
+            Self::External(_) => (
                 CryptoProvider {
                     signature_verification_algorithms: *EXTERNAL_SIGNATURES,
                     ..CryptoProvider::clone(&PROVIDER) // rules-allow: use the same PQ groups and record suite as external ingress
                 },
                 super::policy::VERSIONS,
             ),
-            Self::Model | Self::Platform => {
+            Self::Model | Self::GitHub => {
                 let mut provider = aws_lc_rs::default_provider();
                 provider.kx_groups.clone_from(&PROVIDER.kx_groups);
                 provider.kx_groups.extend([
@@ -104,23 +114,28 @@ impl Purpose {
     fn cached(self) -> Result<Arc<ClientConfig>, Error> {
         static EXTERNAL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         static MODEL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-        static PLATFORM: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static GITHUB: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static HOSTED: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         let cache = match self {
-            Self::External => &EXTERNAL,
+            Self::External(TrustRoots::Operator) => &EXTERNAL,
             Self::Model => &MODEL,
-            Self::Platform => &PLATFORM,
+            Self::External(TrustRoots::Public) => &HOSTED,
+            Self::GitHub => &GITHUB,
         };
         if let Some(config) = cache.get() {
             return Ok(Arc::clone(config));
         }
-        // Hosted platform origins use the public roots. Operator-managed CAs also
-        // apply to configured provider endpoints and ordinary external services.
-        let ca_file = match self {
-            Self::External | Self::Model => std::env::var_os("SSL_CERT_FILE").map(PathBuf::from),
-            Self::Platform => None,
-        };
-        let config = self.config(super::managed_roots(ca_file.as_deref())?)?;
+        let ca_file = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
+        let config = self.load(ca_file.as_deref())?;
         Ok(Arc::clone(cache.get_or_init(|| config)))
+    }
+
+    fn load(self, operator_ca: Option<&Path>) -> Result<Arc<ClientConfig>, Error> {
+        let ca_file = match self {
+            Self::External(TrustRoots::Operator) | Self::Model => operator_ca,
+            Self::External(TrustRoots::Public) | Self::GitHub => None,
+        };
+        self.config(super::managed_roots(ca_file)?)
     }
 }
 
@@ -130,24 +145,14 @@ impl Purpose {
 /// Returns an error for invalid certificates or TLS configuration.
 pub fn http_client_builder(ca_file: Option<&Path>) -> Result<reqwest::ClientBuilder, Error> {
     let config = match ca_file {
-        Some(path) => Purpose::External.config(super::managed_roots(Some(path))?)?,
-        None => Purpose::External.cached()?,
+        Some(path) => Purpose::External(TrustRoots::Operator).load(Some(path))?,
+        None => Purpose::External(TrustRoots::Operator).cached()?,
     };
     Ok(http_builder(&config))
 }
 
 fn http_builder(config: &ClientConfig) -> reqwest::ClientBuilder {
     reqwest::Client::builder().tls_backend_preconfigured(ClientConfig::clone(config)) // rules-allow: reqwest takes an owned config and shares its verifier and roots
-}
-
-/// Connects a native client to a TLS-authenticated external host.
-/// # Errors
-/// Returns an error for connection, TLS profile, hostname, or trust validation failures.
-pub async fn connect_tls(
-    host: &str,
-    port: u16,
-) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    tcp_tls(host, port, Purpose::External).await
 }
 
 /// Opens the TLS connection for one HTTPS Git destination. Redirects are
@@ -159,22 +164,10 @@ pub async fn connect_git_tls(
     port: u16,
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let purpose = if github_git_origin(host, port) {
-        Purpose::Platform
+        Purpose::GitHub
     } else {
-        Purpose::External
+        Purpose::External(TrustRoots::Operator)
     };
-    tcp_tls(host, port, purpose).await
-}
-
-fn github_git_origin(host: &str, port: u16) -> bool {
-    port == 443 && host.eq_ignore_ascii_case("github.com")
-}
-
-async fn tcp_tls(
-    host: &str,
-    port: u16,
-    purpose: Purpose,
-) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let config = purpose.cached().map_err(io::Error::other)?;
     let name = ServerName::try_from(host)
         .map_err(io::Error::other)?
@@ -183,6 +176,10 @@ async fn tcp_tls(
     tokio_rustls::TlsConnector::from(config)
         .connect(name, stream)
         .await
+}
+
+fn github_git_origin(host: &str, port: u16) -> bool {
+    port == 443 && host.eq_ignore_ascii_case("github.com")
 }
 
 fn loopback(host: &str) -> bool {
@@ -200,15 +197,29 @@ pub fn permits_http_url(url: &reqwest::Url) -> bool {
         .is_some_and(|host| url.scheme() == "https" || (url.scheme() == "http" && loopback(host)))
 }
 
-/// Opens an external WSS connection. Unencrypted WebSockets are restricted to loopback.
-/// # Errors
-/// Returns connection, TLS, or WebSocket upgrade errors.
-pub async fn connect_websocket(
-    request: Request,
-    config: WebSocketConfig,
-    nodelay: bool,
-) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
-    websocket_tls(request, config, nodelay, Purpose::External).await
+impl TrustRoots {
+    /// Configures HTTP with ordinary PQ TLS and these trust anchors.
+    /// # Errors
+    /// Returns an error if the selected TLS profile cannot be configured.
+    pub fn http_client_builder(self) -> Result<reqwest::ClientBuilder, Error> {
+        Ok(http_builder(Purpose::External(self).cached()?.as_ref()))
+    }
+
+    /// Connects a gateway relay over WSS with ordinary PQ TLS.
+    /// # Errors
+    /// Returns TLS, connection or WebSocket upgrade errors.
+    pub async fn connect_relay(
+        self,
+        request: Request,
+        config: WebSocketConfig,
+    ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
+        if request.uri().scheme_str() != Some("wss") {
+            return Err(tungstenite::Error::Io(io::Error::other(
+                "relay requires WSS",
+            )));
+        }
+        websocket_tls(request, config, true, Purpose::External(self)).await
+    }
 }
 
 /// Opens a provider API WebSocket with the model connection policy.
@@ -229,34 +240,6 @@ pub async fn connect_model_websocket(
 pub fn model_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
     let config = Purpose::Model.cached()?;
     Ok(http_builder(&config).redirect(reqwest::redirect::Policy::none()))
-}
-
-/// Opens a connection to an explicitly authorized platform WebSocket route.
-/// The caller must match the platform origin before selecting this connector.
-/// # Errors
-/// Rejects non-WSS, nonstandard ports, and failed certificate or upgrade checks.
-pub async fn connect_platform_relay(
-    request: Request,
-    config: WebSocketConfig,
-) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
-    let uri = request.uri();
-    if uri.scheme_str() != Some("wss") || uri.port_u16().unwrap_or(443) != 443 {
-        return Err(tungstenite::Error::Io(io::Error::other(
-            "platform relay requires WSS on port 443",
-        )));
-    }
-    websocket_tls(request, config, true, Purpose::Platform).await
-}
-
-/// Builds an HTTPS-only client for routes the application has matched to a fixed platform origin.
-/// Public CA signatures are allowed on these routes. Redirects are disabled.
-/// # Errors
-/// Returns an error if the platform TLS profile cannot be configured.
-pub fn platform_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
-    let config = Purpose::Platform.cached()?;
-    Ok(http_builder(&config)
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none()))
 }
 
 async fn websocket_tls(
