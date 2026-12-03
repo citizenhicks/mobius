@@ -174,10 +174,10 @@ impl Workspace {
                 .gap(space::XS)
                 .children(week.iter().map(|value| {
                     let fill = match chart.level(*value) {
-                        0 => p.line.opacity(0.35),
+                        0 => p.line.opacity(alpha::EDGE),
                         1 => tint.opacity(0.28),
-                        2 => tint.opacity(0.5),
-                        3 => tint.opacity(0.72),
+                        2 => tint.opacity(alpha::DIM),
+                        3 => tint.opacity(alpha::VEIL),
                         _ => tint,
                     };
                     div().w_full().aspect_ratio(1.).cell_corners().bg(fill)

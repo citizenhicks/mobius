@@ -679,7 +679,7 @@ impl Render for SectionDrag {
             }],
             None,
         );
-        let inset = space::L + px(1.);
+        let inset = space::L + inset::HAIRLINE;
         // Keep the lifted title just before the handle that the pointer grabbed.
         let tile = div()
             .absolute()

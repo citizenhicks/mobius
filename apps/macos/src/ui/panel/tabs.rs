@@ -556,7 +556,7 @@ impl RenderOnce for DocumentTab {
             .text_color(if active { p.text } else { p.muted })
             .map(|tab| {
                 if active {
-                    tab.bg(p.card).border_color(p.separator.opacity(0.5))
+                    tab.bg(p.card).border_color(p.separator.opacity(alpha::DIM))
                 } else {
                     tab.hover(|style| style.bg(p.hover).text_color(p.text))
                 }

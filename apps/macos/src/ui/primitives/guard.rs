@@ -78,8 +78,6 @@ const RULES: &[(&str, &[(&str, &str)])] = &[
             ("ui/theme.rs", "rgb(0x"),
             // A remote screen letterboxes on black, whatever the theme.
             ("ui/panel/desktop.rs", "rgb(0x00_00_00)"),
-            // macOS system blue marks an available update.
-            ("ui/navigation/updates.rs", "rgb(0x0A_84_FF)"),
             // The accent tile is the app icon's fixed dark ground (nord1 to nord0).
             ("ui/primitives/controls.rs", "rgb(0x3b_42_52)"),
             ("ui/primitives/controls.rs", "rgb(0x2e_34_40)"),

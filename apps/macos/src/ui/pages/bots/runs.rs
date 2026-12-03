@@ -5,8 +5,8 @@ use super::menu::{MenuAction, fill_menu};
 use super::schedule::run_status_label;
 use crate::ui::Workspace;
 use crate::ui::primitives::{
-    Group, Row, Section, Type, Typography as _, ago, first_line, glyph, icon, inset, palette,
-    single_line, space, status_dot,
+    Group, Row, Section, Type, Typography as _, ago, alpha, first_line, glyph, icon, inset,
+    palette, single_line, space, status_dot,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -104,7 +104,7 @@ impl Workspace {
             .gap(space::S)
             .px(space::L)
             .py(inset::ROW)
-            .when(run.session_id.is_none(), |row| row.opacity(0.5))
+            .when(run.session_id.is_none(), |row| row.opacity(alpha::DIM))
             .when(run.session_id.is_some(), |row| {
                 row.cursor_pointer()
                     .hover(|style| style.bg(p.hover))
