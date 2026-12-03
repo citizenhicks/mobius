@@ -1,18 +1,26 @@
-//! TLS for third-party services. The operation determines whether conventional TLS is allowed.
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs};
-use rustls::pki_types::{ServerName, SignatureVerificationAlgorithm, alg_id};
-use rustls::{ClientConfig, Error, SignatureScheme};
+//! TLS for third-party services. The caller selects the profile for the operation.
+
 use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
+
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms, aws_lc_rs};
+use rustls::pki_types::{ServerName, SignatureVerificationAlgorithm, alg_id};
+use rustls::{ClientConfig, Error, SignatureScheme};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::{
-    self,
-    handshake::client::{Request, Response},
-    protocol::WebSocketConfig,
-};
+use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::handshake::client::{Request, Response};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
 type Algorithm = &'static dyn SignatureVerificationAlgorithm;
+type SignatureTable = (Vec<Algorithm>, Vec<(SignatureScheme, &'static [Algorithm])>);
+
+const EXTERNAL_KX_GROUPS: [&dyn SupportedKxGroup; 2] = [
+    super::policy::PURE_GROUP,
+    aws_lc_rs::kx_group::X25519MLKEM768,
+];
 
 // Use AWS-LC's TLS mappings and certificate algorithms for the approved key types.
 static EXTERNAL_SIGNATURES: LazyLock<WebPkiSupportedAlgorithms> = LazyLock::new(|| {
@@ -26,42 +34,35 @@ static EXTERNAL_SIGNATURES: LazyLock<WebPkiSupportedAlgorithms> = LazyLock::new(
         ]
         .contains(&algorithm.public_key_alg_id())
     }
-    static CHAIN: LazyLock<Vec<Algorithm>> = LazyLock::new(|| {
-        aws_lc_rs::default_provider()
-            .signature_verification_algorithms
+    static TABLE: LazyLock<SignatureTable> = LazyLock::new(|| {
+        let defaults = aws_lc_rs::default_provider().signature_verification_algorithms;
+        let chain = defaults
             .all
             .iter()
             .copied()
             .filter(|algorithm| approved(*algorithm))
-            .collect()
+            .collect();
+        let mut handshake: Vec<_> = defaults
+            .mapping
+            .iter()
+            .copied()
+            .filter(|(_, algorithms)| algorithms.iter().copied().all(approved))
+            .collect();
+        handshake.sort_by_key(|(scheme, _)| *scheme != SignatureScheme::ML_DSA_65);
+        (chain, handshake)
     });
-    static HANDSHAKE: LazyLock<Vec<(SignatureScheme, &'static [Algorithm])>> =
-        LazyLock::new(|| {
-            let mut schemes: Vec<_> = aws_lc_rs::default_provider()
-                .signature_verification_algorithms
-                .mapping
-                .iter()
-                .copied()
-                .filter(|(_, algorithms)| algorithms.iter().copied().all(approved))
-                .collect();
-            schemes.sort_by_key(|(scheme, _)| *scheme != SignatureScheme::ML_DSA_65);
-            schemes
-        });
     WebPkiSupportedAlgorithms {
-        all: &CHAIN,
-        mapping: &HANDSHAKE,
+        all: &TABLE.0,
+        mapping: &TABLE.1,
     }
 });
 
 /// Inbound webhooks offer both exchanges with the gateway’s ML-DSA identity.
 pub static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
-    Arc::new(CryptoProvider {
-        kx_groups: vec![
-            super::policy::PURE_GROUP,
-            aws_lc_rs::kx_group::X25519MLKEM768,
-        ],
-        ..CryptoProvider::clone(&super::PROVIDER) // rules-allow: retain the shared suite and signature policy
-    })
+    Arc::new(super::policy::provider(
+        EXTERNAL_KX_GROUPS.to_vec(),
+        super::policy::SIGNATURE_ALGORITHMS,
+    ))
 });
 
 /// Trust anchors for ordinary external TLS.
@@ -72,6 +73,16 @@ pub enum TrustRoots {
     Public,
     /// Public roots plus the operator's configured CA bundle.
     Operator,
+}
+
+/// TLS handshake policy for an outbound third-party connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Compatibility {
+    /// External TLS 1.3 with post-quantum key exchange and operator trust roots.
+    PostQuantum,
+    /// Conventional TLS with public WebPKI roots only for a caller-scoped origin exception.
+    ConventionalPublic,
 }
 
 #[derive(Clone, Copy)]
@@ -86,21 +97,24 @@ impl Profile {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the store owns its anchors
         let (provider, versions) = match self {
             Self::External(_) => (
-                CryptoProvider {
-                    signature_verification_algorithms: *EXTERNAL_SIGNATURES,
-                    ..CryptoProvider::clone(&PROVIDER) // rules-allow: use the same PQ groups and record suite as external ingress
-                },
+                super::policy::provider(EXTERNAL_KX_GROUPS.to_vec(), *EXTERNAL_SIGNATURES),
                 super::policy::VERSIONS,
             ),
             Self::Compatible(_) => {
-                let mut provider = aws_lc_rs::default_provider();
-                provider.kx_groups.clone_from(&PROVIDER.kx_groups);
-                provider.kx_groups.extend([
+                let mut kx_groups = Vec::with_capacity(EXTERNAL_KX_GROUPS.len() + 3);
+                kx_groups.extend_from_slice(&EXTERNAL_KX_GROUPS);
+                kx_groups.extend_from_slice(&[
                     aws_lc_rs::kx_group::X25519,
                     aws_lc_rs::kx_group::SECP256R1,
                     aws_lc_rs::kx_group::SECP384R1,
                 ]);
-                (provider, rustls::DEFAULT_VERSIONS)
+                (
+                    CryptoProvider {
+                        kx_groups,
+                        ..aws_lc_rs::default_provider()
+                    },
+                    rustls::DEFAULT_VERSIONS,
+                )
             }
         };
         Ok(Arc::new(
@@ -111,7 +125,7 @@ impl Profile {
         ))
     }
 
-    fn cached(self) -> Result<Arc<ClientConfig>, Error> {
+    fn cache_entry(self) -> (&'static OnceLock<Arc<ClientConfig>>, Option<PathBuf>) {
         static EXTERNAL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         static COMPAT_OPERATOR: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         static COMPAT_PUBLIC: OnceLock<Arc<ClientConfig>> = OnceLock::new();
@@ -119,7 +133,7 @@ impl Profile {
         let (Self::External(roots) | Self::Compatible(roots)) = self;
         let ca_file = match roots {
             TrustRoots::Public => None,
-            TrustRoots::Operator => std::env::var_os("SSL_CERT_FILE").map(PathBuf::from),
+            TrustRoots::Operator => super::policy::operator_ca_file(),
         };
         let cache = match (self, &ca_file) {
             (Self::External(_), None) => &HOSTED,
@@ -127,10 +141,26 @@ impl Profile {
             (Self::Compatible(_), None) => &COMPAT_PUBLIC,
             (Self::Compatible(_), Some(_)) => &COMPAT_OPERATOR,
         };
+        (cache, ca_file)
+    }
+
+    fn cached(self) -> Result<Arc<ClientConfig>, Error> {
+        let (cache, ca_file) = self.cache_entry();
         if let Some(config) = cache.get() {
             return Ok(Arc::clone(config));
         }
         let config = self.config(ca_file.as_deref())?;
+        Ok(Arc::clone(cache.get_or_init(|| config)))
+    }
+
+    async fn cached_async(self) -> Result<Arc<ClientConfig>, Error> {
+        let (cache, ca_file) = self.cache_entry();
+        if let Some(config) = cache.get() {
+            return Ok(Arc::clone(config));
+        }
+        let config = tokio::task::spawn_blocking(move || self.config(ca_file.as_deref()))
+            .await
+            .map_err(|error| Error::General(format!("load TLS configuration: {error}")))??;
         Ok(Arc::clone(cache.get_or_init(|| config)))
     }
 }
@@ -147,42 +177,34 @@ pub fn http_client_builder(ca_file: Option<&Path>) -> Result<reqwest::ClientBuil
     Ok(http_builder(&config))
 }
 
-/// Selects TLS for the managed installer. Only the official npm registry may
-/// use conventional TLS. The caller restricts that client to locked tarballs.
-/// Custom registries and other downloads use ordinary external TLS.
+/// Builds an HTTPS-only, non-redirecting HTTP client with conventional TLS and bundled
+/// public WebPKI roots for caller-scoped origin exceptions.
 /// # Errors
-/// Returns an error if the selected TLS configuration cannot be built.
-pub fn download_http_client_builder(
-    ca_file: Option<&Path>,
-    npm_registry: Option<&reqwest::Url>,
-) -> Result<reqwest::ClientBuilder, Error> {
-    if npm_registry.is_some_and(|url| url.as_str() == "https://registry.npmjs.org/") {
-        let config = Profile::Compatible(TrustRoots::Public).cached()?;
-        return Ok(http_builder(&config)
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none()));
-    }
-    http_client_builder(ca_file)
+/// Returns an error if the TLS configuration cannot be built.
+pub fn compatible_public_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
+    let config = Profile::Compatible(TrustRoots::Public).cached()?;
+    Ok(http_builder(&config)
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none()))
 }
 
 fn http_builder(config: &ClientConfig) -> reqwest::ClientBuilder {
     reqwest::Client::builder().tls_backend_preconfigured(ClientConfig::clone(config)) // rules-allow: reqwest takes an owned config and shares its verifier and roots
 }
 
-/// Opens the TLS connection for one HTTPS Git destination. Redirects are
-/// classified again by the caller when it opens the next connection.
+/// Opens a TLS stream to a third-party host using the selected compatibility policy.
 /// # Errors
 /// Returns connection and certificate validation errors.
-pub async fn connect_git_tls(
+pub async fn connect_tls(
     host: &str,
     port: u16,
+    compatibility: Compatibility,
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let profile = if github_git_origin(host, port) {
-        Profile::Compatible(TrustRoots::Public)
-    } else {
-        Profile::External(TrustRoots::Operator)
+    let profile = match compatibility {
+        Compatibility::PostQuantum => Profile::External(TrustRoots::Operator),
+        Compatibility::ConventionalPublic => Profile::Compatible(TrustRoots::Public),
     };
-    let config = profile.cached().map_err(io::Error::other)?;
+    let config = profile.cached_async().await.map_err(io::Error::other)?;
     let name = ServerName::try_from(host)
         .map_err(io::Error::other)?
         .to_owned();
@@ -192,23 +214,30 @@ pub async fn connect_git_tls(
         .await
 }
 
-fn github_git_origin(host: &str, port: u16) -> bool {
-    port == 443 && host.eq_ignore_ascii_case("github.com")
+/// Returns whether a URL host identifies the local loopback interface.
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+    let parsed: Result<IpAddr, _> = host.trim_matches(['[', ']']).parse();
+    host.eq_ignore_ascii_case("localhost") || parsed.is_ok_and(|ip| ip.is_loopback())
 }
 
-fn loopback(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+/// Returns whether a URL is HTTPS with a host and no embedded credentials, query, or fragment.
+#[must_use]
+pub fn is_clean_https_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 /// Allows HTTPS to remote services and HTTP only to explicit loopback addresses.
 #[must_use]
 pub fn permits_http_url(url: &reqwest::Url) -> bool {
-    url.host_str()
-        .is_some_and(|host| url.scheme() == "https" || (url.scheme() == "http" && loopback(host)))
+    url.host_str().is_some_and(|host| {
+        url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(host))
+    })
 }
 
 impl TrustRoots {
@@ -242,12 +271,11 @@ impl TrustRoots {
 pub async fn connect_model_websocket(
     request: Request,
     config: WebSocketConfig,
-    nodelay: bool,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
     websocket_tls(
         request,
         config,
-        nodelay,
+        false,
         Profile::Compatible(TrustRoots::Operator),
     )
     .await
@@ -269,12 +297,12 @@ async fn websocket_tls(
     profile: Profile,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
     let uri = request.uri();
-    if uri.scheme_str() == Some("ws") && !uri.host().is_some_and(loopback) {
+    if uri.scheme_str() == Some("ws") && !uri.host().is_some_and(is_loopback_host) {
         return Err(tungstenite::Error::Io(io::Error::other(
             "plaintext WebSockets require loopback",
         )));
     }
-    let tls = profile.cached().map_err(io::Error::other)?;
+    let tls = profile.cached_async().await.map_err(io::Error::other)?;
     tokio_tungstenite::connect_async_tls_with_config(
         request,
         Some(config),

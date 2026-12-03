@@ -337,7 +337,8 @@ impl Endpoint {
     }
 
     fn websocket_upgrade_error(&self, error: tokio_tungstenite::tungstenite::Error) -> Error {
-        use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
+        use tokio_tungstenite::tungstenite::Error as WsError;
+        use tokio_tungstenite::tungstenite::error::ProtocolError;
         match error {
             WsError::Http(response) if response.status().as_u16() == 400 => Error::Invalid(
                 "WebSocket upgrade rejected; check the gateway address and update the gateway"
@@ -429,7 +430,9 @@ impl FromStr for Endpoint {
                 "gateway endpoint port must be greater than zero".into(),
             ));
         }
-        if security == Security::Plaintext && !plaintext_host_is_loopback(host) {
+        if security == Security::Plaintext
+            && !mobius::protocol::tls::external::is_loopback_host(host)
+        {
             return Err(Error::Invalid(
                 "tcp:// endpoints are restricted to loopback; use tls:// or wss:// remotely".into(),
             ));
@@ -956,13 +959,6 @@ pub fn token_from_env() -> Result<String> {
         .ok_or_else(|| Error::Invalid("set MOBIUS_GATEWAY_TOKEN before connecting".into()))
 }
 
-fn plaintext_host_is_loopback(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
 fn format_address(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
@@ -982,8 +978,13 @@ mod tests {
         let endpoint: Endpoint = format!("tls://{addr}").parse().unwrap();
         let (client, peer) = tokio::join!(TcpStream::connect(addr), listener.accept());
         let (_silent_peer, _) = peer.unwrap();
-        let result = endpoint.secure_tcp(client.unwrap(), "unused").await;
-        assert!(matches!(result, Err(Error::Protocol(message)) if message.contains("timed out")));
+        let Err(error) = endpoint.secure_tcp(client.unwrap(), "unused").await else {
+            panic!("silent TLS peer must fail");
+        };
+        assert!(
+            matches!(error, Error::Protocol(ref message) if message.contains("timed out")),
+            "silent TLS peer must time out with a protocol error, got: {error}"
+        );
     }
 
     #[tokio::test]
@@ -1006,10 +1007,10 @@ mod tests {
                 while !headers.ends_with(b"\r\n\r\n") {
                     headers.push(server.read_u8().await.expect("request header"));
                 }
+                let header_text = String::from_utf8(headers).expect("headers");
                 assert!(
-                    String::from_utf8(headers)
-                        .expect("headers")
-                        .contains("Bearer remote-secret")
+                    header_text.contains("Bearer remote-secret"),
+                    "upgrade request must include websocket authorization: {header_text}"
                 );
                 server.write_all(format!("HTTP/1.1 {status}\r\nLocation: https://example.invalid\r\nContent-Length: 13\r\n\r\nremote-secret").as_bytes())
                 .await.expect("upgrade response");
@@ -1021,8 +1022,14 @@ mod tests {
             .await
             .expect_err("upgrade should fail");
             let error = endpoint.websocket_upgrade_error(error).to_string();
-            assert!(error.contains(hint));
-            assert!(!error.contains("remote-secret"));
+            assert!(
+                error.contains(hint),
+                "expected upgrade error to contain {hint:?}, got: {error}"
+            );
+            assert!(
+                !error.contains("remote-secret"),
+                "upgrade error must redact response secret: {error}"
+            );
             response.await.expect("server");
         }
     }

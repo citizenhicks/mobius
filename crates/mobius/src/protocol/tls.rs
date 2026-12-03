@@ -3,4 +3,7 @@
 pub mod external;
 mod policy;
 
-pub use policy::{PROVIDER, client_builder, client_config, managed_roots, server_builder};
+pub use policy::{
+    PROVIDER, client_builder, client_config, managed_roots, server_builder,
+    server_builder_with_provider,
+};

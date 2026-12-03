@@ -26,9 +26,9 @@ than branching on middleware names.
   the repository root with `-p mobius-desktop -p mobius-browser-helper -p mobius-client`.
 - `unsafe` is allowed only for AppKit, CEF and Objective-C FFI, and every block carries
   a `SAFETY:` comment (`undocumented_unsafe_blocks` is denied).
-- The möbius Cloud sign-in lives here, in `platform/NativeCloud*.swift` and
-  `src/ui/pages/cloud.rs`. It is the one place hosted-service code is allowed; the
-  framework, gateway and CLI stay cloud-agnostic.
+- The möbius Cloud sign-in lives here, in `platform/NativeCloud*.swift`,
+  `src/host/cloud_http.rs` and `src/ui/pages/cloud.rs`. It is the one place
+  hosted-service code is allowed; the framework, gateway and CLI stay cloud-agnostic.
 - `platform/OnDeviceWriters.swift` is the source of a byte-identical copy in the iOS
   app; `scripts/check-native.py` fails when the two differ.
 - `platform/desktop/GatewayWire.swift` carries the gateway protocol version; run

@@ -1,5 +1,22 @@
-use super::*;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::Ed25519KeyPair;
+use futures_util::{SinkExt as _, StreamExt as _};
+use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio_rustls::TlsAcceptor;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::{Bytes, Message};
+
+use super::stream::{MAX_RECORD, forward};
+use super::*;
+use crate::Error;
 
 #[tokio::test]
 async fn paired_channel_requires_the_pinned_signer_and_standalone_mlkem() {
@@ -89,22 +106,23 @@ async fn a_valid_tls_signer_alone_cannot_complete_gateway_authentication() {
         server.write_all(&[1; 32]).await.unwrap();
         server.flush().await.unwrap();
     });
-    assert!(matches!(result, Err(Error::Unauthorized)));
+    assert!(
+        matches!(result, Err(Error::Unauthorized)),
+        "forged server proof must fail with Unauthorized, got: {result:?}"
+    );
 }
 
 #[tokio::test]
 async fn paired_client_rejects_hybrid_and_classical_only_gateways() {
-    use rustls::crypto::{CryptoProvider, aws_lc_rs};
-
     let dir = tempfile::tempdir().unwrap();
     let identity = Identity::open(&dir.path().join("auth.json")).unwrap();
     for group in [
-        aws_lc_rs::kx_group::X25519,
-        aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls_aws_lc_rs::kx_group::X25519,
+        rustls_aws_lc_rs::kx_group::X25519MLKEM768,
     ] {
         let provider = CryptoProvider {
             kx_groups: vec![group],
-            ..aws_lc_rs::default_provider()
+            ..rustls_aws_lc_rs::default_provider()
         };
         let config = ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -119,15 +137,21 @@ async fn paired_client_rejects_hybrid_and_classical_only_gateways() {
             connect(client, identity.public),
             acceptor.accept(byte_stream(server))
         );
-        assert!(client_result.is_err());
-        assert!(server_result.is_err());
+        assert!(
+            client_result.is_err(),
+            "client must reject non-standalone group {:?}",
+            group.name()
+        );
+        assert!(
+            server_result.is_err(),
+            "server handshake must fail for non-standalone group {:?}",
+            group.name()
+        );
     }
 }
 
 #[test]
 fn pq_identity_is_separate_from_legacy_state_and_rejects_the_wrong_key() {
-    use aws_lc_rs::{rand::SystemRandom, signature::Ed25519KeyPair};
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("auth.json");
     let old_key = Ed25519KeyPair::generate_pkcs8v1(&SystemRandom::new()).unwrap();
@@ -142,7 +166,10 @@ fn pq_identity_is_separate_from_legacy_state_and_rejects_the_wrong_key() {
     assert_eq!(std::fs::read(&legacy).unwrap(), old_key.as_ref());
     assert_eq!(Identity::open(&state).unwrap().public, identity.public);
     std::fs::write(&new_key, old_key.as_ref()).unwrap();
-    assert!(Identity::open(&state).is_err());
+    assert!(
+        Identity::open(&state).is_err(),
+        "Ed25519 key in ML-DSA key file must be rejected"
+    );
 }
 
 #[tokio::test]
@@ -197,9 +224,12 @@ async fn encrypted_relay_probe() {
         () = exchange => {}
     }
     for captured in [offered, returned] {
-        assert!(!captured.is_empty());
+        assert!(!captured.is_empty(), "relay must observe ciphertext bytes");
         for needle in [code.as_bytes(), reply.as_slice()] {
-            assert!(!captured.windows(needle.len()).any(|bytes| bytes == needle));
+            assert!(
+                !captured.windows(needle.len()).any(|bytes| bytes == needle),
+                "plaintext leaked into relayed ciphertext"
+            );
         }
     }
 }
@@ -221,7 +251,26 @@ async fn missing_or_stale_pong_closes_the_tunnel() {
     };
     assert_ne!(first, second);
     peer.send(Message::Pong(first)).await.unwrap();
+    let result = task.await.unwrap();
     assert!(
-        matches!(task.await.unwrap(), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut)
+        matches!(result, Err(Error::Io(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
+        "stale pong must close the tunnel with TimedOut, got: {result:?}"
     );
+}
+
+#[tokio::test]
+async fn peer_ping_is_answered_on_an_idle_tunnel() {
+    let (a, b) = tokio::io::duplex(4096);
+    let socket = WebSocketStream::from_raw_socket(a, Role::Server, None).await;
+    let mut peer = WebSocketStream::from_raw_socket(b, Role::Client, None).await;
+    let (_client, transport) = tokio::io::duplex(MAX_RECORD);
+    let task = tokio::spawn(forward(socket, transport));
+
+    let payload = Bytes::from_static(b"keepalive");
+    peer.send(Message::Ping(payload.clone())).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), peer.next())
+        .await
+        .expect("idle tunnel must flush pong promptly");
+    assert_eq!(reply.unwrap().unwrap(), Message::Pong(payload));
+    task.abort();
 }

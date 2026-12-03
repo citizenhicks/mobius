@@ -3,6 +3,9 @@
 mod config;
 pub use config::AuthConfig;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +45,7 @@ struct AuthState {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PendingPairing {
-    channel_pin: Option<[u8; 32]>,
+    channel_pin: [u8; 32],
     digest: [u8; 32],
     expires_at: i64,
 }
@@ -50,7 +53,7 @@ struct PendingPairing {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClientToken {
-    channel_pin: Option<[u8; 32]>,
+    channel_pin: [u8; 32],
     id: String,
     label: String,
     digest: [u8; 32],
@@ -134,7 +137,7 @@ impl AuthStore {
         let grant = new_pairing_grant(&channel_identity, config.pairing_lifetime_seconds)?;
         let state = AuthState {
             pending_pairing: Some(PendingPairing {
-                channel_pin: Some(channel_identity.pin()),
+                channel_pin: channel_identity.pin(),
                 digest: digest(&grant.code),
                 expires_at: grant.expires_at,
             }),
@@ -202,7 +205,7 @@ impl AuthStore {
         let token = self.channel_identity.credential(&random_secret(2));
         let pending = state.pending_pairing.take();
         state.clients.push(ClientToken {
-            channel_pin: Some(self.channel_identity.pin()),
+            channel_pin: self.channel_identity.pin(),
             id: pairing_client_id(candidate),
             label: client_label.into(),
             digest: digest(&token),
@@ -263,7 +266,7 @@ impl AuthStore {
         let client_id = client.id.clone(); // rules-allow: the issued token outlives the state lock
         let previous = (
             std::mem::replace(&mut client.label, client_label.into()),
-            client.channel_pin.replace(self.channel_identity.pin()),
+            std::mem::replace(&mut client.channel_pin, self.channel_identity.pin()),
             std::mem::replace(&mut client.digest, digest(&token)),
             std::mem::replace(&mut client.created_at, now),
         );
@@ -297,7 +300,7 @@ impl AuthStore {
             .find(|client| client.id == LOCAL_CLIENT_ID)
         {
             let previous = (
-                client.channel_pin.replace(self.channel_identity.pin()),
+                std::mem::replace(&mut client.channel_pin, self.channel_identity.pin()),
                 std::mem::replace(&mut client.digest, digest(&token)),
                 std::mem::replace(&mut client.created_at, now),
             );
@@ -315,7 +318,7 @@ impl AuthStore {
                 return Err(Error::Invalid("paired client limit reached".into()));
             }
             state.clients.push(ClientToken {
-                channel_pin: Some(self.channel_identity.pin()),
+                channel_pin: self.channel_identity.pin(),
                 id: LOCAL_CLIENT_ID.into(),
                 label: LOCAL_CLIENT_LABEL.into(),
                 digest: digest(&token),
@@ -341,7 +344,7 @@ impl AuthStore {
         let grant =
             new_pairing_grant(&self.channel_identity, self.config.pairing_lifetime_seconds)?;
         let pending = state.pending_pairing.replace(PendingPairing {
-            channel_pin: Some(self.channel_identity.pin()),
+            channel_pin: self.channel_identity.pin(),
             digest: digest(&grant.code),
             expires_at: grant.expires_at,
         });
@@ -379,7 +382,7 @@ impl AuthStore {
         presented: &[u8],
     ) -> Result<[u8; 32]> {
         let state = self.lock_state()?;
-        let pin = Some(self.channel_identity.pin());
+        let pin = self.channel_identity.pin();
         let pending = state
             .pending_pairing
             .as_ref()
@@ -454,7 +457,7 @@ impl AuthStore {
             return Ok(());
         }
         let pending = state.pending_pairing.replace(PendingPairing {
-            channel_pin: Some(self.channel_identity.pin()),
+            channel_pin: self.channel_identity.pin(),
             digest: digest(&random_secret(1)),
             expires_at: REVOKED_PAIRING_EXPIRY,
         });
@@ -586,203 +589,4 @@ fn save_auth_state(path: &Path, state: &AuthState, create_new: bool) -> Result<(
     validate_auth_state(state)?;
     let contents = serde_json::to_vec_pretty(state)?;
     crate::publication::publish(path, &contents, create_new)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    #[test]
-    fn persisted_auth_rejects_oversized_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("auth.json");
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_AUTH_STATE_BYTES + 1)
-            .unwrap();
-        let Err(error) = AuthStore::open(path, AuthConfig::default()) else {
-            panic!("oversized auth must fail");
-        };
-        assert!(error.to_string().contains("too large"));
-    }
-
-    #[test]
-    fn pairing_rejects_the_code_at_its_exact_expiry() {
-        let directory = tempfile::tempdir().expect("state directory");
-        let path = directory.path().join("auth.json");
-        let (auth, grant) =
-            AuthStore::initialize(path, AuthConfig::default()).expect("initialize auth");
-
-        assert!(matches!(
-            auth.pair_at(&grant.code, "Mac", grant.expires_at),
-            Err(Error::Unauthorized)
-        ));
-        auth.pair_at(&grant.code, "Mac", grant.expires_at - 1)
-            .expect("code is valid before expiry");
-    }
-
-    #[test]
-    fn unpairing_revokes_the_token_and_blocks_the_stale_client() {
-        let directory = tempfile::tempdir().expect("state directory");
-        let path = directory.path().join("auth.json");
-        let (auth, first_code) =
-            AuthStore::initialize(&path, AuthConfig::default()).expect("initialize auth");
-        let first = auth.pair(&first_code.code, "Mac").expect("pair Mac");
-        let second_code = auth.create_pairing_code().expect("second code");
-        let second = auth.pair(&second_code.code, "iPhone").expect("pair iPhone");
-        let third_code = auth.create_pairing_code().expect("third code");
-        let third = auth.pair(&third_code.code, "CLI").expect("pair CLI");
-
-        let removed = auth
-            .unpair_client(&first.client_id, &second.client_id)
-            .expect("unpair iPhone");
-        let stale_removal = auth
-            .unpair_client(&second.client_id, &third.client_id)
-            .expect("reject stale client");
-        let reopened = AuthStore::open(path, AuthConfig::default()).expect("reopen auth");
-
-        assert_eq!(
-            (
-                removed,
-                stale_removal,
-                reopened.authenticate(&second.token).is_err(),
-                reopened.authenticate(&first.token).is_ok(),
-                reopened.authenticate(&third.token).is_ok(),
-            ),
-            (true, false, true, true, true)
-        );
-    }
-
-    #[test]
-    fn repairing_at_the_client_limit_rotates_the_existing_client() {
-        let directory = tempfile::tempdir().expect("state directory");
-        let path = directory.path().join("auth.json");
-        let (auth, mut grant) =
-            AuthStore::initialize(path, AuthConfig::default()).expect("initialize auth");
-        let capacity = AuthConfig::default().paired_clients;
-        let mut first = None;
-        for index in 0..capacity {
-            let issued = auth
-                .pair(&grant.code, &format!("client {index}"))
-                .expect("pair client");
-            first.get_or_insert(issued);
-            if index + 1 < capacity {
-                grant = auth.create_pairing_code().expect("next code");
-            }
-        }
-        let first = first.expect("first client");
-        let replacement = auth.create_pairing_code().expect("repair code");
-
-        let error = auth
-            .pair(&replacement.code, "new client")
-            .expect_err("client limit must reject a new client");
-        let repaired = auth
-            .repair_pairing(&replacement.code, &digest(&first.token), "repaired client")
-            .expect("repair existing client");
-
-        assert!(error.to_string().contains("client limit"));
-        assert_eq!(repaired.client_id, first.client_id);
-        assert_eq!(auth.clients().expect("clients").len(), capacity);
-        assert!(auth.authenticate(&first.token).is_err());
-        assert!(auth.authenticate(&repaired.token).is_ok());
-    }
-
-    #[test]
-    fn channel_proofs_are_bound_to_role_connection_and_live_credentials() {
-        use crate::channel::tls::proof;
-        let dir = tempfile::tempdir().unwrap();
-        let (store, grant) =
-            AuthStore::initialize(dir.path().join("auth.json"), AuthConfig::default()).unwrap();
-        let binding = [0x14; 32];
-        let candidate = digest(&grant.code);
-        let first = proof(&candidate, b"client", &binding);
-        assert_eq!(
-            store.verify_channel_credential(&binding, &first).unwrap(),
-            candidate
-        );
-        assert!(
-            store
-                .verify_channel_credential(&[0x15; 32], &first)
-                .is_err()
-        );
-        for purpose in [b"server".as_slice(), b"replace".as_slice()] {
-            assert!(
-                store
-                    .verify_channel_credential(&binding, &proof(&candidate, purpose, &binding))
-                    .is_err()
-            );
-        }
-        let paired = store
-            .pair_digest(&candidate, "phone", chrono::Utc::now().timestamp())
-            .unwrap();
-        assert!(store.verify_channel_credential(&binding, &first).is_err());
-        let device = digest(&paired.token);
-        let login = proof(&device, b"client", &binding);
-        assert_eq!(
-            store.verify_channel_credential(&binding, &login).unwrap(),
-            device
-        );
-        let replacement = store.create_pairing_code().unwrap();
-        let repair = |tag: &[u8]| {
-            store.repair_digest(&digest(&replacement.code), "replacement", |stored| {
-                crate::channel::tls::verify_proof(stored, b"replace", &binding, tag)
-            })
-        };
-        assert!(repair(&login).is_err());
-        assert_eq!(
-            repair(&proof(&device, b"replace", &binding))
-                .unwrap()
-                .client_id,
-            paired.client_id
-        );
-        assert!(store.verify_channel_credential(&binding, &login).is_err());
-    }
-
-    #[test]
-    fn remote_auth_requires_the_pin_under_which_each_credential_was_issued() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let (store, grant) = AuthStore::initialize(&path, AuthConfig::default()).unwrap();
-        let token = store.pair(&grant.code, "device").unwrap().token;
-        let pending = store.create_pairing_code().unwrap();
-        drop(store);
-        let original = fs::read(&path).unwrap();
-        let mut legacy: serde_json::Value = serde_json::from_slice(&original).unwrap();
-        legacy["clients"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("channel_pin");
-        legacy["pending_pairing"]
-            .as_object_mut()
-            .unwrap()
-            .remove("channel_pin");
-        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        for rotated in [false, true] {
-            if rotated {
-                fs::write(&path, &original).unwrap();
-                fs::remove_file(path.with_extension("channel-ml-dsa-key")).unwrap();
-            }
-            let store = AuthStore::open(&path, AuthConfig::default()).unwrap();
-            for credential in [&token, &pending.code] {
-                let tag = crate::channel::tls::proof(&digest(credential), b"client", &[9; 32]);
-                assert!(store.verify_channel_credential(&[9; 32], &tag).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn auth_state_is_owner_only() {
-        let directory = tempfile::tempdir().expect("state directory");
-        let path = directory.path().join("auth.json");
-        AuthStore::initialize(&path, AuthConfig::default()).expect("initialize auth");
-
-        let mode = fs::metadata(path)
-            .expect("auth metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-
-        assert_eq!(mode, 0o600);
-    }
 }

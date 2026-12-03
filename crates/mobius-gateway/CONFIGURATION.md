@@ -417,14 +417,13 @@ Remote collectors require HTTPS. A local collector can use HTTP on loopback. Set
 
 ```toml
 [telemetry.policy]
-allow_insecure_http = false
 request_timeout_seconds = 20
 upload_admission_timeout_seconds = 30
 ```
 
 After validation, an operator can add a collector with `telemetry add`.
 
-`[telemetry.policy]` contains `allow_insecure_http` (must be false; HTTP is available only on loopback), `request_timeout_seconds`
+`[telemetry.policy]` contains `request_timeout_seconds`
 and `upload_admission_timeout_seconds` (both 10, range 1–3600). Admission's deadline
 includes its fresh measurement. Each sink owns its interval, snapshot sections
 (`activity`, `usage`, `runs`, `storage`, `resources`, `context`), hook events and safe

@@ -1,5 +1,10 @@
 // Shared gateway TLS policy for Rust clients and the iOS bridge.
-pub(crate) use super::policy::{PROVIDER, client_builder, server_builder};
+
+use std::sync::Arc;
+
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::hmac::{Context, HMAC_SHA256, Key};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::verify_tls13_signature_with_raw_key;
 use rustls::pki_types::{
@@ -8,7 +13,9 @@ use rustls::pki_types::{
 use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, DigitallySignedStruct, Error, ServerConfig, SignatureScheme};
-use std::sync::Arc;
+
+pub(crate) use super::policy::{PROVIDER, client_builder, server_builder};
+
 /// Decodes one lowercase hexadecimal digit already checked by the caller.
 const fn hex_value(digit: u8) -> u8 {
     if digit.is_ascii_digit() {
@@ -57,7 +64,7 @@ pub(crate) fn server(key_der: Vec<u8>) -> Result<(Arc<ServerConfig>, [u8; 32]), 
     let public_key = key
         .public_key()
         .ok_or_else(|| Error::General("missing gateway signing public key".into()))?;
-    let pin = ::aws_lc_rs::digest::digest(&::aws_lc_rs::digest::SHA256, public_key.as_ref())
+    let pin = digest::digest(&SHA256, public_key.as_ref())
         .as_ref()
         .try_into()
         .map_err(|error| Error::General(format!("invalid SHA-256 digest length: {error}")))?;
@@ -94,9 +101,7 @@ impl ServerCertVerifier for Pin {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        if ::aws_lc_rs::digest::digest(&::aws_lc_rs::digest::SHA256, cert.as_ref()).as_ref()
-            != self.0
-        {
+        if digest::digest(&SHA256, cert.as_ref()).as_ref() != self.0 {
             return Err(Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
             ));
@@ -140,7 +145,6 @@ pub(crate) const PROOF_MARKER: u8 = 0xa3;
 /// Separate roles prevent reflection of a client proof as the gateway response
 /// or as authority to replace an existing device.
 pub(crate) fn proof(digest: &[u8; 32], role: &[u8], exporter: &[u8; 32]) -> [u8; 32] {
-    use ::aws_lc_rs::hmac::{Context, HMAC_SHA256, Key};
     let mut mac = Context::with_key(&Key::new(HMAC_SHA256, digest));
     mac.update(role);
     mac.update(exporter);
@@ -155,8 +159,7 @@ pub(crate) fn verify_proof(
     exporter: &[u8; 32],
     presented: &[u8],
 ) -> bool {
-    ::aws_lc_rs::constant_time::verify_slices_are_equal(&proof(digest, role, exporter), presented)
-        .is_ok()
+    verify_slices_are_equal(&proof(digest, role, exporter), presented).is_ok()
 }
 
 pub(crate) fn exporter<T: rustls::SideData>(

@@ -1,8 +1,38 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
 use super::*;
+
+#[test]
+fn only_the_official_registry_uses_public_compatibility_tls_for_downloads() {
+    let config = ComputerConfig::default();
+    let missing = Some(Path::new("absent-operator-test-ca.pem"));
+    for (registry, allowed) in [
+        ("https://registry.npmjs.org:443/", true),
+        ("https://registry.npmjs.org:8443/", false),
+        ("http://registry.npmjs.org/", false),
+        ("https://registry.npmjs.org/mirror/", false),
+        ("https://registry.npmjs.org.example/", false),
+        ("https://registry.npmjs.org@packages.example/", false),
+    ] {
+        let registry = Url::parse(registry).unwrap();
+        assert_eq!(
+            super::super::download_client(&config, missing, Some(&registry)).is_ok(),
+            allowed,
+            "unexpected compatibility policy for {registry}"
+        );
+    }
+    assert!(
+        super::super::download_client(&config, missing, None).is_err(),
+        "non-npm download must load the explicit CA bundle"
+    );
+}
 
 #[tokio::test]
 async fn each_installer_can_read_only_its_approved_artifacts() {
-    let mut mirror = Mirror::open(&ComputerConfig::default(), true)
+    let mut mirror = Mirror::open(&ComputerConfig::default(), InstallerKind::Npm)
         .await
         .unwrap();
     mirror.registry = source("https://mirror.example/packages").unwrap();
@@ -14,31 +44,40 @@ async fn each_installer_can_read_only_its_approved_artifacts() {
         mirror.upstream(&tarball).unwrap().as_str(),
         "https://mirror.example/packages/playwright/-/playwright-1.65.0.tgz"
     );
-    assert!(mirror.upstream(&browser).is_err());
-    assert!(mirror.upstream(&url("npm/unlocked/-/other.tgz")).is_err());
+    assert!(
+        mirror.upstream(&browser).is_err(),
+        "npm mirror must reject browser archive paths"
+    );
+    assert!(
+        mirror.upstream(&url("npm/unlocked/-/other.tgz")).is_err(),
+        "npm mirror must reject unlocked tarballs"
+    );
     assert!(
         mirror
             .upstream("/unguessable/npm/playwright/-/playwright-1.65.0.tgz")
-            .is_err()
+            .is_err(),
+        "mirror must reject wrong path prefix"
     );
-    mirror.npm = false;
+    mirror.kind = InstallerKind::Browser;
     assert_eq!(
         mirror.upstream(&browser).unwrap().as_str(),
         "https://browser.example/downloads/builds/cft/release/chrome.zip"
     );
-    assert!(mirror.upstream(&tarball).is_err());
+    assert!(
+        mirror.upstream(&tarball).is_err(),
+        "browser mirror must reject npm tarballs"
+    );
     for path in [
         "chromium/builds/../other.zip",
         "browser/builds/%2e%2e/other.zip",
         "browser/https://elsewhere.example/file.zip",
     ] {
-        assert!(mirror.upstream(&url(path)).is_err());
+        assert!(
+            mirror.upstream(&url(path)).is_err(),
+            "traversal or foreign path {path} must be rejected"
+        );
     }
 }
-
-use std::net::SocketAddr;
-use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 fn tls_source(dir: &Path) -> (PathBuf, tokio_rustls::TlsAcceptor) {
     use rcgen::PKCS_ML_DSA_65 as PQ;
@@ -71,7 +110,7 @@ async fn stalled_and_dropped_peers_leave_other_downloads_available() {
     let dir = tempfile::tempdir().unwrap();
     let (trust, tls) = tls_source(dir.path());
     let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let mut mirror = Mirror::open(&ComputerConfig::default(), false)
+    let mut mirror = Mirror::open(&ComputerConfig::default(), InstallerKind::Browser)
         .await
         .unwrap();
     mirror.client = mobius::protocol::tls::external::http_client_builder(Some(&trust))
@@ -109,7 +148,10 @@ async fn stalled_and_dropped_peers_leave_other_downloads_available() {
                 // The mirror must release upstream when the child disconnects.
                 let mut byte = [0_u8; 1];
                 let result = stream.read(&mut byte).await;
-                assert!(matches!(result, Ok(0) | Err(_)));
+                assert!(
+                    matches!(result, Ok(0) | Err(_)),
+                    "upstream socket should close when child disconnects, got: {result:?}"
+                );
             }
         }
     });
@@ -126,7 +168,10 @@ async fn stalled_and_dropped_peers_leave_other_downloads_available() {
             .read_to_string(&mut failure)
             .await
             .unwrap();
-        assert!(failure.starts_with("HTTP/1.1 502"));
+        assert!(
+            failure.starts_with("HTTP/1.1 502"),
+            "TLS failure should return 502, got: {failure}"
+        );
         let mut partial = BufReader::new(local_get(address, &artifact).await);
         loop {
             let mut header = String::new();
@@ -143,8 +188,14 @@ async fn stalled_and_dropped_peers_leave_other_downloads_available() {
             .read_to_string(&mut success)
             .await
             .unwrap();
-        assert!(success.starts_with("HTTP/1.1 200"));
-        assert!(success.ends_with("archive"));
+        assert!(
+            success.starts_with("HTTP/1.1 200"),
+            "complete download should return 200, got: {success}"
+        );
+        assert!(
+            success.ends_with("archive"),
+            "complete download body should match archive, got: {success}"
+        );
         source.await.unwrap();
     })
     .await
@@ -162,7 +213,7 @@ async fn stalled_and_dropped_peers_leave_other_downloads_available() {
 
 #[tokio::test]
 async fn pending_downloads_do_not_open_unbounded_upstream_connections() {
-    let mut mirror = Mirror::open(&ComputerConfig::default(), false)
+    let mut mirror = Mirror::open(&ComputerConfig::default(), InstallerKind::Browser)
         .await
         .unwrap();
     let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -197,7 +248,8 @@ async fn pending_downloads_do_not_open_unbounded_upstream_connections() {
     assert!(
         tokio::time::timeout(Duration::from_millis(100), upstream.accept())
             .await
-            .is_err()
+            .is_err(),
+        "mirror must cap concurrent upstream connections at {MAX_CONNECTIONS}"
     );
     drop(pending.pop());
     tokio::time::timeout(HEADER_TIMEOUT, upstream.accept())
@@ -211,7 +263,10 @@ async fn pending_downloads_do_not_open_unbounded_upstream_connections() {
             .await
             .unwrap()
             .unwrap();
-        assert!(reply.starts_with("HTTP/1.1 502"));
+        assert!(
+            reply.starts_with("HTTP/1.1 502"),
+            "dropped upstream should return 502, got: {reply}"
+        );
     }
     serving.abort();
 }

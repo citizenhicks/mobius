@@ -420,13 +420,13 @@ impl GatewayServer {
                                 )
                                 .await
                             } else if let Some(tls) = &connection.shared.tls {
-                                let (stream, http_only) = match tokio::time::timeout_at(
+                                let accepted = match tokio::time::timeout_at(
                                     auth_deadline,
                                     tls.accept(stream),
                                 )
                                 .await
                                 {
-                                    Ok(Ok(stream)) => stream,
+                                    Ok(Ok(accepted)) => accepted,
                                     Ok(Err(error)) => {
                                         tracing::warn!(
                                             kind = ?error.kind(), "gateway TLS handshake failed"
@@ -438,12 +438,27 @@ impl GatewayServer {
                                         return;
                                     }
                                 };
-                                if http_only {
-                                    // A hybrid connection may carry HTTP hooks only.
-                                    let hostname = stream.get_ref().1.server_name().map(str::to_owned);
-                                    watch_http::serve(stream, &connection, auth_deadline, hostname.as_deref()).await
-                                } else {
-                                    transport::serve_tls_connection(stream, connection, auth_deadline).await
+                                match accepted {
+                                    transport::DirectTlsConnection::Webhook(stream) => {
+                                        // A hybrid connection may carry HTTP hooks only.
+                                        let hostname =
+                                            stream.get_ref().1.server_name().map(str::to_owned);
+                                        watch_http::serve(
+                                            stream,
+                                            &connection,
+                                            auth_deadline,
+                                            hostname.as_deref(),
+                                        )
+                                        .await
+                                    }
+                                    transport::DirectTlsConnection::Gateway(stream) => {
+                                        transport::serve_tls_connection(
+                                            stream,
+                                            connection,
+                                            auth_deadline,
+                                        )
+                                        .await
+                                    }
                                 }
                             } else {
                                 serve_plaintext_connection(

@@ -1,10 +1,13 @@
 //! Account HTTP runs on the shared Tokio runtime with the external TLS policy.
-use mobius::protocol::tls::external::TrustRoots;
-use reqwest::{Client, Method, Url, redirect::Policy};
-use serde::Deserialize;
+
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+use mobius::protocol::tls::external::TrustRoots;
+use reqwest::redirect::Policy;
+use reqwest::{Client, Method, Url};
+use serde::Deserialize;
 use tokio::task::AbortHandle;
 
 #[derive(Deserialize)]
@@ -17,19 +20,33 @@ struct Request {
 }
 
 const MAX_RESPONSE: usize = 64 * 1024;
-const OVERSIZED: i32 = -2;
 
-async fn exchange(request: Request) -> Result<(i32, Vec<u8>), i32> {
-    let method = Method::from_bytes(request.method.as_bytes()).map_err(|_invalid_method| -1)?;
-    let url = Url::parse(&request.url).map_err(|_invalid_url| -1)?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+enum CloudHttpError {
+    Transport = -1,
+    Oversized = -2,
+}
+
+async fn exchange(request: Request) -> Result<(i32, Vec<u8>), CloudHttpError> {
+    let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
+        tracing::debug!(%error, "invalid cloud HTTP method");
+        CloudHttpError::Transport
+    })?;
+    let url = Url::parse(&request.url).map_err(|error| {
+        tracing::debug!(%error, "invalid cloud HTTP URL");
+        CloudHttpError::Transport
+    })?;
     let mut http = client(&url)
-        .ok_or(-1)?
+        .ok_or(CloudHttpError::Transport)?
         .request(method, url)
         .timeout(Duration::from_secs(request.timeout))
         .header(reqwest::header::ACCEPT, "application/json");
     if let Some(authorization) = request.authorization {
-        let mut value = reqwest::header::HeaderValue::try_from(authorization)
-            .map_err(|_invalid_authorization| -1)?;
+        let mut value = reqwest::header::HeaderValue::try_from(authorization).map_err(|error| {
+            tracing::debug!(%error, "invalid cloud authorization header");
+            CloudHttpError::Transport
+        })?;
         value.set_sensitive(true);
         http = http.header(reqwest::header::AUTHORIZATION, value);
     }
@@ -38,21 +55,27 @@ async fn exchange(request: Request) -> Result<(i32, Vec<u8>), i32> {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
     }
-    let response = http.send().await.map_err(|_transport| -1)?;
+    let response = http.send().await.map_err(|error| {
+        tracing::debug!(error = %error.without_url(), "cloud HTTP request failed");
+        CloudHttpError::Transport
+    })?;
     read_response(response).await
 }
 
-async fn read_response(mut response: reqwest::Response) -> Result<(i32, Vec<u8>), i32> {
+async fn read_response(mut response: reqwest::Response) -> Result<(i32, Vec<u8>), CloudHttpError> {
     if response
         .content_length()
         .is_some_and(|n| n > MAX_RESPONSE as u64)
     {
-        return Err(OVERSIZED);
+        return Err(CloudHttpError::Oversized);
     }
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_read| -1)? {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        tracing::debug!(error = %error.without_url(), "cloud HTTP body read failed");
+        CloudHttpError::Transport
+    })? {
         if chunk.len() > MAX_RESPONSE - data.len() {
-            return Err(OVERSIZED);
+            return Err(CloudHttpError::Oversized);
         }
         data.extend_from_slice(&chunk);
     }
@@ -89,29 +112,37 @@ fn client(url: &Url) -> Option<&'static Client> {
     if let Some(client) = cache.get() {
         return Some(client);
     }
-    let client = roots
-        .http_client_builder()
-        .ok()?
-        .https_only(true)
-        .redirect(Policy::none())
-        .build()
-        .ok()?;
+    let builder = match roots.http_client_builder() {
+        Ok(builder) => builder,
+        Err(error) => {
+            tracing::debug!(%error, "cloud HTTP TLS policy failed");
+            return None;
+        }
+    };
+    let client = match builder.https_only(true).redirect(Policy::none()).build() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::debug!(%error, "cloud HTTP client build failed");
+            return None;
+        }
+    };
     Some(cache.get_or_init(|| client))
 }
 
 extern "C" fn start(id: u64, json: *const c_char) -> *mut c_void {
+    if json.is_null() {
+        return std::ptr::null_mut();
+    }
     // SAFETY: Swift passes a non-null NUL-terminated JSON string valid for this call.
     let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
-    let (Ok(request), Ok(runtime)) = (
-        serde_json::from_slice::<Request>(bytes),
-        mobius_client::shared_runtime(),
-    ) else {
+    let request: Result<Request, _> = serde_json::from_slice(bytes);
+    let (Ok(request), Ok(runtime)) = (request, mobius_client::shared_runtime()) else {
         return std::ptr::null_mut();
     };
     let task = runtime.spawn(async move {
         let (status, bytes) = exchange(request)
             .await
-            .unwrap_or_else(|error| (error, Vec::new()));
+            .unwrap_or_else(|error| (error as i32, Vec::new()));
         // SAFETY: Swift synchronously copies these response bytes before returning.
         unsafe { mobius_native_cloud_response(id, status, bytes.as_ptr(), bytes.len()) }
     });
@@ -119,6 +150,9 @@ extern "C" fn start(id: u64, json: *const c_char) -> *mut c_void {
 }
 
 extern "C" fn finish(task: *mut c_void) {
+    if task.is_null() {
+        return;
+    }
     // SAFETY: Swift returns the handle from start exactly once on completion or cancellation.
     let task = unsafe { Box::from_raw(task.cast::<AbortHandle>()) };
     task.abort();
@@ -169,13 +203,17 @@ mod tests {
 
     #[tokio::test]
     async fn limits_account_responses_with_and_without_a_declared_length() {
-        let body = reqwest::Body::wrap_stream(futures_util::stream::iter([
-            Ok::<_, std::io::Error>(vec![0; MAX_RESPONSE]),
-            Ok(vec![1]),
-        ]));
+        let chunks: [Result<Vec<u8>, std::io::Error>; 2] = [Ok(vec![0; MAX_RESPONSE]), Ok(vec![1])];
+        let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
         let chunked = hyper::Response::new(body);
-        assert_eq!(read_response(chunked.into()).await, Err(OVERSIZED));
+        assert_eq!(
+            read_response(chunked.into()).await,
+            Err(CloudHttpError::Oversized)
+        );
         let declared = hyper::Response::new(reqwest::Body::from(vec![0; MAX_RESPONSE + 1]));
-        assert_eq!(read_response(declared.into()).await, Err(OVERSIZED));
+        assert_eq!(
+            read_response(declared.into()).await,
+            Err(CloudHttpError::Oversized)
+        );
     }
 }

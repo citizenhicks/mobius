@@ -104,7 +104,11 @@ async fn compatibility_connections_still_check_the_hostname_and_trusted_ca() {
             .env("SSL_CERT_FILE", &path)
             .status()
             .unwrap();
-        assert!(status.success() && path.is_file());
+        assert!(
+            status.success() && path.is_file(),
+            "subprocess exited with {status} and bundle exists={}",
+            path.is_file()
+        );
         return;
     };
     let ca = authority(&EC, "operator");
@@ -126,14 +130,11 @@ async fn compatibility_connections_still_check_the_hostname_and_trusted_ca() {
         .no_proxy()
         .build()
         .unwrap();
-    let public = external::download_http_client_builder(
-        None,
-        Some(&url::Url::parse("https://registry.npmjs.org/").unwrap()),
-    )
-    .unwrap()
-    .no_proxy()
-    .build()
-    .unwrap();
+    let public = external::compatible_public_http_client_builder()
+        .unwrap()
+        .no_proxy()
+        .build()
+        .unwrap();
     for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
         for (client, issuer, host, allowed) in [
             (&model, &ca, "localhost", true),
@@ -186,7 +187,7 @@ async fn check(
     let serve = async {
         let tcp = listener.accept().await.unwrap().0;
         let Ok(tls) = acceptor.accept(tcp).await else {
-            assert!(!allowed);
+            assert!(!allowed, "expected handshake to succeed for {host}");
             return;
         };
         assert!(allowed, "forbidden handshake completed");

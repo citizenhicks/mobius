@@ -327,7 +327,7 @@ async fn populate(path: &Path, config: &ComputerConfig) -> Result<()> {
             npm,
             path,
             config,
-            Some(&mirror::Mirror::open(config, true).await?),
+            Some(&mirror::Mirror::open(config, mirror::InstallerKind::Npm).await?),
         )
         .await?;
         fs::write(path.join("package-lock.json"), LOCKFILE)?;
@@ -341,7 +341,7 @@ async fn populate(path: &Path, config: &ComputerConfig) -> Result<()> {
             browser,
             path,
             config,
-            Some(&mirror::Mirror::open(config, false).await?),
+            Some(&mirror::Mirror::open(config, mirror::InstallerKind::Browser).await?),
         )
         .await?;
     }
@@ -494,7 +494,12 @@ fn download_client(
     ca_file: Option<&Path>,
     npm_registry: Option<&url::Url>,
 ) -> Result<mobius::backend::model::provider::HttpClient> {
-    mobius::protocol::tls::external::download_http_client_builder(ca_file, npm_registry)
+    let builder = if npm_registry.is_some_and(|url| url.as_str() == "https://registry.npmjs.org/") {
+        mobius::protocol::tls::external::compatible_public_http_client_builder()
+    } else {
+        mobius::protocol::tls::external::http_client_builder(ca_file)
+    };
+    builder
         .map_err(|e| Error::Invalid(format!("computer download trust: {e}")))?
         .https_only(true)
         .referer(false)
@@ -568,7 +573,7 @@ async fn run(
         .stdout(Stdio::null())
         .stderr(File::create(path.join("install.log"))?);
     if let Some(mirror) = mirror {
-        mirror.configure(&mut command, path)?;
+        mirror.configure(&mut command, path).await?;
     }
     let (mut child, _group) = ProcessGroupGuard::spawn(&mut command)?;
     let status = if let Some(mirror) = mirror {

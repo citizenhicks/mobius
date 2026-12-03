@@ -7,8 +7,6 @@ mobius::embedded_config! {
 /// HTTP policy for explicitly configured collectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryPolicy {
-    /// Legacy setting. Remote collectors require HTTPS and this value must be false.
-    pub allow_insecure_http: bool,
     /// Deadline for each collector HTTP request.
     pub request_timeout_seconds: u64,
     /// Deadline for the full fresh measurement and upload admission operation.
@@ -21,11 +19,6 @@ impl TelemetryPolicy {
     /// # Errors
     /// Returns an error for zero or unbounded request deadlines.
     pub fn validate(&self) -> Result<()> {
-        if self.allow_insecure_http {
-            return Err(crate::Error::Invalid(
-                "telemetry HTTP is restricted to loopback; disable allow_insecure_http".into(),
-            ));
-        }
         crate::config::bounded(
             "telemetry.request_timeout_seconds",
             self.request_timeout_seconds,

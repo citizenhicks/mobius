@@ -636,8 +636,7 @@ where
         let config = WebSocketConfig::default()
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
-        let attempt =
-            crate::protocol::tls::external::connect_model_websocket(request, config, false);
+        let attempt = crate::protocol::tls::external::connect_model_websocket(request, config);
         let result = if let Some(limit) = connect_timeout {
             let Ok(result) = tokio::time::timeout(limit, attempt).await else {
                 return Err(WebSocketConnectError::TimedOut);

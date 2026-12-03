@@ -1183,16 +1183,20 @@ async fn write_request_result(
     }
 }
 
+const MAX_TLS_PEM_BYTES: u64 = 1024 * 1024;
+
+pub(super) enum DirectTlsConnection {
+    Gateway(tokio_rustls::server::TlsStream<TcpStream>),
+    Webhook(tokio_rustls::server::TlsStream<TcpStream>),
+}
+
 pub(super) struct DirectTls {
     gateway: Arc<rustls::ServerConfig>,
     webhook: Arc<rustls::ServerConfig>,
 }
 
 impl DirectTls {
-    pub(super) async fn accept(
-        &self,
-        stream: TcpStream,
-    ) -> std::io::Result<(tokio_rustls::server::TlsStream<TcpStream>, bool)> {
+    pub(super) async fn accept(&self, stream: TcpStream) -> std::io::Result<DirectTlsConnection> {
         let hello =
             tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
                 .await?;
@@ -1205,18 +1209,22 @@ impl DirectTls {
             && client
                 .alpn()
                 .is_some_and(|mut alpn| alpn.any(|p| p == b"http/1.1"));
-        let config = if http_only {
-            &self.webhook
+        if http_only {
+            Ok(DirectTlsConnection::Webhook(
+                hello.into_stream(Arc::clone(&self.webhook)).await?,
+            ))
         } else {
-            &self.gateway
-        };
-        Ok((hello.into_stream(Arc::clone(config)).await?, http_only))
+            Ok(DirectTlsConnection::Gateway(
+                hello.into_stream(Arc::clone(&self.gateway)).await?,
+            ))
+        }
     }
 }
 
 /// Reject incomplete, mixed-profile, or mismatched configured identities before accepting clients.
 pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
-    use rustls::{pki_types::UnixTime, sign::CertifiedKey};
+    use rustls::pki_types::UnixTime;
+    use rustls::sign::CertifiedKey;
     let provider = Arc::clone(&mobius::protocol::tls::external::PROVIDER);
     let certificates = load_certificates(&config.certificate)?;
     let private_key = load_private_key(&config.private_key)?;
@@ -1271,8 +1279,7 @@ pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
     let resolver: Arc<dyn rustls::server::ResolvesServerCert> =
         Arc::new(rustls::sign::SingleCertAndKey::from(identity));
     let server = |provider| -> Result<_> {
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
+        let mut config = mobius::protocol::tls::server_builder_with_provider(provider)
             .map_err(|e| Error::Invalid(format!("invalid TLS policy: {e}")))?
             .with_no_client_auth()
             .with_cert_resolver(Arc::clone(&resolver));
@@ -1286,9 +1293,11 @@ pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
 }
 
 pub(super) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
-    let certificates = CertificateDer::pem_reader_iter(File::open(path)?)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(pem_error)?;
+    let contents = mobius::read_within(File::open(path)?, MAX_TLS_PEM_BYTES)?
+        .ok_or_else(|| Error::Invalid("TLS certificate file exceeds 1 MiB".into()))?;
+    let certificates: std::result::Result<Vec<_>, _> =
+        CertificateDer::pem_slice_iter(&contents).collect();
+    let certificates = certificates.map_err(pem_error)?;
     if certificates.is_empty() {
         return Err(Error::Invalid("TLS certificate file is empty".into()));
     }
@@ -1296,7 +1305,9 @@ pub(super) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'stati
 }
 
 pub(super) fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
-    PrivateKeyDer::pem_reader_iter(File::open(path)?)
+    let contents = mobius::read_within(File::open(path)?, MAX_TLS_PEM_BYTES)?
+        .ok_or_else(|| Error::Invalid("TLS private-key file exceeds 1 MiB".into()))?;
+    PrivateKeyDer::pem_slice_iter(&contents)
         .next()
         .transpose()
         .map_err(pem_error)?
