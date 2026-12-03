@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
 use crate::wire::read_frame_with_limit;
 use crate::wire::{
     CatalogHint, ClientCapabilities, ClientFrame, ClientMessage, FrameReader,
-    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_wire,
+    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_versions,
     websocket_error, write_frame,
 };
 use crate::{Error, Result};
@@ -276,7 +276,7 @@ impl Endpoint {
             .ok_or_else(|| {
                 Error::Protocol("gateway closed during version authentication".into())
             })?;
-        validate_wire(response.wire)?;
+        validate_versions(crate::wire::WIRE, response.wire)?;
         match response.message {
             ServerMessage::Authenticated => {}
             ServerMessage::Error { code, message, .. } => {
@@ -673,7 +673,7 @@ impl GatewayEvents {
             .next()
             .await?
             .ok_or_else(|| Error::Protocol(closed.into()))?;
-        validate_wire(frame.wire)?;
+        validate_versions(crate::wire::WIRE, frame.wire)?;
         Ok(frame)
     }
 

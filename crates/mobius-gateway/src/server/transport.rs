@@ -910,7 +910,19 @@ async fn authenticate_connection(
     .map_err(|elapsed| authentication_deadline(&elapsed))??
     .ok_or(Error::Unauthorized)?;
     if let Err(error) = validate_wire(first.wire) {
-        write_server_error(writer, "wire_mismatch", error.to_string(), true).await?;
+        // The previous client validates the envelope before it can display the refusal.
+        let mut refusal = ServerFrame::new(ServerMessage::Error {
+            code: "wire_mismatch".into(),
+            message: match error {
+                Error::Protocol(reason) => reason.into(),
+                other => other.to_string().into(),
+            },
+            fatal: true,
+        });
+        if first.wire == 2 {
+            refusal.wire = first.wire;
+        }
+        write_frame(writer, &refusal).await?;
         return Ok(None);
     }
     let Some(authenticated_admission) = admission.promote() else {

@@ -256,12 +256,21 @@ fn retry_after(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Opt
 ///
 /// Returns an error if the supplied value is invalid.
 pub fn validate_wire(version: u16) -> Result<()> {
-    if version != WIRE {
-        return Err(Error::Protocol(format!(
-            "unsupported wire-{version}; expected wire-{WIRE}"
-        )));
+    validate_versions(version, WIRE)
+}
+
+pub(crate) fn validate_versions(client: u16, gateway: u16) -> Result<()> {
+    if client == gateway {
+        return Ok(());
     }
-    Ok(())
+    let update = if client < gateway {
+        "client"
+    } else {
+        "gateway"
+    };
+    Err(Error::Protocol(format!(
+        "incompatible versions (client wire-{client}, gateway wire-{gateway}); update the {update} to connect"
+    )))
 }
 
 #[cfg(test)]
