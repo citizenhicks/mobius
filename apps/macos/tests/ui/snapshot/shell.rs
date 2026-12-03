@@ -4,14 +4,13 @@
 use super::Scenario;
 use super::capture::open_chat;
 use super::probes::{report, wait, watch};
-use crate::host::platform::{UpdateStage, UpdateStatus};
 use crate::ui::Workspace;
 use crate::ui::navigation::Organization;
 
 use crate::ui::router::{PageTab, SettingsPage};
 use crate::ui::runtime::Link;
 
-use gpui::{Context, Window, px, size};
+use gpui::{Context, px, size};
 
 use mobius::SessionId;
 use std::sync::Arc;
@@ -139,57 +138,11 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         open_chat(this, window, cx);
         this.navigation_visible = false;
     }),
-    ("update-available", |this, window, cx| {
-        show_update(this, UpdateStage::Available, None, window, cx);
-    }),
-    ("update-downloading", |this, window, cx| {
-        show_update(this, UpdateStage::Downloading, Some(0.42), window, cx);
-    }),
-    ("update-installing", |this, window, cx| {
-        show_update(this, UpdateStage::Installing, None, window, cx);
-    }),
-    ("update-settings", |this, window, cx| {
-        show_update(this, UpdateStage::Available, None, window, cx);
-        this.open_page(PageTab::Settings(SettingsPage::Account), window, cx);
-    }),
     ("shell-narrow", |this, window, cx| {
         window.resize(size(px(1000.), px(720.)));
         open_chat(this, window, cx);
     }),
 ];
-
-/// Shows the rail's update button in `stage` from a fixture, never from Sparkle.
-fn show_update(
-    this: &mut Workspace,
-    stage: UpdateStage,
-    progress: Option<f64>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    this.new_chat(window, cx);
-    this.shell.updates.fixture = Some(UpdateStatus {
-        supported: true,
-        stage,
-        version: Some("0.2.0".into()),
-        progress,
-        ..UpdateStatus::default()
-    });
-    // Clear only this scenario's fixture, never the next update scenario's.
-    cx.spawn(async move |this, cx| {
-        cx.background_executor()
-            .timer(Duration::from_millis(1500))
-            .await;
-        let cleared = this.update(cx, |this, cx| {
-            let fixture = &mut this.shell.updates.fixture;
-            if fixture.as_ref().is_some_and(|status| status.stage == stage) {
-                *fixture = None;
-                cx.notify();
-            }
-        });
-        report("update fixture", cleared);
-    })
-    .detach();
-}
 
 /// Undoes a scenario's local change after its capture.
 fn restore_later(_: &mut Workspace, cx: &Context<Workspace>, undo: fn(&mut Workspace)) {

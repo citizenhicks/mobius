@@ -460,40 +460,6 @@ pub fn cloud_owns_gateway(endpoint: &str) -> bool {
     unsafe { mobius_native_cloud_owns_gateway(endpoint.as_ptr()) }
 }
 
-/// Sparkle's update state; Swift owns it and asks for a render after every change.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct UpdateStatus {
-    /// Sparkle can update this bundle; `reason` says why not otherwise.
-    pub supported: bool,
-    pub reason: Option<String>,
-    pub stage: UpdateStage,
-    pub version: Option<String>,
-    pub notes_url: Option<String>,
-    /// Download or extraction progress, 0 to 1.
-    pub progress: Option<f64>,
-    /// The last check found no newer version.
-    pub up_to_date: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateStage {
-    #[default]
-    Idle,
-    Checking,
-    Available,
-    Downloading,
-    Extracting,
-    Installing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateAction {
-    Check = 0,
-    Install = 1,
-}
-
 /// Reads and frees a Swift `strdup` result, or null.
 fn owned<T>(pointer: *mut c_char, read: impl FnOnce(&CStr) -> T) -> Option<T> {
     if pointer.is_null() {
@@ -807,18 +773,6 @@ impl Native {
         unsafe { mobius_native_cloud(action.code()) }
     }
 
-    pub fn update_status(&self) -> UpdateStatus {
-        // SAFETY: Swift returns a strdup allocation, released using its paired free function.
-        owned_json(unsafe { mobius_native_update_status() })
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    }
-
-    pub fn update(&self, action: UpdateAction) {
-        // SAFETY: Invoked on the main thread; progress arrives as status changes.
-        unsafe { mobius_native_update(action as u8) }
-    }
-
     pub fn start_voice(&self, session_id: &str, wait_for_session_started: bool) -> Result<()> {
         let session = CString::new(session_id)?;
         // SAFETY: Swift copies the session ID before preparing the native audio transport.
@@ -1080,10 +1034,8 @@ unsafe extern "C" {
         capacity: usize,
     ) -> i32;
     fn mobius_native_foundation_status() -> u8;
-    fn mobius_native_update_status() -> *mut c_char;
     fn mobius_native_cloud_config() -> *mut c_char;
     fn mobius_native_cloud_owns_gateway(endpoint: *const c_char) -> bool;
-    fn mobius_native_update(action: u8);
     fn mobius_native_reduce_motion() -> bool;
     fn mobius_native_voice_start(session: *const c_char, wait_for_session_started: bool);
     fn mobius_native_voice_stop();

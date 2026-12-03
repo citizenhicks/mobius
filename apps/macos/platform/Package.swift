@@ -6,7 +6,6 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [.library(name: "MobiusNative", type: .dynamic, targets: ["MobiusNative"])],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.4"),
     ],
     targets: [
@@ -19,7 +18,7 @@ let package = Package(
         .target(
             name: "MobiusNative",
             dependencies: [
-                "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle"),
+                "LiveKitWebRTC",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ], path: ".",
             exclude: ["tests", "resources", "Info.plist", "Mobius.entitlements"],
@@ -28,7 +27,7 @@ let package = Package(
                 "NativePanel.swift",
                 "NativeTitles.swift", "NativeRecaps.swift", "OnDeviceWriters.swift", "NativeVoice.swift", "NativePaths.swift", "NativeCloud.swift",
                 "NativeThumbnails.swift",
-                "NativeCloudClient.swift", "NativeUpdates.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
+                "NativeCloudClient.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
             ]),
         .testTarget(name: "MobiusNativeTests", dependencies: ["MobiusNative"], path: "tests"),
     ]

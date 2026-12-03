@@ -321,7 +321,7 @@ impl Workspace {
 
     fn account_settings(&self, cx: &Context<Self>) -> Page {
         let version = format!("möbius v{}", env!("CARGO_PKG_VERSION"));
-        let mut about = Group::new().child(self.version_row(cx));
+        let mut about = Group::new().child(Self::version_row(cx));
         if let Some(site) = site() {
             for (title, glyph, slug) in LEGAL {
                 let url = format!("{}/legal/en/{slug}", site.trim_end_matches('/'));

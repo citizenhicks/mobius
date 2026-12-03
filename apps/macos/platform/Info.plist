@@ -26,10 +26,4 @@
         <key>callbackScheme</key><string>app.mobius.desktop</string>
         <key>ageGate</key><integer>18</integer>
     </dict>
-    <key>SUFeedURL</key><string>https://github.com/citizenhicks/mobius/releases/download/mobius-desktop-appcast/appcast.xml</string>
-    <key>SUPublicEDKey</key><string>M/m8S2LLC6GT8J+qykSl8XLJKa+NA2MCZ5t0q0Pa36Y=</string>
-    <key>SUEnableAutomaticChecks</key><true/>
-    <key>SUScheduledCheckInterval</key><integer>14400</integer>
-    <key>SUAllowsAutomaticUpdates</key><false/>
-    <key>SUVerifyUpdateBeforeExtraction</key><true/>
 </dict></plist>

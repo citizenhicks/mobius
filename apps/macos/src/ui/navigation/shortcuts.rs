@@ -114,10 +114,10 @@ use Area::*;
 pub(in crate::ui) const SHORTCUTS: &[Shortcut] = &[
     entry(
         "check_updates",
-        "Check for Updates…",
+        "Download Latest Version…",
         General,
         None,
-        || Box::new(super::CheckForUpdates),
+        || Box::new(super::DownloadLatestDesktop),
     )
     .palette("hi.download01"),
     entry("settings", "Settings…", General, Some("cmd-,"), || {
