@@ -68,7 +68,7 @@ impl Workspace {
 
     pub(super) fn ssh_page(&self, cx: &Context<Self>) -> Page {
         let mut group = Group::new().footer(
-            "Add the public key to GitHub or another SSH remote. The private key stays on the gateway host.",
+            "Public identities already on the gateway host.",
         );
         let count = match &self.client.state.ssh_identities {
             None => {
@@ -94,30 +94,6 @@ impl Workspace {
                 Some(identities.len())
             }
         };
-        if let Some(key) = &self.client.state.ssh_public_key {
-            group = group.child(
-                StackedField::new("Public key").control(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(space::S)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .typography(Type::Mono)
-                                .text_color(self.palette.muted)
-                                .child(SharedString::from(key)),
-                        )
-                        .child(machine::copy_button(
-                            "copy-public-key",
-                            "Copy public key",
-                            key,
-                            cx,
-                        )),
-                ),
-            );
-        }
         let subtitle = match count {
             None => "Gateway host".to_owned(),
             Some(1) => "Gateway host · 1 identity".to_owned(),
@@ -128,20 +104,6 @@ impl Workspace {
             PageHeader::new("SSH identities").subtitle(subtitle),
         )
         .child(group)
-    }
-
-    pub(super) fn create_ssh_identity_button(&self, cx: &Context<Self>) -> AnyElement {
-        toolbar_button("create-ssh-identity", "Create identity", "hi.plus", cx)
-            .disabled(!self.client.link.is_ready())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.send(
-                    ClientMessage::GenerateSshIdentity {
-                        request_id: crate::gateway::request_id(),
-                    },
-                    cx,
-                );
-            }))
-            .into_any_element()
     }
 
     pub(in crate::ui) fn git_credential_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {

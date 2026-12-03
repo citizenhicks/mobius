@@ -656,11 +656,6 @@ pub enum ClientMessage {
         /// The request identifier.
         request_id: Arc<str>,
     },
-    /// Selects the generate ssh identity case.
-    GenerateSshIdentity {
-        /// The request identifier.
-        request_id: Arc<str>,
-    },
     /// Selects the get git diff case.
     GetGitDiff {
         /// The request identifier.
@@ -1456,15 +1451,6 @@ pub enum ServerMessage {
         request_id: Arc<str>,
         /// The identities.
         identities: Vec<SshIdentityRecord>,
-    },
-    /// Selects the ssh identity generated case.
-    SshIdentityGenerated {
-        /// The request identifier.
-        request_id: Arc<str>,
-        /// The identity.
-        identity: SshIdentityRecord,
-        /// The public key.
-        public_key: String,
     },
     /// Selects the profile case.
     Profile {

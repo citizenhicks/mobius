@@ -140,8 +140,8 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         match page {
             GatewayPage::Machine(gateway) => self.machine_actions(gateway, cx),
-            GatewayPage::Ssh => vec![self.create_ssh_identity_button(cx)],
-            GatewayPage::Devices
+            GatewayPage::Ssh
+            | GatewayPage::Devices
             | GatewayPage::GitHub
             | GatewayPage::Routing
             | GatewayPage::Dictation => Vec::new(),
