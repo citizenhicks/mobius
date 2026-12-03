@@ -141,15 +141,16 @@ mod tests {
     #[test]
     fn tint_palette_persists_and_older_files_get_the_default() {
         let value = Preferences {
-            tint_palette: TintPalette::Nord,
+            tint_palette: TintPalette::Vivid,
             ..Default::default()
         };
         let mut json = serde_json::to_value(&value).unwrap();
+        assert_eq!(json["tint_palette"], "vivid");
         let decoded: Preferences = serde_json::from_value(json.clone()).unwrap(); // rules-allow: the value is decoded again below without the key
-        assert_eq!(decoded.tint_palette, TintPalette::Nord);
+        assert_eq!(decoded.tint_palette, TintPalette::Vivid);
         json.as_object_mut().unwrap().remove("tint_palette");
         let decoded: Preferences = serde_json::from_value(json).unwrap();
-        assert_eq!(decoded.tint_palette, TintPalette::Vivid);
+        assert_eq!(decoded.tint_palette, TintPalette::Nord);
     }
 
     #[test]

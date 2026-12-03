@@ -105,20 +105,26 @@ impl Accent {
     }
 }
 
+/// The White mark's folded face on a dark ground, a step under its ribbon
+/// (`MobiusPalette.artworkFold`).
+pub(crate) fn white_fold() -> Hsla {
+    color(0.663, 0.702, 0.769).into()
+}
+
 /// Which hues the eight tints take: the soft Nord ones, or brighter ones.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TintPalette {
-    Nord,
+    Vivid,
     #[default]
     #[serde(other)]
-    Vivid,
+    Nord,
 }
 
 thread_local! {
     // GPUI has one UI thread. Tints are read where there is no App context, as the font
     // set is; Preferences::palette owns it.
-    static TINT_PALETTE: std::cell::Cell<TintPalette> = const { std::cell::Cell::new(TintPalette::Vivid) };
+    static TINT_PALETTE: std::cell::Cell<TintPalette> = const { std::cell::Cell::new(TintPalette::Nord) };
 }
 
 impl TintPalette {
@@ -265,6 +271,10 @@ pub struct Palette {
     pub signal: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
+    /// Error and removal text; `danger` stays the fill and mark colour.
+    pub danger_text: Hsla,
+    /// Text and glyphs on a solid danger-coloured button.
+    pub on_danger_fill: Hsla,
     pub muted: Hsla,
     /// Interface text, a step softer than `ink` like macOS's label colour.
     pub text: Hsla,
@@ -360,18 +370,16 @@ impl Palette {
         let float: Hsla = sidebar.into();
         let control: Hsla = raised.into();
         let inset = if is_dark { recessed.into() } else { line };
-        let label = soften_for_surfaces(
-            canvas,
-            text,
-            [
-                chrome,
-                float,
-                card,
-                control,
-                inset,
-                mix(control, muted, 0.20),
-            ],
-        );
+        let surfaces = [
+            chrome,
+            float,
+            card,
+            control,
+            inset,
+            mix(control, muted, 0.20),
+        ];
+        let label = soften_for_surfaces(canvas, text, surfaces);
+        let danger: Hsla = danger.into();
         Self {
             chrome,
             sheet: canvas.into(),
@@ -395,7 +403,9 @@ impl Palette {
             accent_soft,
             signal: signal.into(),
             warning: warning.into(),
-            danger: danger.into(),
+            danger,
+            danger_text: danger_text(danger, label, is_dark, canvas.into(), &surfaces[..5]),
+            on_danger_fill: on_danger_fill(danger),
             muted,
             text: label,
             ink: text.into(),
@@ -491,10 +501,10 @@ impl Palette {
 
     pub fn tone(&self, tone: FrontendTone) -> Hsla {
         match tone {
-            FrontendTone::Neutral => self.text,
+            FrontendTone::Neutral => self.muted,
             FrontendTone::Success => self.signal,
             FrontendTone::Warning => self.warning,
-            FrontendTone::Error => self.danger,
+            FrontendTone::Error => self.danger_text,
         }
     }
 
@@ -557,11 +567,11 @@ impl Palette {
         colors.button_danger = self.danger;
         colors.button_danger_hover = mix(self.danger, white, 0.08);
         colors.button_danger_active = mix(self.danger, black, 0.10);
-        colors.button_danger_foreground = white;
+        colors.button_danger_foreground = self.on_danger_fill;
         colors.danger = self.danger;
         colors.danger_hover = mix(self.danger, white, 0.08);
         colors.danger_active = mix(self.danger, black, 0.10);
-        colors.danger_foreground = white;
+        colors.danger_foreground = self.on_danger_fill;
         colors.secondary = self.control;
         colors.secondary_hover = hover;
         colors.secondary_active = pressed;
@@ -654,7 +664,11 @@ fn tinted_fills(hue: Rgba, tint: Accent, is_dark: bool, panel: Hsla) -> (Hsla, H
         hue.blend(rgb(0).alpha(shade)).into(),
         panel
             .to_rgb()
-            .blend(hue.alpha(if is_dark { 0.10 } else { 0.18 }))
+            .blend(hue.alpha(if is_dark || tint == Accent::White {
+                0.10
+            } else {
+                0.18
+            }))
             .into(),
     )
 }
@@ -669,6 +683,37 @@ fn soften_for_surfaces(background: Rgba, ink: Rgba, surfaces: [Hsla; 6]) -> Hsla
         ink
     } else {
         label
+    }
+}
+
+/// White on a solid danger fill, or black where white would not reach 4.5:1.
+fn on_danger_fill(danger: Hsla) -> Hsla {
+    let white: Hsla = rgb(0xff_ff_ff).into();
+    if contrast(white, danger) >= 4.5 {
+        white
+    } else {
+        rgb(0).into()
+    }
+}
+
+/// `danger` softened toward the label for text, or the label on any resting surface (the
+/// canvas and the first five of `Palette::new`'s, as on iOS) where the softened red would
+/// lose the 4.5:1 the label keeps.
+fn danger_text(
+    danger: Hsla,
+    label: Hsla,
+    is_dark: bool,
+    canvas: Hsla,
+    surfaces: &[Hsla],
+) -> Hsla {
+    let softened = mix(danger, label, if is_dark { 0.5 } else { 0.15 });
+    if std::iter::once(canvas)
+        .chain(surfaces.iter().copied())
+        .any(|surface| contrast(label, surface) >= 4.5 && contrast(softened, surface) < 4.5)
+    {
+        label
+    } else {
+        softened
     }
 }
 
@@ -721,6 +766,20 @@ mod tests {
             let n = Neutrals::new(is_dark, Colors::default());
             let got = [n.canvas, n.frame, n.sidebar, n.muted, n.text, n.raised].map(hex);
             assert_eq!(got, expected, "dark: {is_dark}");
+        }
+    }
+
+    #[test]
+    fn default_danger_text_stays_red_and_readable_and_its_fill_label_reads() {
+        for is_dark in [true, false] {
+            let p = Palette::new(is_dark, Accent::default(), Colors::default());
+            assert_ne!(p.danger_text, p.text, "dark: {is_dark}");
+            for surface in [p.canvas, p.card, p.control, p.inset] {
+                assert!(contrast(p.danger_text, surface) >= 4.5, "dark: {is_dark}");
+            }
+            assert!(contrast(p.on_danger_fill, p.danger) >= 4.5, "dark: {is_dark}");
+            assert_eq!(p.tone(FrontendTone::Error), p.danger_text);
+            assert_eq!(p.tone(FrontendTone::Neutral), p.muted);
         }
     }
 }

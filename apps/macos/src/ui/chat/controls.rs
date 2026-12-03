@@ -319,7 +319,7 @@ impl Workspace {
         let busy = removing || (attachment.file.is_none() && attachment.error.is_none());
         let (detail, color) = match (&attachment.error, &attachment.file) {
             _ if removing => ("Removing…".into(), p.muted),
-            (Some(error), _) => (error.clone(), p.danger), // rules-allow: the tile owns its text while the attachment keeps its error
+            (Some(error), _) => (error.clone(), p.danger_text), // rules-allow: the tile owns its text while the attachment keeps its error
             (None, Some(file)) => (file_detail(&file.name, file.size), p.muted),
             (None, None) => ("Uploading…".into(), p.muted),
         };

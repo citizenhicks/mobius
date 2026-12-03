@@ -723,9 +723,10 @@ pub fn accent_tile_picker(
 }
 
 /// The ribbon's folded face: the accent lifted toward white, as `AccentTint.artworkTint`.
+/// White has nowhere lighter to go, so its fold steps darker than the ribbon instead.
 fn fold_tint(accent: Accent) -> Hsla {
     if accent == Accent::White {
-        return accent.color();
+        return crate::ui::theme::white_fold();
     }
     crate::ui::theme::mix(accent.color(), white(), 0.35)
 }
@@ -1052,7 +1053,7 @@ pub fn diff_count_labels(
     [
         div().text_color(p.signal).child(format!("{bound}+{added}")),
         div()
-            .text_color(p.danger)
+            .text_color(p.danger_text)
             .child(format!("{bound}−{removed}")),
     ]
 }
