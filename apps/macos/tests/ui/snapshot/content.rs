@@ -144,14 +144,14 @@ pub(super) fn verify_content_action(name: &str, this: &Workspace, cx: &App) {
             ),
             "Open file must activate a separate Files tab"
         );
-        let tab = this.active_content().expect("changed file tab");
+        let tab = this.active_content();
         assert_eq!(
-            this.content.navigation.owner(&tab.id),
+            tab.and_then(|tab| this.content.navigation.owner(&tab.id)),
             Some(&panel::TabOwner::of(&this.page_tabs)),
             "the changed file belongs to the current chat"
         );
-        let selected = match this.tab_mention(&tab.id, cx) {
-            Some(crate::ui::chat::Mention::Local(file)) => file,
+        let selected = match tab.and_then(|tab| this.tab_mention(&tab.id, cx)) {
+            Some(crate::ui::chat::Mention::Local(file)) => Some(file),
             Some(crate::ui::chat::Mention::Path(file)) => {
                 let workspace = this
                     .client
@@ -159,11 +159,11 @@ pub(super) fn verify_content_action(name: &str, this: &Workspace, cx: &App) {
                     .session
                     .as_ref()
                     .and_then(|chat| chat.workspace.as_ref());
-                workspace.expect("changed file workspace").path.join(file)
+                workspace.map(|workspace| workspace.path.join(file))
             }
-            _ => panic!("the changed file must be selected in the Files tab"),
+            _ => None,
         };
-        assert_eq!(selected, repo("README.md"));
+        assert_eq!(selected, Some(repo("README.md")), "selected changed file");
     } else {
         assert!(
             this.composer.read(cx).value().contains(&format!("@{path}")),
