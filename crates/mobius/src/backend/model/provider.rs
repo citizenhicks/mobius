@@ -130,13 +130,12 @@ pub use reqwest::Response as HttpResponse;
 /// Redirect policy for shared HTTP clients.
 pub use reqwest::redirect::Policy as HttpRedirectPolicy;
 
-/// Builds a reqwest client with the application's TLS provider, defaulting to AWS-LC with hybrid key exchange preferred.
-pub fn http_client_builder() -> reqwest::ClientBuilder {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        // Concurrent builders may race to install the process-wide provider. The first wins.
-        drop(rustls::crypto::aws_lc_rs::default_provider().install_default());
-    }
-    HttpClient::builder()
+/// Builds an HTTP client with the external-service TLS profiles and configured trust roots.
+/// # Errors
+/// Returns an error if the managed trust bundle cannot be read or parsed.
+pub fn http_client_builder() -> Result<reqwest::ClientBuilder> {
+    crate::protocol::tls::external::http_client_builder(None)
+        .map_err(|e| Error::Invalid(e.to_string()))
 }
 
 /// A reasoning effort, image tier or voice advertised as a variant of one model.
@@ -1108,11 +1107,10 @@ impl BaseUrl {
         let base_url = base_url.into();
         let url = reqwest::Url::parse(&base_url)
             .map_err(|error| Error::Invalid(format!("invalid base URL: {error}")))?;
-        let host = url
-            .host_str()
-            .ok_or_else(|| Error::Invalid("base URL requires a host".into()))?;
-        let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        if url.host_str().is_none() {
+            return Err(Error::Invalid("base URL requires a host".into()));
+        }
+        if !crate::protocol::tls::external::permits_http_url(&url) {
             return Err(Error::Invalid(
                 "base URL must use HTTPS, except for loopback HTTP".into(),
             ));

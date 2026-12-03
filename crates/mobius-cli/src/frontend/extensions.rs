@@ -700,7 +700,7 @@ fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, state: &ExtensionsS
         match &state.mode {
             Mode::Install(source) => (
                 format!(
-                    "Install from an HTTPS or SSH Git URL or GitHub tree URL\nsource: {}▏ · Enter install · Esc cancel",
+                    "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {}▏ · Enter install · Esc cancel",
                     terminal_text(source)
                 ),
                 Role::Text,

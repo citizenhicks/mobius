@@ -66,10 +66,8 @@ impl Workspace {
         .child(group)
     }
 
-    pub(super) fn ssh_page(&self, cx: &Context<Self>) -> Page {
-        let mut group = Group::new().footer(
-            "Public identities already on the gateway host.",
-        );
+    pub(super) fn ssh_page(&self) -> Page {
+        let mut group = Group::new().footer("Public identities already on the gateway host.");
         let count = match &self.client.state.ssh_identities {
             None => {
                 group = group.child(Row::empty("ssh-loading", "Checking this host…"));

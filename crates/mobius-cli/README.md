@@ -75,7 +75,7 @@ in that endpoint's WebSocket upgrade header, including pairing and reconnects. S
 gateway sends no admission credential. Neither value is saved with paired gateway credentials.
 `MOBIUS_GATEWAY_TOKEN` remains the separate per-device gateway token.
 
-WebSocket pairing and reconnects also establish an encrypted Noise channel pinned
+WebSocket pairing and reconnects also establish an inner ML-KEM-768 TLS 1.3 channel pinned
 to the gateway key embedded in the pairing code or saved device token. Hosting
 relays can see the admission header and traffic metadata but cannot read gateway
 frames. Older WebSocket credentials require a fresh pairing code; there is no
@@ -124,7 +124,7 @@ mobius extensions
 ```
 
 The same lifecycle screen is available as `/extensions` from an idle chat. Installation accepts
-an HTTPS or SSH Git URL, or a GitHub tree URL; update, uninstall, and digest-bound hook trust operate on
+a PQ-capable HTTPS Git URL, or a GitHub tree URL; update, uninstall, and digest-bound hook trust operate on
 the selected installed extension.
 
 `/login` is the single provider setup path. It opens the guided provider screen, where API keys

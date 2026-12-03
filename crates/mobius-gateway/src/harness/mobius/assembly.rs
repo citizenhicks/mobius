@@ -346,7 +346,7 @@ pub(crate) async fn assemble(
     let (gateway_sandbox, sandbox, mut entries) = run_discovery(discovery_gate, move || {
         let settings = &resources.composition.middleware;
         let computer_runtime = &resources.computer_runtime;
-        let tls_key = tls.as_ref().map(|tls| tls.private_key.as_path());
+        let tls_keys = tls.iter().flat_map(crate::config::TlsConfig::private_keys);
         if let Some(hook) = &telemetry.activity_hook {
             hook.validate_roots(
                 [&state_dir, &workspace_path]
@@ -397,7 +397,7 @@ pub(crate) async fn assemble(
             GatewaySandbox::new_configured(
                 &workspace_path,
                 &state_dir,
-                tls_key,
+                tls_keys,
                 &execution,
                 output_bytes,
                 &credential_environment,

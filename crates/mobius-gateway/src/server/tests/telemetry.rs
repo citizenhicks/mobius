@@ -147,7 +147,7 @@ async fn committed_events_retry_and_advance_only_after_delivery() {
 }
 
 #[tokio::test]
-async fn ingress_rejects_raw_frames_and_accepts_noise_websockets() {
+async fn ingress_rejects_raw_frames_and_accepts_pinned_pq_websockets() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let root = tempfile::tempdir().unwrap();
     let (mut server, grant) = configured_test_server(root.path().join("state")).await;
@@ -165,13 +165,17 @@ async fn ingress_rejects_raw_frames_and_accepts_noise_websockets() {
         .unwrap();
     assert!(result.is_err() || result.unwrap() == 0);
     let mut request = format!("ws://{ingress}").into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "mobius-wire-2".parse().unwrap());
-    let (mut websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    crate::channel::client_handshake(&mut websocket, &grant.code)
-        .await
-        .unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        crate::channel::SUBPROTOCOL.parse().unwrap(),
+    );
+    let (websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    crate::channel::connect(
+        websocket,
+        crate::channel::credential_key(&grant.code).unwrap(),
+    )
+    .await
+    .unwrap();
     gateway.shutdown().await;
 }
 

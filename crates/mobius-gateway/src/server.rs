@@ -26,7 +26,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::Utc;
 use mobius::backend::session_files::{PendingSessionFileWrite, SessionFileStore};
 use mobius::protocol::Op;
-use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -40,7 +39,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 };
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::http::header::{HOST, ORIGIN, SEC_WEBSOCKET_PROTOCOL};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
 use uuid::Uuid;
 
 use crate::auth::{AuthStore, ClientIdentity, PairingGrant};
@@ -89,7 +88,7 @@ impl<T> PendingRequest<T> {
 
 const ROUTINE_TICK: Duration = Duration::from_secs(15);
 const MAX_DIRECTORY_ENTRIES: usize = 512;
-use crate::wire::WEBSOCKET_BRIDGE_BYTES;
+
 const ACCESS_EXPIRY_ENV: &str = "MOBIUS_GATEWAY_ACCESS_EXPIRES_AT";
 
 const _: () = assert!(MAX_FRAME_BYTES <= u32::MAX as usize);
@@ -422,7 +421,7 @@ impl GatewayServer {
                                 )
                                 .await
                             } else if let Some(tls) = &connection.shared.tls {
-                                let stream = match tokio::time::timeout_at(
+                                let (stream, http_only) = match tokio::time::timeout_at(
                                     auth_deadline,
                                     tls.accept(stream),
                                 )
@@ -440,7 +439,13 @@ impl GatewayServer {
                                         return;
                                     }
                                 };
-                                transport::serve_tls_connection(stream, connection, auth_deadline).await
+                                if http_only {
+                                    // The hybrid identity is authorized exclusively for HTTP hooks.
+                                    let hostname = stream.get_ref().1.server_name().map(str::to_owned);
+                                    watch_http::serve(stream, &connection, auth_deadline, hostname.as_deref()).await
+                                } else {
+                                    transport::serve_tls_connection(stream, connection, auth_deadline).await
+                                }
                             } else {
                                 serve_plaintext_connection(
                                     stream,

@@ -40,7 +40,6 @@ async fn queued_client_requests_do_not_starve_gateway_broadcasts() {
         connection,
         Instant::now()
             + Duration::from_secs(ConnectionPolicy::default().authentication_timeout_seconds),
-        None,
     ));
     tokio::select! {
         result = &mut serving => panic!("connection stopped: {result:?}"),
@@ -110,7 +109,6 @@ async fn non_reading_client_releases_its_authenticated_connection_slot() {
         connection,
         Instant::now()
             + Duration::from_secs(ConnectionPolicy::default().authentication_timeout_seconds),
-        None,
     ));
     write_frame(
         &mut client,
@@ -162,28 +160,6 @@ async fn access_lease_stops_the_server_and_closes_existing_clients() {
         .expect("gateway task")
         .expect("lease shutdown");
     assert!(events.next().await.expect("client disconnect").is_none());
-}
-
-fn append_masked_binary_frame(output: &mut Vec<u8>, payload: &[u8]) {
-    output.push(0x82);
-    if payload.len() <= 125 {
-        output.push(0x80 | u8::try_from(payload.len()).expect("small WebSocket payload"));
-    } else {
-        output.push(0x80 | 126);
-        output.extend_from_slice(
-            &u16::try_from(payload.len())
-                .expect("WebSocket test payload fits u16")
-                .to_be_bytes(),
-        );
-    }
-    let mask = [0x12, 0x34, 0x56, 0x78];
-    output.extend_from_slice(&mask);
-    output.extend(
-        payload
-            .iter()
-            .enumerate()
-            .map(|(index, byte)| byte ^ mask[index % mask.len()]),
-    );
 }
 
 #[test]
@@ -242,15 +218,21 @@ async fn websocket_preserves_a_pipelined_bulk_frame_across_authentication() {
         SEC_WEBSOCKET_PROTOCOL,
         crate::channel::SUBPROTOCOL.parse().unwrap(),
     );
-    let (mut websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    let mut state = crate::channel::client_handshake(&mut websocket, &grant.code)
+    let (websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut transport = crate::channel::connect(
+        websocket,
+        crate::channel::credential_key(&grant.code).unwrap(),
+    )
+    .await
+    .unwrap();
+    crate::channel::verify_gateway(&mut transport, &grant.code)
         .await
         .unwrap();
     let mut pairing = Vec::new();
     write_frame(
         &mut pairing,
         &ClientFrame::new(ClientMessage::Pair {
-            code: grant.code,
+            code: String::new(),
             client_label: "WebSocket test".into(),
             client: REMOTE_VIEWER,
         }),
@@ -272,19 +254,9 @@ async fn websocket_preserves_a_pipelined_bulk_frame_across_authentication() {
     .await
     .unwrap();
     assert!(post_auth.len() > MAX_PRE_AUTH_FRAME_BYTES);
-    let mut pipelined = Vec::new();
-    for plaintext in [pairing, post_auth] {
-        let mut encrypted = vec![0; plaintext.len() + crate::channel::TAG_BYTES];
-        let length = state.write_message(&plaintext, &mut encrypted).unwrap();
-        append_masked_binary_frame(&mut pipelined, &encrypted[..length]);
-    }
-    websocket
-        .get_mut()
-        .write_all(&pipelined)
-        .await
-        .expect("pipeline encrypted pairing and post-auth records");
-    let (transport, stream) = tokio::io::duplex(16 * 1024);
-    let bridge = tokio::spawn(crate::channel::bridge(websocket, state, stream));
+    pairing.extend(post_auth);
+    transport.write_all(&pairing).await.unwrap();
+    transport.flush().await.unwrap();
     let mut reader = FrameReader::new(transport);
     let paired = read_frame::<ServerFrame>(&mut reader)
         .await
@@ -317,7 +289,7 @@ async fn websocket_preserves_a_pipelined_bulk_frame_across_authentication() {
             ServerMessage::Rejected { request_id: actual, .. }
         ) if actual.as_ref() == request_id
     ));
-    bridge.abort();
+    drop(reader);
     gateway.shutdown().await;
 }
 
@@ -366,7 +338,7 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
     stream
         .write_all(
             format!(
-                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-2\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-3-pq\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
             )
             .as_bytes(),
         )
@@ -445,29 +417,31 @@ fn only_presence_connections_count_and_announce_the_client() {
 
 /// Generate the headers as a sender would, independently of the gateway's verifier.
 fn watch_headers(source: &str, secret: &str, event: &str, body: &str) -> String {
+    use aws_lc_rs::hmac;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use chrono::Utc;
-    use hmac::{Hmac, Mac as _};
-    use sha2::Sha256;
+    use std::fmt::Write as _;
 
     match source {
         "github" => {
-            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-            mac.update(body.as_bytes());
-            let hash = mac.finalize().into_bytes();
+            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+            let mut hash = String::with_capacity(64);
+            for byte in hmac::sign(&key, body.as_bytes()).as_ref() {
+                write!(hash, "{byte:02x}").unwrap();
+            }
             format!(
-                "X-GitHub-Event: {event}\r\nX-GitHub-Delivery: delivery\r\nX-Hub-Signature-256: sha256={hash:x}"
+                "X-GitHub-Event: {event}\r\nX-GitHub-Delivery: delivery\r\nX-Hub-Signature-256: sha256={hash}"
             )
         }
         "agentmail" => {
             let key = STANDARD
                 .decode(secret.strip_prefix("whsec_").unwrap())
                 .unwrap();
-            let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+            let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
             let timestamp = Utc::now().timestamp();
-            mac.update(format!("delivery.{timestamp}.{body}").as_bytes());
-            let hash = STANDARD.encode(mac.finalize().into_bytes());
+            let hash = hmac::sign(&key, format!("delivery.{timestamp}.{body}").as_bytes());
+            let hash = STANDARD.encode(hash.as_ref());
             format!("svix-id: delivery\r\nsvix-timestamp: {timestamp}\r\nsvix-signature: v1,{hash}")
         }
         "custom" => format!("Authorization: Bearer {secret}\r\nIdempotency-Key: delivery"),
@@ -769,4 +743,114 @@ async fn local_only_watch_setup_omits_external_sources() {
     assert_eq!(local.id, "local");
     assert!(local.config.is_none());
     gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
+    use base64::Engine as _;
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    fn files(
+        dir: &std::path::Path,
+        name: &str,
+        alg: &'static rcgen::SignatureAlgorithm,
+    ) -> (crate::config::WebhookTlsIdentity, CertificateDer<'static>) {
+        fn pem(label: &str, der: &[u8]) -> String {
+            format!(
+                "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+                base64::engine::general_purpose::STANDARD.encode(der)
+            )
+        }
+        let ca = KeyPair::generate_for(alg).unwrap();
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let anchor = params.self_signed(&ca).unwrap();
+        let leaf = KeyPair::generate_for(alg).unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .signed_by(&leaf, &Issuer::new(params, ca))
+            .unwrap();
+        let certificate = dir.join(format!("{name}.pem"));
+        let private_key = dir.join(format!("{name}.key"));
+        std::fs::write(
+            &certificate,
+            pem("CERTIFICATE", cert.der()) + &pem("CERTIFICATE", anchor.der()),
+        )
+        .unwrap();
+        std::fs::write(&private_key, pem("PRIVATE KEY", &leaf.serialize_der())).unwrap();
+        (
+            crate::config::WebhookTlsIdentity {
+                certificate,
+                private_key,
+            },
+            anchor.der().clone(),
+        )
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (gateway, _) = files(dir.path(), "gateway", &rcgen::PKCS_ML_DSA_65);
+    let (webhook, authority) = files(dir.path(), "webhook", &rcgen::PKCS_ECDSA_P256_SHA256);
+    let (server, grant) = configured_test_server_with(dir.path().join("state"), |config| {
+        config.tls = Some(TlsConfig {
+            certificate: gateway.certificate,
+            private_key: gateway.private_key,
+            webhook: Some(webhook),
+        });
+    })
+    .await;
+    let addr = server.listener.local_addr().unwrap();
+    let (done, stop) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(server.serve_until(async {
+        drop(stop.await);
+    }));
+    let mut provider = mobius::protocol::tls::external::hybrid_http_provider();
+    provider
+        .kx_groups
+        .insert(0, rustls::crypto::aws_lc_rs::kx_group::MLKEM768);
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(authority).unwrap();
+    let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tls.get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+    let exporter = crate::channel::tls::exporter(tls.get_ref().1).unwrap();
+    let digest = crate::auth::credential_digest(&grant.code).unwrap();
+    let proof = crate::channel::tls::proof(&digest, b"client", &exporter);
+    tls.write_all(&[crate::channel::tls::PROOF_MARKER])
+        .await
+        .unwrap();
+    tls.write_all(&proof).await.unwrap();
+    tls.write_all(b"\r\n\r\n").await.unwrap();
+    tls.flush().await.unwrap();
+    let mut reply = [0; 12];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tls.read_exact(&mut reply),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&reply, b"HTTP/1.1 400");
+    done.send(()).unwrap();
+    task.await.unwrap().unwrap();
 }

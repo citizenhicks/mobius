@@ -172,7 +172,7 @@ pub enum ClientMessage {
     },
     /// Selects the pair case.
     Pair {
-        /// The code.
+        /// Empty after TLS credential proof, or the one-time code on local TCP.
         code: String,
         /// The client label.
         client_label: String,
@@ -181,9 +181,9 @@ pub enum ClientMessage {
     },
     /// Selects the repair pairing case.
     RepairPairing {
-        /// The code.
+        /// Empty after TLS credential proof, or the one-time code on local TCP.
         code: String,
-        /// The digest of the client token being replaced.
+        /// Exporter-bound replacement proof on TLS, or token digest on local TCP.
         replacing_token_digest: [u8; 32],
         /// The client label.
         client_label: String,
@@ -192,7 +192,7 @@ pub enum ClientMessage {
     },
     /// Selects the authenticate case.
     Authenticate {
-        /// The token.
+        /// Empty after TLS credential proof, or the device credential on local TCP.
         token: String,
         /// What this connection does for the gateway.
         client: ClientCapabilities,

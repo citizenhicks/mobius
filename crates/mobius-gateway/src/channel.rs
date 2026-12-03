@@ -1,83 +1,65 @@
-//! Pinned Noise channels inside WebSockets; relay-visible records contain no gateway JSON.
-
+//! Pinned, post-quantum TLS 1.3 inside the relayed WebSocket.
+pub(crate) use mobius::protocol::tls as policy;
+pub(crate) mod tls;
+use crate::wire::{WRITE_TIMEOUT, websocket_error};
+use crate::{Error, Result};
+use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+use futures_util::{SinkExt as _, StreamExt as _};
+use rustls::ServerConfig;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-
-use futures_util::{SinkExt as _, StreamExt as _};
-use snow::resolvers::{CryptoResolver as _, DefaultResolver};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::{Bytes, Message};
-
-use crate::wire::websocket_error;
-use crate::{Error, Result};
-
-pub(crate) const PATTERN: &str = "Noise_NK_25519_ChaChaPoly_SHA256";
-pub(crate) const PROLOGUE: &[u8] = b"mobius-gateway-wire-2";
-pub(crate) const SUBPROTOCOL: &str = "mobius-wire-2";
-pub(crate) const MAX_RECORD: usize = 65_535;
-pub(crate) const TAG_BYTES: usize = 16;
-const MAX_PLAINTEXT: usize = MAX_RECORD - TAG_BYTES;
-const KEEPALIVE: Duration = Duration::from_secs(30);
-use crate::wire::WRITE_TIMEOUT;
-
-pub(crate) struct Identity {
-    private: [u8; 32],
-    public: [u8; 32],
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+pub(crate) const SUBPROTOCOL: &str = "mobius-wire-3-pq";
+// One full-size TLS 1.3 ciphertext, including its five-byte record header.
+pub(crate) const MAX_RECORD: usize = (1 << 14) + 256 + 5;
+pub(crate) fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(MAX_RECORD)
+        .max_message_size(Some(MAX_RECORD))
+        .max_frame_size(Some(MAX_RECORD))
 }
 
+pub(crate) struct Identity {
+    config: Arc<ServerConfig>,
+    public: [u8; 32],
+}
 impl Identity {
     pub(crate) fn open(auth_path: &Path) -> Result<Self> {
-        let path = auth_path.with_extension("channel-key");
+        let path = auth_path.with_extension("channel-ml-dsa-key");
         if !path.try_exists()? {
-            let key = builder()?.generate_keypair().map_err(crypto_error)?;
-            match crate::publication::publish(&path, &key.private, true) {
+            let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+                .and_then(|key| key.to_pkcs8v1())
+                .map_err(crypto_error)?;
+            match crate::publication::publish(&path, key.as_ref(), true) {
                 Ok(()) => {}
-                Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
             }
         }
-        let metadata = std::fs::symlink_metadata(&path)?;
-        if !metadata.is_file() || metadata.len() != 32 {
-            return Err(Error::Internal(
-                "gateway channel key must be a 32-byte private file".into(),
-            ));
-        }
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(Error::Internal(
-                    "gateway channel key must be readable only by its owner".into(),
-                ));
-            }
-        }
-        let private: [u8; 32] = std::fs::read(&path)?.try_into().map_err(|bytes: Vec<u8>| {
-            Error::Internal(format!(
-                "gateway channel key changed while reading: {} bytes",
-                bytes.len()
-            ))
-        })?;
-        let mut dh = DefaultResolver
-            .resolve_dh(&snow::params::DHChoice::Curve25519)
-            .ok_or_else(|| {
-                Error::Internal("gateway channel key agreement is unavailable".into())
-            })?;
-        dh.set(&private);
-        let public = dh
-            .pubkey()
-            .try_into()
-            .map_err(rejected("gateway channel public key is malformed"))?;
-        Ok(Self { private, public })
+        let key = crate::publication::read_secret(&path, 8192, "gateway ML-DSA-65 signing key")?;
+        let (config, public) = tls::server(key).map_err(crypto_error)?;
+        Ok(Self { config, public })
     }
-
+    pub(crate) fn acceptor(&self) -> TlsAcceptor {
+        TlsAcceptor::from(Arc::clone(&self.config))
+    }
+    pub(crate) const fn pin(&self) -> [u8; 32] {
+        self.public
+    }
     #[expect(
         clippy::expect_used,
         reason = "fmt::Write for String never returns an error"
     )]
     pub(crate) fn credential(&self, secret: &str) -> String {
-        let mut credential = String::from("m1.");
+        let mut credential = String::from("m2.");
         for byte in self.public {
             write!(credential, "{byte:02x}").expect("writing to String cannot fail");
         }
@@ -85,263 +67,132 @@ impl Identity {
         credential.push_str(secret);
         credential
     }
-
-    pub(crate) fn responder(&self) -> Result<snow::HandshakeState> {
-        builder()?
-            .local_private_key(&self.private)
-            .map_err(crypto_error)?
-            .build_responder()
-            .map_err(crypto_error)
-    }
 }
-
-fn builder() -> Result<snow::Builder<'static>> {
-    snow::Builder::new(PATTERN.parse().map_err(crypto_error)?)
-        .prologue(PROLOGUE)
-        .map_err(crypto_error)
-}
-
 fn crypto_error(error: impl std::fmt::Display) -> Error {
     Error::Protocol(format!(
         "encrypted gateway channel authentication failed: {error}"
     ))
 }
 
-/// Keeps channel failures opaque to the peer while recording why they happened.
-fn rejected<E: std::fmt::Display>(context: &'static str) -> impl FnOnce(E) -> Error {
-    move |error| {
-        tracing::debug!(%error, "{context}");
-        Error::Unauthorized
-    }
-}
-
-/// Decodes one lowercase hexadecimal digit already checked by the caller.
-const fn hex_value(digit: u8) -> u8 {
-    if digit.is_ascii_digit() {
-        digit - b'0'
-    } else {
-        digit - b'a' + 10
-    }
-}
-
 pub(crate) fn credential_key(credential: &str) -> Result<[u8; 32]> {
-    let invalid = || {
+    tls::credential_key(credential).ok_or_else(|| {
         Error::Invalid("this WebSocket gateway requires a new pairing code with its encryption identity; pair again".into())
-    };
-    let (key, secret) = credential
-        .strip_prefix("m1.")
-        .and_then(|value| value.split_once('.'))
-        .ok_or_else(invalid)?;
-    if key.len() != 64
-        || !matches!(secret.len(), 32 | 64)
-        || !key
-            .bytes()
-            .chain(secret.bytes())
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(invalid());
-    }
-    let mut public = [0u8; 32];
-    for (byte, [high, low]) in public.iter_mut().zip(key.as_bytes().as_chunks::<2>().0) {
-        *byte = hex_value(*high) << 4 | hex_value(*low);
-    }
-    Ok(public)
+    })
 }
 
-pub(crate) async fn client_handshake<S>(
-    websocket: &mut WebSocketStream<S>,
+pub(crate) async fn connect<S>(
+    socket: WebSocketStream<S>,
+    pin: [u8; 32],
+) -> Result<tokio_rustls::client::TlsStream<DuplexStream>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let config = tls::client(pin).map_err(crypto_error)?;
+    let name = rustls::pki_types::ServerName::try_from("gateway.invalid").map_err(crypto_error)?;
+    Ok(TlsConnector::from(config)
+        .connect(name, byte_stream(socket))
+        .await?)
+}
+
+/// Authenticate the gateway before exposing the stream to callers that pipeline
+/// commands or disclose pairing metadata.
+pub(crate) async fn verify_gateway<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut tokio_rustls::client::TlsStream<S>,
     credential: &str,
-) -> Result<snow::TransportState>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let public = credential_key(credential)?;
-    let mut handshake = builder()?
-        .remote_public_key(&public)
-        .map_err(crypto_error)?
-        .build_initiator()
-        .map_err(crypto_error)?;
-    send_handshake(websocket, &mut handshake).await?;
-    read_handshake(websocket, &mut handshake).await?;
-    handshake.into_transport_mode().map_err(crypto_error)
-}
-
-pub(crate) async fn server_handshake<S>(
-    websocket: &mut WebSocketStream<S>,
-    mut handshake: snow::HandshakeState,
-) -> Result<snow::TransportState>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    read_handshake(websocket, &mut handshake).await?;
-    send_handshake(websocket, &mut handshake).await?;
-    handshake.into_transport_mode().map_err(crypto_error)
-}
-
-async fn send_handshake<S>(
-    websocket: &mut WebSocketStream<S>,
-    handshake: &mut snow::HandshakeState,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut message = [0u8; 48];
-    let length = handshake
-        .write_message(&[], &mut message)
-        .map_err(crypto_error)?;
-    let message = message
-        .get(..length)
-        .ok_or_else(|| Error::Protocol("gateway channel handshake overflowed".into()))?;
-    websocket
-        .send(Message::Binary(message.to_vec().into()))
-        .await
-        .map_err(websocket_error)
-}
-
-async fn read_handshake<S>(
-    websocket: &mut WebSocketStream<S>,
-    handshake: &mut snow::HandshakeState,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let message = next_binary(websocket).await?.ok_or(Error::Unauthorized)?;
-    if message.len() != 48 {
-        return Err(Error::Unauthorized);
-    }
-    handshake
-        .read_message(&message, &mut [])
-        .map_err(crypto_error)?;
-    Ok(())
-}
-
-async fn next_binary<S>(websocket: &mut WebSocketStream<S>) -> Result<Option<Bytes>>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    loop {
-        match websocket
-            .next()
-            .await
-            .transpose()
-            .map_err(websocket_error)?
-        {
-            Some(Message::Binary(bytes)) => return Ok(Some(bytes)),
-            Some(Message::Ping(_) | Message::Pong(_)) => {}
-            None | Some(Message::Close(_)) => return Ok(None),
-            _ => {
-                return Err(Error::Protocol(
-                    "encrypted gateway messages must be binary".into(),
-                ));
-            }
+) -> Result<()> {
+    let exporter = tls::exporter(stream.get_ref().1).map_err(crypto_error)?;
+    let digest = crate::auth::credential_digest(credential)?;
+    let mut request = [tls::PROOF_MARKER; 33];
+    request[1..].copy_from_slice(&tls::proof(&digest, b"client", &exporter));
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        stream.write_all(&request).await?;
+        stream.flush().await?;
+        let mut response = [0; 32];
+        stream.read_exact(&mut response).await?;
+        if tls::verify_proof(&digest, b"server", &exporter, &response) {
+            Ok(())
+        } else {
+            Err(Error::Unauthorized)
         }
-    }
+    })
+    .await
+    .map_err(crypto_error)?
 }
 
-/// Buffers only the first bounded authentication frame, preserving any pipelined bytes.
-pub(crate) async fn read_authentication<S>(
-    websocket: &mut WebSocketStream<S>,
-    state: &mut snow::TransportState,
-    limit: usize,
-) -> Result<Vec<u8>>
+pub(crate) fn byte_stream<S>(socket: WebSocketStream<S>) -> DuplexStream
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let mut pending = Vec::new();
-    loop {
-        if let Some(header) = pending.first_chunk::<4>() {
-            let length = usize::try_from(u32::from_be_bytes(*header))
-                .map_err(rejected("gateway channel frame length is unsupported"))?;
-            if length == 0 || length > limit {
-                return Err(Error::Unauthorized);
-            }
-            if pending.len() >= 4 + length {
-                return Ok(pending);
-            }
+    let (tls, transport) = tokio::io::duplex(MAX_RECORD);
+    tokio::spawn(async move {
+        if let Err(error) = forward(socket, transport).await {
+            tracing::debug!(%error, "gateway WebSocket closed");
         }
-        let message = next_binary(websocket).await?.ok_or(Error::Unauthorized)?;
-        if message.len() <= TAG_BYTES {
-            return Err(Error::Unauthorized);
-        }
-        let mut plaintext = vec![0; message.len() - TAG_BYTES];
-        let length = state
-            .read_message(&message, &mut plaintext)
-            .map_err(crypto_error)?;
-        pending.extend_from_slice(plaintext.get(..length).ok_or(Error::Unauthorized)?);
-    }
+    });
+    tls
 }
 
-pub(crate) async fn bridge<S>(
-    websocket: WebSocketStream<S>,
-    state: snow::TransportState,
-    stream: DuplexStream,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let (mut outgoing, mut incoming) = websocket.split();
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let state = Mutex::new(state);
+async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: WebSocketStream<S>,
+    transport: DuplexStream,
+) -> Result<()> {
+    let (mut outgoing, mut incoming) = socket.split();
+    let (mut reader, mut writer) = tokio::io::split(transport);
+    // Only control frames touch this counter; bulk data does not synchronize with the timer.
+    let outstanding = AtomicU64::new(0);
     let sending = async {
-        let mut plaintext = vec![0; MAX_PLAINTEXT];
+        const HEARTBEAT: Duration = Duration::from_secs(30);
+        let mut heartbeat =
+            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sequence = 0u64;
+        let mut buf = vec![0; MAX_RECORD];
         loop {
-            let length = if let Ok(read) =
-                tokio::time::timeout(KEEPALIVE, reader.read(&mut plaintext)).await
-            {
-                read?
-            } else {
-                tokio::time::timeout(
-                    WRITE_TIMEOUT,
-                    outgoing.send(Message::Ping(Vec::new().into())),
-                )
-                .await
-                .map_err(rejected("gateway channel keepalive timed out"))?
-                .map_err(websocket_error)?;
-                continue;
+            let message = tokio::select! {
+                biased;
+                _ = heartbeat.tick() => {
+                    sequence = sequence.wrapping_add(1);
+                    if outstanding.swap(sequence, Ordering::Relaxed) != 0 {
+                        return Err(Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut, "gateway WebSocket pong timed out",
+                        )));
+                    }
+                    Message::Ping(sequence.to_be_bytes().to_vec().into())
+                }
+                read = reader.read(&mut buf) => match read? {
+                    0 => Message::Close(None),
+                    n => Message::binary(buf.get(..n).ok_or(Error::Unauthorized)?.to_vec()),
+                }
             };
-            if length == 0 {
-                return tokio::time::timeout(WRITE_TIMEOUT, outgoing.close())
-                    .await
-                    .map_err(rejected("gateway channel close timed out"))?
-                    .map_err(websocket_error);
+            let closed = message.is_close();
+            tokio::time::timeout(WRITE_TIMEOUT, outgoing.send(message))
+                .await
+                .map_err(crypto_error)?
+                .map_err(websocket_error)?;
+            if closed {
+                return Ok(());
             }
-            let plaintext = plaintext.get(..length).ok_or(Error::Unauthorized)?;
-            let mut ciphertext = vec![0; length.saturating_add(TAG_BYTES)];
-            let written = state
-                .lock()
-                .map_err(rejected("gateway channel state lock is poisoned"))?
-                .write_message(plaintext, &mut ciphertext)
-                .map_err(crypto_error)?;
-            ciphertext.truncate(written);
-            tokio::time::timeout(
-                WRITE_TIMEOUT,
-                outgoing.send(Message::Binary(ciphertext.into())),
-            )
-            .await
-            .map_err(rejected("gateway channel write timed out"))?
-            .map_err(websocket_error)?;
         }
     };
     let receiving = async {
-        let mut plaintext = vec![0; MAX_PLAINTEXT];
-        while let Some(message) = incoming.next().await {
-            match message.map_err(websocket_error)? {
-                Message::Binary(ciphertext) if ciphertext.len() > TAG_BYTES => {
-                    let length = state
-                        .lock()
-                        .map_err(rejected("gateway channel state lock is poisoned"))?
-                        .read_message(&ciphertext, &mut plaintext)
-                        .map_err(crypto_error)?;
-                    writer
-                        .write_all(plaintext.get(..length).ok_or(Error::Unauthorized)?)
-                        .await?;
-                }
-                Message::Ping(_) | Message::Pong(_) => {}
+        while let Some(msg) = incoming.next().await {
+            match msg.map_err(websocket_error)? {
+                Message::Binary(bytes) => writer.write_all(&bytes).await?,
                 Message::Close(_) => break,
+                Message::Pong(bytes) => {
+                    if let Ok(nonce) = <[u8; 8]>::try_from(bytes.as_ref()) {
+                        let _matched = outstanding.compare_exchange(
+                            u64::from_be_bytes(nonce),
+                            0,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        );
+                    }
+                }
+                Message::Ping(_) => {}
                 _ => return Err(Error::Unauthorized),
             }
         }
-        writer.shutdown().await?;
         Ok(())
     };
     tokio::select! {
@@ -349,6 +200,5 @@ where
         result = receiving => result,
     }
 }
-
 #[cfg(test)]
 mod tests;

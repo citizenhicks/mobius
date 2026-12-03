@@ -34,6 +34,50 @@
 
 The iPhone and iPad app connects to the same gateway and is maintained separately.
 
+## Transport encryption
+
+| Connection | Key exchange and peer authentication |
+| --- | --- |
+| Möbius client ↔ gateway, through a relay | TLS 1.3, standalone ML-KEM-768, and a paired ML-DSA-65 public key. The relay forwards encrypted records. Pairing, login, chat, remote desktop and gateway-carried audio share this channel. |
+| Möbius client ↔ direct TLS gateway | The same pure profile with a hostname-verified ML-DSA-65 certificate chain and an independently installed CA. |
+| Gateway ↔ model API, OAuth endpoint or provider WebSocket | Prefer standalone ML-KEM-768 with ML-DSA-65 authentication when a trusted PQ CA is available. Allow X25519MLKEM768 with a valid RSA/ECDSA certificate chain and handshake signature. Reject classical-only key exchange. |
+| Incoming third-party HTTPS webhooks | The direct listener offers pure by default. An optional RSA/ECDSA identity enables hybrid for HTTP/1.1 webhook traffic on the same port. Gateway authentication always requires pure. |
+| Other Rust-managed external HTTPS, including extension Git checkouts | Apply the external profile. An extension needs a compatible smart HTTPS Git origin. Möbius no longer generates SSH keys. |
+| Apple services, managed hosting and tunnel infrastructure | Platform-managed connections have their own TLS and signing policies. The paired channel inside a managed relay still requires the pure profile. |
+| Direct WebRTC call media | WebRTC negotiates its own DTLS-SRTP session with the media provider. It has no Möbius PQ guarantee. |
+| Local operator TCP and stored data | Local TCP uses an operator credential on loopback. Transport encryption ends at each application endpoint. Disk, backup and operating-system protections have separate owners. |
+
+Both TLS profiles require TLS 1.3 and AES-256-GCM with SHA-384. Pure removes elliptic curves and RSA from both key exchange and peer authentication. The external hybrid combines X25519 and ML-KEM for key exchange. Its RSA/ECDSA authentication remains classical. A new remote session on either gateway transport proves knowledge of the pairing credential in both directions using HMAC-SHA-256 over that session's TLS exporter. Upgrading from the Noise release requires pairing again. Programs launched by an agent, external browsers and the operating system use their own network stacks. The manual macOS updater relies on Apple Developer ID and notarization. See the [gateway installation guide](crates/mobius-gateway/README.md) for trust anchors and listener setup.
+
+On an established connection, a 26-byte prompt used 309 bytes of TLS records with either the hardened hybrid baseline or the pure gateway. Across 80 streamed chat turns per build on a simulated 60 ms RTT, 10 Mb/s link, median delivery of the first visible text was 68.64 ms with hybrid and 69.21 ms with the final pure build. Fresh inner handshakes used 2,907 bytes with hybrid and 8,018 bytes with pure. The benchmark used a local deterministic model on an Apple M4 Max.
+
+### Provider compatibility
+
+These are certificate-verified TLS probes from one network on **2026-12-03** using OpenSSL 4.1.0. Each host was tested separately with the pure and hybrid profiles. The production Rust connector independently confirmed every allow/block result. No API keys, prompts or paid requests were sent. Providers can change certificates, TLS settings and regional edges independently. A hosted runtime that cannot enforce either profile must block provider egress even when the origin supports hybrid.
+
+| Built-in provider or service | Tested host | Pure | Hybrid authentication | Result on this route |
+| --- | --- | --- | --- | --- |
+| OpenAI HTTP and socket | `api.openai.com` | Rejected | ECDSA P-256 | Allowed |
+| OpenAI Codex login | `auth.openai.com` | Rejected | ECDSA P-256 | Allowed |
+| OpenAI Codex API | `chatgpt.com` | Rejected | ECDSA P-256 | Allowed |
+| Anthropic | `api.anthropic.com` | Rejected | ECDSA P-256 | Allowed |
+| Mistral | `api.mistral.ai` | Rejected | ECDSA P-256 | Allowed |
+| Kimi | `api.moonshot.ai` | Rejected | RSA-PSS | Allowed |
+| DeepSeek | `api.deepseek.com` | Timed out | RSA-PSS | Allowed |
+| OpenRouter | `openrouter.ai` | Rejected | ECDSA P-256 | Allowed |
+| A2Agent | `api.a2agent.me` | Rejected | Rejected | Blocked |
+| AI/ML API | `api.aimlapi.com` | TLS version alert | TLS version alert | Blocked |
+| GitHub Git HTTPS | `github.com` | Rejected | Rejected | Blocked |
+| Custom provider or Git origin | Operator-configured host | Depends on origin and trust anchors | Depends on origin | Checked when connecting |
+
+To repeat a hybrid probe, use an OpenSSL build that supports the named group. For the pure probe, substitute `-groups MLKEM768 -sigalgs mldsa65` and supply the trusted CA with `-CAfile` when needed.
+
+```sh
+host=api.openai.com
+openssl s_client -brief -connect "$host:443" -servername "$host" -verify_hostname "$host" \
+  -verify_return_error -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519MLKEM768 </dev/null
+```
+
 ## Benchmark
 
 <p align="center"><img src="assets/benchmark-peak-ram.gif" width="600" alt="Grain bar chart of peak sampled RAM: Codex median 1.95 GiB and largest 7.22 GiB; möbius median 0.26 GiB and largest 1.07 GiB."></p>

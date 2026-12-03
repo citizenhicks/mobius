@@ -137,17 +137,16 @@ the gateway remains running.
 
 ### Encrypted channel
 
-Every WebSocket connection requires the `mobius-wire-2` subprotocol and an inner
-`Noise_NK_25519_ChaChaPoly_SHA256` channel. Pairing codes and device tokens contain
-the gateway public-key pin (`m1.<public-key>.<secret>`); the full credential is
-sent only after that pinned handshake succeeds. Pairing, commands, files, events,
+Every WebSocket connection requires the `mobius-wire-3-pq` subprotocol and TLS 1.3
+with standalone ML-KEM-768 key exchange and AES-256-GCM inside the WebSocket. Pairing codes and device tokens contain
+the SHA-256 pin of the ML-DSA-65 signing public key (DER SubjectPublicKeyInfo,
+`m2.<pin>.<secret>`); the client and gateway exchange role-specific HMAC-SHA-256 proofs bound to the TLS exporter. A fresh device token is issued inside the mutually authenticated channel on pairing. Stored token digests are authentication secrets and require the same protection as tokens. Pairing, commands, files, events,
 and authentication are encrypted between the client and gateway, including through
 a TLS-terminating relay. The relay still sees upgrade credentials and traffic metadata.
 The gateway's owner-only private identity file is a sibling of its authentication
-file with the `.channel-key` extension (`auth.channel-key` by default); keep it
-with gateway state. Existing `auth.json` credentials and revocations remain intact,
-but older WebSocket clients and credentials must be updated and paired again.
-Direct loopback TCP and direct TLS keep their existing transport.
+file with the `.channel-ml-dsa-key` extension (`auth.channel-ml-dsa-key` by default); keep it
+with gateway state. Older clients must update and obtain a fresh trusted pairing code for the new gateway identity.
+Direct loopback TCP uses a separate local transport. Direct TLS terminates at the gateway.
 
 ### Stable Cloudflare hostname
 
@@ -159,7 +158,7 @@ failure aborting setup. möbius stores the token in an owner-only file outside
 tunnel. Its standalone archive, the CLI archive that includes it, and the macOS
 app that embeds it all ship the same [pinned helper](scripts/bundle-cloudflared.sh).
 Source and `cargo install` builds require `cloudflared` beside the gateway
-executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:wire-2` setup code containing
+executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:wire-3` setup code containing
 only the public endpoint and short-lived möbius pairing code. It prefills the
 Apple pairing form for confirmation and never contains the Cloudflare token.
 
@@ -178,9 +177,11 @@ mobius-gateway connect
 
 ### Direct TLS
 
+The listener requires TLS 1.3, standalone ML-KEM-768, ML-DSA-65 and AES-256-GCM. HTTPS watch hooks on this port use the same profile by default. Provide an ML-DSA-65 server key and a PEM bundle ordered from the hostname certificate through each ML-DSA-65 issuer to the root CA. Each client must trust that root independently. Set `SSL_CERT_FILE` to an operator-provisioned PEM trust bundle on Rust clients.
+
 Plaintext listeners and clients are restricted to loopback. An iPhone, iPad,
 or another machine therefore needs a routable TLS endpoint with a
-publicly trusted certificate whose hostname matches that endpoint:
+trusted certificate whose hostname matches that endpoint:
 
 ```sh
 mobius-gateway init --listen 0.0.0.0:8741 \
@@ -188,6 +189,16 @@ mobius-gateway init --listen 0.0.0.0:8741 \
   --tls-key /absolute/path/private-key.pem
 mobius-gateway connect --endpoint tls://gateway.example:8741
 ```
+
+Webhook senders that require hybrid TLS can use the same port when the operator configures a separate HTTPS identity in `gateway.toml`:
+
+```toml
+[tls.webhook]
+certificate = "/absolute/path/webhook-full-chain.pem"
+private_key = "/absolute/path/webhook-key.pem"
+```
+
+This identity requires an RSA or ECDSA hostname certificate, an RSA/ECDSA issuer chain including its root, and a matching private key outside the chat workspace. Senders negotiate HTTP/1.1 with ALPN, TLS 1.3, AES-256-GCM, and X25519MLKEM768. The gateway dispatches these connections directly to its HTTP watch-hook handler. Gateway pairing, gateway commands, and WebSocket upgrades require the primary identity and its pure post-quantum channel.
 
 ### Pair a device
 
@@ -237,7 +248,7 @@ precedence across restarts.
 ## Extensions
 
 The gateway also owns the extension catalog. Clients may install a standalone
-Agent Skill or OpenAI plugin from an HTTPS or SSH Git URL with no embedded password. Packages
+Agent Skill or OpenAI plugin from a PQ-capable HTTPS Git URL with no embedded password. Packages
 are stored as content-addressed snapshots and remain inactive until selected for
 the Bot-creation template or a Bot. Executable plugin hooks require explicit review for
 the installed package digest. Update and uninstall require deactivation first;
@@ -308,7 +319,7 @@ CLI autostart and the dashboard use this same version check.
 
 ## Release contracts
 
-The public contracts are **wire-2** for gateway communication and **storage-2**
+The public contracts are **wire-3** for gateway communication and **storage-2**
 for durable state. The frame carries the numeric `wire` field. Wire covers the
 encrypted WebSocket and direct connections, gateway operations and events,
 and the Mobius-owned interfaces used by clients, relays and provider adapters.

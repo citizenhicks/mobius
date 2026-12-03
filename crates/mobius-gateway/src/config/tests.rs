@@ -402,16 +402,26 @@ fn chat_spec_rejects_a_tls_private_key_inside_its_workspace() {
     let private_key = workspace.join("private-key.pem");
     fs::write(&certificate, "certificate").expect("certificate");
     fs::write(&private_key, "private key").expect("private key");
-    let tls = TlsConfig {
+    let mut tls = TlsConfig {
+        webhook: None,
         certificate,
         private_key,
     };
     let bot = test_bot();
-
-    let error = ChatSpec::for_bot(&workspace, &bot, &state, Some(&tls))
-        .expect_err("workspace TLS key must fail");
-
-    assert!(error.to_string().contains("outside every chat workspace"));
+    for webhook in [false, true] {
+        if webhook {
+            let private_key =
+                std::mem::replace(&mut tls.private_key, root.path().join("gateway-key.pem"));
+            fs::write(&tls.private_key, "gateway key").unwrap();
+            tls.webhook = Some(WebhookTlsIdentity {
+                certificate: tls.certificate.clone(),
+                private_key,
+            });
+        }
+        let error = ChatSpec::for_bot(&workspace, &bot, &state, Some(&tls))
+            .expect_err("workspace TLS key must fail");
+        assert!(error.to_string().contains("outside every chat workspace"));
+    }
 }
 
 #[test]

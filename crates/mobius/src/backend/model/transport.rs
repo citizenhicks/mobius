@@ -248,8 +248,8 @@ pub(super) fn cached_no_redirect_client(
         return Ok(Client::clone(client)); // rules-allow: reqwest::Client shares its pooled transport via Arc
     }
     // Provider credentials and account headers must never follow redirects.
-    let mut builder = crate::backend::model::provider::http_client_builder()
-        .redirect(reqwest::redirect::Policy::none());
+    let mut builder =
+        super::provider::http_client_builder()?.redirect(reqwest::redirect::Policy::none());
     if let Some(ms) = connect_timeout_ms {
         builder = builder.connect_timeout(Duration::from_millis(ms));
     }
@@ -638,7 +638,7 @@ where
         let config = WebSocketConfig::default()
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
-        let attempt = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+        let attempt = crate::protocol::tls::external::connect_websocket(request, config, false);
         let result = if let Some(limit) = connect_timeout {
             let Ok(result) = tokio::time::timeout(limit, attempt).await else {
                 return Err(WebSocketConnectError::TimedOut);

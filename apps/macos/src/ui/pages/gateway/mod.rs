@@ -63,7 +63,7 @@ impl Workspace {
             GatewayPage::Routing => self.routing_page(window, cx),
             GatewayPage::Dictation => self.dictation_page(cx),
             GatewayPage::GitHub => self.github_page(cx),
-            GatewayPage::Ssh => self.ssh_page(cx),
+            GatewayPage::Ssh => self.ssh_page(),
         }
     }
 }

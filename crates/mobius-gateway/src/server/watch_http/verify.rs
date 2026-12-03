@@ -1,11 +1,10 @@
 use crate::auth::credential_matches;
 use crate::bots::watches::Receiver;
 use crate::wire::{ReceiverAuth, ReceiverField, SignedContent, WebhookReceiverConfig};
+use aws_lc_rs::{constant_time, hmac};
 use base64::engine::general_purpose::STANDARD;
-use hmac::Hmac;
 use hyper::HeaderMap;
 use serde_json::Value;
-use sha2::Sha256;
 use url::form_urlencoded;
 
 pub(super) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -133,8 +132,6 @@ pub(super) fn authenticated(
 
 fn signature(receiver: &Receiver, headers: &HeaderMap, body: &[u8], now: i64) -> Option<bool> {
     use base64::Engine as _;
-    use hmac::Mac as _;
-    use subtle::ConstantTimeEq as _;
     let ReceiverAuth::HmacSha256 {
         header: name,
         prefix,
@@ -158,7 +155,7 @@ fn signature(receiver: &Receiver, headers: &HeaderMap, body: &[u8], now: i64) ->
     } else {
         secret.as_bytes()
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+    let mut mac = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, key));
     let mut timestamp = timestamp_header.as_ref().and_then(|h| header(headers, h));
     let candidates: Vec<_> = match content {
         SignedContent::TimestampEnvelope => {
@@ -197,7 +194,7 @@ fn signature(receiver: &Receiver, headers: &HeaderMap, body: &[u8], now: i64) ->
         SignedContent::Body => vec![value.strip_prefix(prefix)?],
     };
     mac.update(body);
-    let expected = mac.finalize().into_bytes();
+    let expected = mac.sign();
     let matched = candidates.iter().any(|s| {
         let bytes = if *base64 {
             STANDARD.decode(s).ok()
@@ -212,7 +209,7 @@ fn signature(receiver: &Receiver, headers: &HeaderMap, body: &[u8], now: i64) ->
                 .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
                 .collect::<Option<Vec<_>>>()
         };
-        bytes.is_some_and(|b| bool::from(expected.as_slice().ct_eq(&b)))
+        bytes.is_some_and(|b| constant_time::verify_slices_are_equal(expected.as_ref(), &b).is_ok())
     });
     if !matched {
         return Some(false);

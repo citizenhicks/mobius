@@ -11,7 +11,7 @@ pub struct RuntimeConfig {
     pub idle_exit_seconds: u64,
     /// Informational content allowance; its configured collector decides admission.
     pub storage_limit_bytes: Option<u64>,
-    /// Additional Noise-only WebSocket listener.
+    /// Additional pinned TLS-over-WebSocket listener.
     pub ingress: Option<std::net::SocketAddr>,
     /// Refuse startup without `MOBIUS_GATEWAY_ACCESS_EXPIRES_AT`.
     pub require_access_lease: bool,

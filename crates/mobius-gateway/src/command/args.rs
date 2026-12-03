@@ -351,6 +351,7 @@ pub(super) fn parse_cli(arguments: Vec<OsString>) -> std::result::Result<Gateway
 pub(super) fn parse_init(state_dir: PathBuf, arguments: InitArgs) -> Result<InitOptions> {
     let tls = match (arguments.certificate, arguments.private_key) {
         (Some(certificate), Some(private_key)) => Some(TlsConfig {
+            webhook: None,
             certificate: std::fs::canonicalize(certificate)?,
             private_key: std::fs::canonicalize(private_key)?,
         }),

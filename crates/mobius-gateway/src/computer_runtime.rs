@@ -17,11 +17,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mobius::backend::model::provider::{HttpCertificate, HttpResponse};
+use mobius::backend::model::provider::HttpResponse;
 use mobius::backend::sandbox::ProcessGroupGuard;
 use mobius::middleware::computer_control::{self, ComputerRuntime};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use crate::wire::MiddlewareConfig;
@@ -477,18 +477,11 @@ async fn download(
     checksum: &str,
     config: &ComputerConfig,
 ) -> Result<()> {
-    let mut client = mobius::backend::model::provider::http_client_builder()
+    let client = mobius::protocol::tls::external::http_client_builder(config.ca_file.as_deref())
+        .map_err(|e| Error::Invalid(format!("computer download trust: {e}")))?
         .https_only(true)
         .connect_timeout(Duration::from_secs(config.download_connect_timeout_seconds))
-        .timeout(Duration::from_secs(config.download_timeout_seconds));
-    let ca_file =
-        config.ca_file.as_deref().map(Cow::Borrowed).or_else(|| {
-            std::env::var_os("SSL_CERT_FILE").map(|path| Cow::Owned(PathBuf::from(path)))
-        });
-    if let Some(path) = ca_file {
-        client = client.tls_certs_merge(ca_certificates(&path).await?);
-    }
-    let client = client
+        .timeout(Duration::from_secs(config.download_timeout_seconds))
         .build()
         .map_err(|error| Error::Internal(error.to_string()))?;
     let mut response = client
@@ -592,34 +585,6 @@ fn forward_installer_environment(command: &mut Command, get: impl Fn(&str) -> Op
     {
         command.env("NODE_EXTRA_CA_CERTS", value);
     }
-}
-
-async fn ca_certificates(path: &Path) -> Result<Vec<HttpCertificate>> {
-    const MAX_CA_BYTES: usize = 1024 * 1024;
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take(
-            u64::try_from(MAX_CA_BYTES.saturating_add(1)).map_err(|error| {
-                Error::Internal(format!("computer CA limit is not representable: {error}"))
-            })?,
-        )
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > MAX_CA_BYTES {
-        return Err(Error::Invalid(
-            "computer CA bundle exceeds its size limit".into(),
-        ));
-    }
-    let certificates = HttpCertificate::from_pem_bundle(&bytes).map_err(|error| {
-        Error::Invalid(format!("invalid computer CA certificate bundle: {error}"))
-    })?;
-    if certificates.is_empty() {
-        return Err(Error::Invalid(
-            "computer CA bundle contains no certificates".into(),
-        ));
-    }
-    Ok(certificates)
 }
 
 #[cfg(test)]

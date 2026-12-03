@@ -70,7 +70,7 @@ automatically. Library hosts select the same typed `ProcfsMode` through `LocalSa
 Capacity defaults are 32 authenticated connections, 8 pre-authentication connections,
 32 resident sessions, 8 pending uploads per connection and 32 paired clients including
 the local operator. Counts accept 1–4096. The authentication deadline defaults to
-5 seconds (1–3600) and covers TCP, TLS/Noise and the authentication frame together.
+5 seconds (1–3600) and covers TCP, TLS and the authentication frame together.
 A chat with no connected client and nothing happening in it for `idle_session_minutes`
 (default 30, 1–1440) is released from memory and reloads from its checkpoint on the next
 message, so resident memory follows the chats in use rather than the session limit. Set it
@@ -403,19 +403,18 @@ and delivery status; bearer sources, URL paths/queries and custom header values 
 omitted. `--upload-admission` enables one POST decision collector, and failures reject
 that upload with a retryable error. No collector means no remote allowance enforcement.
 
-HTTPS and loopback HTTP are accepted by default. Private HTTP requires local operator
-policy, changed while stopped:
+Remote collectors require HTTPS. A local collector can use HTTP on loopback. Set request and upload deadlines while the gateway is stopped:
 
 ```toml
 [telemetry.policy]
-allow_insecure_http = true
+allow_insecure_http = false
 request_timeout_seconds = 20
 upload_admission_timeout_seconds = 30
 ```
 
-After validation, an operator can add a private collector with `telemetry add`.
+After validation, an operator can add a collector with `telemetry add`.
 
-`[telemetry.policy]` contains `allow_insecure_http` (false), `request_timeout_seconds`
+`[telemetry.policy]` contains `allow_insecure_http` (must be false; HTTP is available only on loopback), `request_timeout_seconds`
 and `upload_admission_timeout_seconds` (both 10, range 1–3600). Admission's deadline
 includes its fresh measurement. Each sink owns its interval, snapshot sections
 (`activity`, `usage`, `runs`, `storage`, `resources`, `context`), hook events and safe
@@ -516,10 +515,10 @@ detach, reset another holder's inhibitor, or depend on telemetry requests for cl
 
 ## Extension sources
 
-HTTPS Git URLs accept custom ports. Explicit SSH URLs such as
-`ssh://git@git.example.com:2222/team/tools.git` use native keys, host-key verification,
-operator SSH configuration and `SSH_AUTH_SOCK` in batch mode. Embedded passwords,
-HTTPS usernames, queries, fragments and unsafe refs are rejected. Git credential helpers
+Extension installs and updates require a smart HTTPS Git origin that negotiates the
+external TLS profile. Custom ports are supported. SSH sources already installed
+remain usable from their local snapshot. Fetching requires an HTTPS source.
+Embedded credentials, queries, fragments and unsafe refs are rejected. Git credential helpers
 and repository hooks remain disabled during installation. Extension hook execution
 retains its explicit authorization contract.
 
@@ -537,7 +536,7 @@ retains its explicit authorization contract.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Default-endpoint provider credentials |
 | `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` | Other default-endpoint provider credentials |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy policy; installer and extension Git also forward lowercase variants |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Trust settings; PEM file added to download trust |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Direct TLS and provider connections use ML-DSA-65 trust anchors from the PEM file in `SSL_CERT_FILE`. Download trust also supports PEM directory settings. |
 | `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `npm_config_cafile` | Node/npm installer CA settings |
 | `PLAYWRIGHT_DOWNLOAD_HOST`, `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST` | Browser distribution mirrors |
 | `SSH_AUTH_SOCK` | Native SSH agent for extension Git |

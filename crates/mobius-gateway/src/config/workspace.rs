@@ -134,7 +134,8 @@ fn validate_workspace_boundaries(
         ));
     }
     if tls.is_some_and(|tls| {
-        fs::canonicalize(&tls.private_key).is_ok_and(|key| key.starts_with(path))
+        tls.private_keys()
+            .any(|key| fs::canonicalize(key).is_ok_and(|key| key.starts_with(path)))
     }) {
         return Err(Error::Invalid(
             "TLS private key must be stored outside every chat workspace".into(),

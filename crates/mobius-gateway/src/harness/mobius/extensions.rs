@@ -1,5 +1,7 @@
 //! Owner-managed extension sources and immutable package snapshots.
 
+mod git_https;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -137,13 +139,13 @@ impl ExtensionStore {
         reference: Option<&str>,
         subdirectory: Option<&str>,
     ) -> Result<StagedExtension> {
-        let source = ExtensionSource::parse(url, reference, subdirectory)?;
+        let (source, origin) = ExtensionSource::parse(url, reference, subdirectory)?;
         prepare_private_directory(&self.root)?;
         let staging = tempfile::Builder::new()
             .prefix("stage-")
             .tempdir_in(&self.root)?;
         let checkout = staging.path().join("checkout");
-        clone_source(&source, &checkout).await?;
+        clone_source(&source, &origin, &checkout).await?;
         let revision = git_revision(&checkout).await?;
         let selected = confined_checkout_path(&checkout, source.subdirectory.as_deref())?;
         let package = staging.path().join("package");
@@ -315,7 +317,11 @@ impl ExtensionStore {
 }
 
 impl ExtensionSource {
-    fn parse(url: &str, reference: Option<&str>, subdirectory: Option<&str>) -> Result<Self> {
+    fn parse(
+        url: &str,
+        reference: Option<&str>,
+        subdirectory: Option<&str>,
+    ) -> Result<(Self, Url)> {
         let mut url = Url::parse(url.trim())
             .map_err(|error| Error::Invalid(format!("invalid extension URL: {error}")))?;
         let mut reference = reference
@@ -345,23 +351,24 @@ impl ExtensionSource {
                 url.set_path(&path);
             }
         }
-        let mut url = String::from(url);
-        url.truncate(url.trim_end_matches('/').len());
+        if url.scheme() != "https" {
+            return Err(Error::Invalid(
+                "extension checkouts require a PQ-capable HTTPS Git origin".into(),
+            ));
+        }
         let source = Self {
-            url: url.into(),
+            url: url.as_str().trim_end_matches('/').into(),
             reference: reference.map(Into::into),
             subdirectory: subdirectory.map(Into::into),
         };
-        source.validate()?;
-        Ok(source)
+        source.validate(&url)?;
+        Ok((source, url))
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, parsed: &Url) -> Result<()> {
         if self.url.len() > MAX_EXTENSION_SOURCE_BYTES || self.url.trim() != &*self.url {
             return Err(Error::Invalid("extension URL is invalid".into()));
         }
-        let parsed = Url::parse(&self.url)
-            .map_err(|error| Error::Invalid(format!("invalid extension URL: {error}")))?;
         let ssh = parsed.scheme() == "ssh";
         let invalid_username = if ssh {
             parsed.username().starts_with('-')
@@ -450,7 +457,9 @@ pub(crate) fn validate_installed(installed: &BTreeMap<Arc<str>, InstalledExtensi
     }
     let mut digests = BTreeSet::new();
     for (id, extension) in installed {
-        extension.source.validate()?;
+        let url = Url::parse(&extension.source.url)
+            .map_err(|error| Error::Invalid(format!("invalid stored extension URL: {error}")))?;
+        extension.source.validate(&url)?;
         if **id != *extension_id(extension.kind, &extension.name)
             || !valid_package_name(&extension.name)
         {
@@ -517,18 +526,45 @@ fn lowercase_hex(value: &str, lengths: &[usize]) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-async fn clone_source(source: &ExtensionSource, checkout: &Path) -> Result<()> {
-    // ponytail: clone is time-bounded; use a quota-aware fetcher before accepting untrusted catalogs.
+async fn clone_source(source: &ExtensionSource, origin: &Url, checkout: &Path) -> Result<()> {
+    // Git retains ownership of pack negotiation and checkout. Its sole network route
+    // is a short-lived local HTTP proxy scoped to this origin and repository.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let authority = format!("{}.invalid", uuid::Uuid::new_v4());
     let mut command = git_command();
-    command.args(["clone", "--quiet", "--depth", "1", "--no-tags"]);
+    command
+        .arg("-c")
+        .arg(format!("http.proxy=http://{}", listener.local_addr()?));
+    command.args([
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "http.version=HTTP/1.1",
+        "clone",
+        "--quiet",
+        "--depth",
+        "1",
+        "--no-tags",
+    ]);
     if let Some(reference) = &source.reference {
         command.arg("--branch").arg(&**reference);
     }
-    command.arg("--").arg(&*source.url).arg(checkout);
+    command
+        .arg("--")
+        .arg(format!(
+            "http://{authority}{}",
+            origin.path().trim_end_matches('/')
+        ))
+        .arg(checkout);
     command.stdout(Stdio::null()).stderr(Stdio::null());
-    let status = tokio::time::timeout(GIT_TIMEOUT, command.status())
-        .await
-        .map_err(|error| Error::Internal(format!("extension Git clone timed out: {error}")))??;
+    let status = tokio::time::timeout(GIT_TIMEOUT, async {
+        tokio::select! {
+            status = command.status() => Ok(status?),
+            failure = git_https::serve(listener, &authority, origin) => Err(failure),
+        }
+    })
+    .await
+    .map_err(|error| Error::Internal(format!("extension Git clone timed out: {error}")))??;
     if !status.success() {
         return Err(Error::Invalid("extension Git clone failed".into()));
     }
@@ -567,15 +603,9 @@ fn git_command() -> Command {
         .arg("core.hooksPath=/dev/null")
         .arg("-c")
         .arg("credential.helper=")
-        .arg("-c")
-        .arg("core.sshCommand=ssh -o BatchMode=yes");
-    crate::process_environment::forward_network_environment(&mut command, |name| {
-        std::env::var_os(name)
-    });
-    for name in ["PATH", "HOME", "SSH_AUTH_SOCK"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
+        .env("GIT_ALLOW_PROTOCOL", "http");
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
     }
     command
 }

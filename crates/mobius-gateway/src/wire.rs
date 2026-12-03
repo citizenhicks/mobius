@@ -111,5 +111,3 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) const WEBSOCKET_BRIDGE_BYTES: usize = 16 * 1024;

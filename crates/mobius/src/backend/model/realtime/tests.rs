@@ -80,6 +80,7 @@ async fn transport(api: VoiceApi) -> (Arc<RealtimeTransport>, TcpListener) {
         Arc::new(RealtimeTransport {
             api,
             client: crate::backend::model::provider::http_client_builder()
+                .unwrap()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),
