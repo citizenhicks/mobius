@@ -31,7 +31,7 @@ chrono.workspace = true
 diffy.workspace = true
 futures-util.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "rustls-no-provider", "stream"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
 regex = "1"
 rusqlite.workspace = true
 serde.workspace = true

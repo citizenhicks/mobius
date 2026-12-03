@@ -130,11 +130,11 @@ pub use reqwest::Response as HttpResponse;
 /// Redirect policy for shared HTTP clients.
 pub use reqwest::redirect::Policy as HttpRedirectPolicy;
 
-/// Builds a reqwest client with the application's TLS provider, defaulting to ring.
+/// Builds a reqwest client with the application's TLS provider, defaulting to AWS-LC with hybrid key exchange preferred.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Concurrent builders may race to install the process-wide provider. The first wins.
-        drop(rustls::crypto::ring::default_provider().install_default());
+        drop(rustls::crypto::aws_lc_rs::default_provider().install_default());
     }
     HttpClient::builder()
 }

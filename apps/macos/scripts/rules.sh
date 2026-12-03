@@ -76,9 +76,9 @@ report "Use native Rust test modules (<module>/tests.rs or <module>/tests/*.rs),
 report "Use Rust's native module hierarchy instead of #[path = ...]." \
     "$(all_matches '^[[:space:]]*#[[]path[[:space:]]*=')"
 
-dependencies=$(cargo tree -p mobius-desktop -p mobius-browser-helper --all-features --locked -e normal --prefix none)
-report "The app uses ring: a second TLS crypto backend makes automatic provider selection panic." \
-    "$(printf '%s\n' "$dependencies" | grep -E '^aws-lc-(rs|sys) ' || true)"
+tls_features=$(cargo tree -p mobius-desktop -p mobius-browser-helper --all-features --locked -e normal,features -i rustls --prefix none)
+report "The app uses AWS-LC for rustls. Enabling ring as well breaks automatic provider selection." \
+    "$(printf '%s\n' "$tls_features" | grep -F 'rustls feature "ring"' || true)"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures rule(s) failed"
