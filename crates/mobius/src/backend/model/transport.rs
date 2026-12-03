@@ -407,6 +407,22 @@ pub(super) fn request_error(error: reqwest::Error, provider: &str) -> Error {
     }
     let mut source = error.source();
     while let Some(cause) = source {
+        if let Some(rustls::Error::InvalidCertificate(reason)) =
+            cause.downcast_ref::<rustls::Error>()
+        {
+            use rustls::CertificateError;
+            let message = match reason {
+                CertificateError::UnknownIssuer => {
+                    "certificate issuer is untrusted; check the gateway's CA bundle"
+                }
+                CertificateError::NotValidForName
+                | CertificateError::NotValidForNameContext { .. } => {
+                    "certificate does not match the provider hostname"
+                }
+                _ => "certificate verification failed; check the provider certificate",
+            };
+            return ProviderError::new(format!("{provider} TLS {message}")).into();
+        }
         if let Some(io) = cause.downcast_ref::<std::io::Error>()
             && matches!(
                 io.kind(),
@@ -427,7 +443,14 @@ pub(super) fn request_error(error: reqwest::Error, provider: &str) -> Error {
             ))
             .into();
         }
-        source = cause.source();
+        // io::Error::source() delegates to its payload and can skip the TLS error itself.
+        source = match cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
     }
     // ponytail: disconnects without an I/O cause stay terminal; add typed protocol checks if needed.
     Error::Http(error.without_url())
