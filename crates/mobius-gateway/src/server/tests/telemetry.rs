@@ -167,7 +167,7 @@ async fn ingress_rejects_raw_frames_and_accepts_noise_websockets() {
     let mut request = format!("ws://{ingress}").into_client_request().unwrap();
     request
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "mobius-wire-1".parse().unwrap());
+        .insert("Sec-WebSocket-Protocol", "mobius-wire-2".parse().unwrap());
     let (mut websocket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     crate::channel::client_handshake(&mut websocket, &grant.code)
         .await

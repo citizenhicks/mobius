@@ -14,9 +14,17 @@ fn sqlite_failures_keep_engine_details_out_of_frontend_errors() {
 
 #[test]
 fn open_rejects_old_and_foreign_files_without_rewriting_them() {
+    use crate::contract::STORAGE;
     use std::fs;
 
-    for (application, storage) in [(0, 0), (0, 1), (0, 15), (0x4D42_4254, 1), (0x4D42_4350, 2)] {
+    for (application, storage) in [
+        (0, 0),
+        (0, 1),
+        (0, 15),
+        (0x4D42_4254, STORAGE),
+        (0x4D42_4350, STORAGE - 1),
+        (0x4D42_4350, STORAGE + 1),
+    ] {
         let workspace = tempfile::tempdir().expect("create workspace");
         let path = workspace.path().join("checkpoints.sqlite3");
         let connection = Connection::open(&path).expect("open database");

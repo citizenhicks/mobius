@@ -137,7 +137,7 @@ the gateway remains running.
 
 ### Encrypted channel
 
-Every WebSocket connection requires the `mobius-wire-1` subprotocol and an inner
+Every WebSocket connection requires the `mobius-wire-2` subprotocol and an inner
 `Noise_NK_25519_ChaChaPoly_SHA256` channel. Pairing codes and device tokens contain
 the gateway public-key pin (`m1.<public-key>.<secret>`); the full credential is
 sent only after that pinned handshake succeeds. Pairing, commands, files, events,
@@ -159,7 +159,7 @@ failure aborting setup. möbius stores the token in an owner-only file outside
 tunnel. Its standalone archive, the CLI archive that includes it, and the macOS
 app that embeds it all ship the same [pinned helper](scripts/bundle-cloudflared.sh).
 Source and `cargo install` builds require `cloudflared` beside the gateway
-executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:v1` setup code containing
+executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:wire-2` setup code containing
 only the public endpoint and short-lived möbius pairing code. It prefills the
 Apple pairing form for confirmation and never contains the Cloudflare token.
 
@@ -308,7 +308,7 @@ CLI autostart and the dashboard use this same version check.
 
 ## Release contracts
 
-The public contracts are **wire-1** for gateway communication and **storage-1**
+The public contracts are **wire-2** for gateway communication and **storage-2**
 for durable state. The frame carries the numeric `wire` field. Wire covers the
 encrypted WebSocket and direct connections, gateway operations and events,
 and the Mobius-owned interfaces used by clients, relays and provider adapters.
@@ -333,9 +333,19 @@ failed model step. The authenticated client submits the step ID with a fresh
 submission ID. The session claims the checkpoint before starting the model.
 A subsequent failed attempt links to the previous step through `retry_of`.
 
-Pending storage break for release preparation: a released storage-1 writer with a
-strict checkpoint header cannot read a session containing the new `failed_reply`
-field. Test downgrade refusal with a saved, retryable failure before shipping.
+Version 0.17.24 requires wire-2 because a Bot catalog can contain the new
+`cross` and `pill` shapes. Storage-2 covers these persisted shapes and the
+saved `failed_reply` checkpoint field. Clients and gateways must upgrade together.
+
+To convert a stopped 0.17.23 gateway, first verify an independent backup of its
+entire state directory. Work on a copy. In `gateway.toml`, change the top-level
+`storage` from 1 to 2. For each existing `bots.sqlite3` and `checkpoints.sqlite3`,
+verify its `PRAGMA application_id` is `0x4d424254` (Bots) or `0x4d424350`
+(checkpoints) and its `PRAGMA user_version` is 1, then set
+`PRAGMA user_version = 2` in that database. Preserve all other files and records.
+Run `mobius-gateway check-config --state-dir <copy>` with 0.17.24 and verify the
+gateway starts and opens the expected Bots and sessions before switching state.
+To roll back, stop the gateway and restore the complete 0.17.23 backup.
 
 Authenticated clients may send `set_notifications` with a request ID and a `disabled` array
 containing `sessions` and/or `bots` to suppress unsolicited catalog updates. An empty array
