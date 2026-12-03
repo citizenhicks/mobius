@@ -32,7 +32,7 @@ diffy.workspace = true
 futures-util.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "rustls-no-provider", "stream"] }
 webpki = { package = "rustls-webpki", version = "0.103.17", default-features = false, features = ["aws-lc-rs"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "tls12"] }
 regex = "1"
 rusqlite.workspace = true
 serde.workspace = true

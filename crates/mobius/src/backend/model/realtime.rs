@@ -228,7 +228,6 @@ impl VoiceApi {
 #[derive(Clone)]
 pub(super) struct RealtimeTransport {
     api: VoiceApi,
-    platform_live: bool,
     client: Client,
     auth: Arc<dyn OpenAiAuthorization>,
     calls_url: Url,
@@ -283,25 +282,19 @@ impl RealtimeTransport {
             .map_err(|error| invalid(&format!("invalid voice calls endpoint: {error}")))?;
         let api_url = Url::parse(api_url)
             .map_err(|error| invalid(&format!("invalid voice sideband endpoint: {error}")))?;
-        let platform_live = api == VoiceApi::OpenAi
-            && calls_url == api_url
-            && configured_platform_live(
-                &calls_url,
-                std::env::var("MOBIUS_PLATFORM_LIVE_SESSIONS_URL")
-                    .ok()
-                    .as_deref(),
-            );
-        let client = if platform_live {
-            crate::protocol::tls::external::platform_http_client_builder()
-                .map_err(|error| invalid(&format!("platform TLS: {error}")))?
-                .build()?
-        } else {
-            client(settings)?
-        };
+        if ![&calls_url, &api_url]
+            .into_iter()
+            .all(crate::protocol::tls::external::permits_http_url)
+        {
+            return Err(invalid("voice endpoints require HTTPS or loopback HTTP"));
+        }
         Ok(Self {
             api,
-            platform_live,
-            client,
+            client: super::transport::cached_model_client(
+                Some(settings.voice_start_timeout_ms),
+                None,
+                None,
+            )?,
             auth,
             calls_url,
             api_url,
@@ -587,7 +580,6 @@ impl RealtimeTransport {
         super::transport::connect_authorized_websocket(
             Some(self.auth.as_ref()),
             url.as_str(),
-            self.platform_live,
             MAX_EVENT_BYTES,
             None,
             |auth| auth.authorize_http(false, Some(session_id)),
@@ -648,21 +640,6 @@ impl Drop for CallCleanup {
             });
         }
     }
-}
-
-fn configured_platform_live(url: &Url, configured: Option<&str>) -> bool {
-    configured == Some(url.as_str())
-        && url.scheme() == "https"
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.path().ends_with("/live/sessions")
-}
-
-fn client(settings: super::ModelTransportSettings) -> Result<Client> {
-    super::transport::cached_no_redirect_client(Some(settings.voice_start_timeout_ms), None, None)
 }
 
 fn validate_call_id(id: &str) -> Result<()> {

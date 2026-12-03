@@ -3,9 +3,11 @@ use crate::{Error, Result};
 use base64::Engine as _;
 use http_body_util::{Either, Empty};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{AUTHORIZATION, CONNECTION, HOST, HeaderValue, LOCATION, PROXY_AUTHORIZATION};
+use hyper::header::{
+    AUTHORIZATION, CONNECTION, COOKIE, HOST, HeaderValue, LOCATION, PROXY_AUTHORIZATION, SET_COOKIE,
+};
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, Uri};
+use hyper::{HeaderMap, Method, Request, Response, Uri};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use percent_encoding::percent_decode_str;
 use std::io;
@@ -100,29 +102,13 @@ pub(super) async fn serve(
                 *request.uri_mut() = target[Position::BeforePath..]
                     .parse::<Uri>()
                     .map_err(io::Error::other)?;
-                let headers = request.headers_mut();
-                headers.insert(
-                    HOST,
-                    HeaderValue::from_str(&repository[Position::BeforeHost..Position::AfterPort])
-                        .map_err(io::Error::other)?,
-                );
-                headers.insert(CONNECTION, HeaderValue::from_static("close"));
-                headers.remove("proxy-connection");
-                headers.remove(PROXY_AUTHORIZATION);
-                headers.remove(AUTHORIZATION);
-                if let Some(header) =
-                    authorization.filter(|_| repository.origin() == origin.origin())
-                {
-                    headers.insert(AUTHORIZATION, header.clone()); // rules-allow: the request owns its credential header
-                }
-                let remote = mobius::protocol::tls::external::connect_tls(
-                    repository
-                        .host_str()
-                        .ok_or_else(invalid_request)?
-                        .trim_matches(['[', ']']),
-                    repository.port().unwrap_or(443),
-                )
-                .await?;
+                upstream_headers(request.headers_mut(), origin, &repository, authorization)?;
+                let host = repository
+                    .host_str()
+                    .ok_or_else(invalid_request)?
+                    .trim_matches(['[', ']']);
+                let port = repository.port().unwrap_or(443);
+                let remote = mobius::protocol::tls::external::connect_git_tls(host, port).await?;
                 let (mut sender, connection) =
                     hyper::client::conn::http1::handshake(TokioIo::new(remote))
                         .await
@@ -132,6 +118,7 @@ pub(super) async fn serve(
                     .send_request(request)
                     .await
                     .map_err(io::Error::other)?;
+                response.headers_mut().remove(SET_COOKIE);
                 if response.status().is_redirection() {
                     if !discovery {
                         return Err(invalid_request());
@@ -172,6 +159,29 @@ pub(super) async fn serve(
             return Error::Invalid(format!("extension HTTPS transport failed: {cause}"));
         }
     }
+}
+
+fn upstream_headers(
+    headers: &mut HeaderMap,
+    origin: &Url,
+    repository: &Url,
+    authorization: Option<&HeaderValue>,
+) -> io::Result<()> {
+    headers.insert(
+        HOST,
+        HeaderValue::from_str(&repository[Position::BeforeHost..Position::AfterPort])
+            .map_err(io::Error::other)?,
+    );
+    headers.insert(CONNECTION, HeaderValue::from_static("close"));
+    headers.remove("proxy-connection");
+    headers.remove(PROXY_AUTHORIZATION);
+    // All upstreams share a synthetic Git URL. A cookie jar cannot scope their credentials.
+    headers.remove(COOKIE);
+    headers.remove(AUTHORIZATION);
+    if let Some(header) = authorization.filter(|_| repository.origin() == origin.origin()) {
+        headers.insert(AUTHORIZATION, header.clone()); // rules-allow: the request owns its credential header
+    }
+    Ok(())
 }
 
 fn discovery_redirect(current: &Url, location: &str) -> io::Result<Url> {
@@ -224,6 +234,49 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 404"));
         }
         serving.abort();
+    }
+
+    #[test]
+    fn github_discovery_redirects_scope_private_credentials() {
+        let github = Url::parse("https://github.com/owner/private.git").unwrap();
+        let current =
+            Url::parse("https://github.com/owner/private.git/info/refs?service=git-upload-pack")
+                .unwrap();
+        let private = HeaderValue::from_static("Basic test");
+        for (location, same_origin) in [
+            ("/renamed/repo/info/refs?service=git-upload-pack", true),
+            (
+                "https://github.com:443/alias/info/refs?service=git-upload-pack",
+                true,
+            ),
+            (
+                "https://github.com:444/alias/info/refs?service=git-upload-pack",
+                false,
+            ),
+            (
+                "https://api.github.com/alias/info/refs?service=git-upload-pack",
+                false,
+            ),
+            (
+                "https://github.com.example/alias/info/refs?service=git-upload-pack",
+                false,
+            ),
+        ] {
+            let destination = discovery_redirect(&current, location).unwrap();
+            for credential in [None, Some(&private)] {
+                let mut headers = HeaderMap::new();
+                headers.insert(AUTHORIZATION, HeaderValue::from_static("local-only"));
+                headers.insert(PROXY_AUTHORIZATION, HeaderValue::from_static("proxy-only"));
+                headers.insert(COOKIE, HeaderValue::from_static("session=local"));
+                upstream_headers(&mut headers, &github, &destination, credential).unwrap();
+                assert_eq!(
+                    headers.get(AUTHORIZATION),
+                    credential.filter(|_| same_origin)
+                );
+                assert!(headers.get(PROXY_AUTHORIZATION).is_none());
+                assert!(headers.get(COOKIE).is_none());
+            }
+        }
     }
 
     #[test]

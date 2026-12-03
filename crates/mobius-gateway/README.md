@@ -192,7 +192,7 @@ mobius-gateway connect --endpoint tls://gateway.example:8741
 
 Webhook senders can negotiate HTTP/1.1 with ALPN and X25519MLKEM768 on the same port, using the same ML-DSA-65 identity and chain. The listener selects standalone ML-KEM-768 whenever the sender offers it. Hybrid connections enter the HTTP watch-hook handler. Gateway pairing, commands and upgraded channels require pure TLS.
 
-A managed gateway can receive `MOBIUS_PLATFORM_LIVE_SESSIONS_URL` from its hosting platform. This is the exact HTTPS session-creation URL on port 443. Only Live creation, attachment and hangup for that endpoint can use the platform's public certificate chain. They still require TLS 1.3, AES-256-GCM and pure or hybrid ML-KEM. Inference, custom model endpoints and Git keep the ML-DSA-65 requirement.
+Model APIs, provider login and managed Live use the configured provider’s HTTPS endpoint with hostname and CA verification. Model operations offer standalone and hybrid ML-KEM and can negotiate conventional TLS 1.3 or 1.2. Generic URL tools, downloads and other Git origins require TLS 1.3, AES-256-GCM and standalone ML-KEM-768 or X25519MLKEM768. Either exchange accepts a verified ML-DSA-65, RSA or ECDSA identity. Git checkout at exactly `github.com:443` may use conventional TLS. [Tested endpoints](../../README.md#provider-compatibility)
 
 ### Pair a device
 
@@ -242,7 +242,7 @@ precedence across restarts.
 ## Extensions
 
 The gateway also owns the extension catalog. Clients may install a standalone
-Agent Skill or OpenAI plugin from a PQ-capable HTTPS Git URL with no embedded password. Packages
+Agent Skill or OpenAI plugin from a smart HTTPS Git origin. Private checkout credentials are scoped to the original HTTPS origin and removed from the stored source. Packages
 are stored as content-addressed snapshots and remain inactive until selected for
 the Bot-creation template or a Bot. Executable plugin hooks require explicit review for
 the installed package digest. Update and uninstall require deactivation first;

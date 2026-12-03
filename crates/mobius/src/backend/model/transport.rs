@@ -225,7 +225,7 @@ struct HttpClientKey {
 
 const MAX_CACHED_HTTP_CLIENTS: usize = 16;
 
-pub(super) fn cached_no_redirect_client(
+pub(super) fn cached_model_client(
     connect_timeout_ms: Option<u64>,
     read_timeout_ms: Option<u64>,
     request_timeout_ms: Option<u64>,
@@ -247,9 +247,7 @@ pub(super) fn cached_no_redirect_client(
     {
         return Ok(Client::clone(client)); // rules-allow: reqwest::Client shares its pooled transport via Arc
     }
-    // Provider credentials and account headers must never follow redirects.
-    let mut builder =
-        super::provider::http_client_builder()?.redirect(reqwest::redirect::Policy::none());
+    let mut builder = super::provider::http_client_builder()?;
     if let Some(ms) = connect_timeout_ms {
         builder = builder.connect_timeout(Duration::from_millis(ms));
     }
@@ -276,7 +274,7 @@ impl ModelTransportSettings {
     /// # Errors
     /// Returns HTTP client construction errors.
     pub fn streaming_client(&self) -> Result<Client> {
-        cached_no_redirect_client(
+        cached_model_client(
             Some(self.http_connect_timeout_ms),
             Some(self.http_idle_timeout_ms),
             None,
@@ -582,7 +580,6 @@ pub(super) enum WebSocketConnectError {
 pub(super) async fn connect_authorized_websocket<'a, F, Fut>(
     auth: Option<&'a dyn super::authorization::OpenAiAuthorization>,
     url: &str,
-    platform_live: bool,
     max_message_bytes: usize,
     connect_timeout: Option<Duration>,
     mut authorize: F,
@@ -639,14 +636,8 @@ where
         let config = WebSocketConfig::default()
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
-        let attempt = async {
-            use crate::protocol::tls::external;
-            if platform_live {
-                external::connect_platform_relay(request, config).await
-            } else {
-                external::connect_websocket(request, config, false).await
-            }
-        };
+        let attempt =
+            crate::protocol::tls::external::connect_model_websocket(request, config, false);
         let result = if let Some(limit) = connect_timeout {
             let Ok(result) = tokio::time::timeout(limit, attempt).await else {
                 return Err(WebSocketConnectError::TimedOut);

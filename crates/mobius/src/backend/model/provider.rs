@@ -130,11 +130,11 @@ pub use reqwest::Response as HttpResponse;
 /// Redirect policy for shared HTTP clients.
 pub use reqwest::redirect::Policy as HttpRedirectPolicy;
 
-/// Builds an HTTP client with the external-service TLS profiles and configured trust roots.
+/// Builds a model API client with configured trust roots and redirects disabled.
 /// # Errors
 /// Returns an error if the managed trust bundle cannot be read or parsed.
 pub fn http_client_builder() -> Result<reqwest::ClientBuilder> {
-    crate::protocol::tls::external::http_client_builder(None)
+    crate::protocol::tls::external::model_http_client_builder()
         .map_err(|e| Error::Invalid(e.to_string()))
 }
 

@@ -1,7 +1,7 @@
-//! Authenticated TLS for connections to external services.
-use rustls::crypto::{CryptoProvider, aws_lc_rs};
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, Error};
+//! TLS for third-party services. The operation determines whether conventional TLS is allowed.
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs};
+use rustls::pki_types::{ServerName, SignatureVerificationAlgorithm, alg_id};
+use rustls::{ClientConfig, Error, SignatureScheme};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -12,8 +12,48 @@ use tokio_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+type Algorithm = &'static dyn SignatureVerificationAlgorithm;
 
-/// External services may negotiate hybrid exchange with the same authenticated identity.
+// Use AWS-LC's TLS mappings and certificate algorithms for the approved key types.
+static EXTERNAL_SIGNATURES: LazyLock<WebPkiSupportedAlgorithms> = LazyLock::new(|| {
+    fn approved(algorithm: Algorithm) -> bool {
+        [
+            alg_id::ML_DSA_65,
+            alg_id::RSA_ENCRYPTION,
+            alg_id::ECDSA_P256,
+            alg_id::ECDSA_P384,
+            alg_id::ECDSA_P521,
+        ]
+        .contains(&algorithm.public_key_alg_id())
+    }
+    static CHAIN: LazyLock<Vec<Algorithm>> = LazyLock::new(|| {
+        aws_lc_rs::default_provider()
+            .signature_verification_algorithms
+            .all
+            .iter()
+            .copied()
+            .filter(|algorithm| approved(*algorithm))
+            .collect()
+    });
+    static HANDSHAKE: LazyLock<Vec<(SignatureScheme, &'static [Algorithm])>> =
+        LazyLock::new(|| {
+            let mut schemes: Vec<_> = aws_lc_rs::default_provider()
+                .signature_verification_algorithms
+                .mapping
+                .iter()
+                .copied()
+                .filter(|(_, algorithms)| algorithms.iter().copied().all(approved))
+                .collect();
+            schemes.sort_by_key(|(scheme, _)| *scheme != SignatureScheme::ML_DSA_65);
+            schemes
+        });
+    WebPkiSupportedAlgorithms {
+        all: &CHAIN,
+        mapping: &HANDSHAKE,
+    }
+});
+
+/// Inbound webhooks offer both exchanges with the gateway’s ML-DSA identity.
 pub static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     Arc::new(CryptoProvider {
         kx_groups: vec![
@@ -24,24 +64,64 @@ pub static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     })
 });
 
-fn config(mut roots: rustls::RootCertStore) -> Result<Arc<ClientConfig>, Error> {
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the root store owns its trust anchors
-    Ok(Arc::new(
-        ClientConfig::builder_with_provider(Arc::clone(&PROVIDER))
-            .with_protocol_versions(super::policy::VERSIONS)?
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    ))
+#[derive(Clone, Copy)]
+enum Purpose {
+    External,
+    Model,
+    Platform,
 }
 
-fn default_config() -> Result<Arc<ClientConfig>, Error> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    if let Some(config) = CONFIG.get() {
-        return Ok(Arc::clone(config));
+impl Purpose {
+    fn config(self, mut roots: rustls::RootCertStore) -> Result<Arc<ClientConfig>, Error> {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the store owns its anchors
+        let (provider, versions) = match self {
+            Self::External => (
+                CryptoProvider {
+                    signature_verification_algorithms: *EXTERNAL_SIGNATURES,
+                    ..CryptoProvider::clone(&PROVIDER) // rules-allow: use the same PQ groups and record suite as external ingress
+                },
+                super::policy::VERSIONS,
+            ),
+            Self::Model | Self::Platform => {
+                let mut provider = aws_lc_rs::default_provider();
+                provider.kx_groups.clone_from(&PROVIDER.kx_groups);
+                provider.kx_groups.extend([
+                    aws_lc_rs::kx_group::X25519,
+                    aws_lc_rs::kx_group::SECP256R1,
+                    aws_lc_rs::kx_group::SECP384R1,
+                ]);
+                (provider, rustls::DEFAULT_VERSIONS)
+            }
+        };
+        Ok(Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(versions)?
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        ))
     }
-    let ca_file = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
-    let trusted = config(super::managed_roots(ca_file.as_deref())?)?;
-    Ok(Arc::clone(CONFIG.get_or_init(|| trusted)))
+
+    fn cached(self) -> Result<Arc<ClientConfig>, Error> {
+        static EXTERNAL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static MODEL: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        static PLATFORM: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        let cache = match self {
+            Self::External => &EXTERNAL,
+            Self::Model => &MODEL,
+            Self::Platform => &PLATFORM,
+        };
+        if let Some(config) = cache.get() {
+            return Ok(Arc::clone(config));
+        }
+        // Hosted platform origins use the public roots. Operator-managed CAs also
+        // apply to configured provider endpoints and ordinary external services.
+        let ca_file = match self {
+            Self::External | Self::Model => std::env::var_os("SSL_CERT_FILE").map(PathBuf::from),
+            Self::Platform => None,
+        };
+        let config = self.config(super::managed_roots(ca_file.as_deref())?)?;
+        Ok(Arc::clone(cache.get_or_init(|| config)))
+    }
 }
 
 /// Builds an HTTP client that authenticates against the negotiated external TLS profile.
@@ -50,8 +130,8 @@ fn default_config() -> Result<Arc<ClientConfig>, Error> {
 /// Returns an error for invalid certificates or TLS configuration.
 pub fn http_client_builder(ca_file: Option<&Path>) -> Result<reqwest::ClientBuilder, Error> {
     let config = match ca_file {
-        Some(path) => config(super::managed_roots(Some(path))?)?,
-        None => default_config()?,
+        Some(path) => Purpose::External.config(super::managed_roots(Some(path))?)?,
+        None => Purpose::External.cached()?,
     };
     Ok(http_builder(&config))
 }
@@ -67,7 +147,35 @@ pub async fn connect_tls(
     host: &str,
     port: u16,
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    let config = default_config().map_err(io::Error::other)?;
+    tcp_tls(host, port, Purpose::External).await
+}
+
+/// Opens the TLS connection for one HTTPS Git destination. Redirects are
+/// classified again by the caller when it opens the next connection.
+/// # Errors
+/// Returns connection and certificate validation errors.
+pub async fn connect_git_tls(
+    host: &str,
+    port: u16,
+) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let purpose = if github_git_origin(host, port) {
+        Purpose::Platform
+    } else {
+        Purpose::External
+    };
+    tcp_tls(host, port, purpose).await
+}
+
+fn github_git_origin(host: &str, port: u16) -> bool {
+    port == 443 && host.eq_ignore_ascii_case("github.com")
+}
+
+async fn tcp_tls(
+    host: &str,
+    port: u16,
+    purpose: Purpose,
+) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let config = purpose.cached().map_err(io::Error::other)?;
     let name = ServerName::try_from(host)
         .map_err(io::Error::other)?
         .to_owned();
@@ -100,14 +208,27 @@ pub async fn connect_websocket(
     config: WebSocketConfig,
     nodelay: bool,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
-    let uri = request.uri();
-    if uri.scheme_str() == Some("ws") && !uri.host().is_some_and(loopback) {
-        return Err(tungstenite::Error::Io(io::Error::other(
-            "plaintext WebSockets require loopback",
-        )));
-    }
-    let tls = default_config().map_err(io::Error::other)?;
-    websocket_tls(request, config, nodelay, tls).await
+    websocket_tls(request, config, nodelay, Purpose::External).await
+}
+
+/// Opens a provider API WebSocket with the model connection policy.
+/// # Errors
+/// Returns TLS validation, TCP, or HTTP upgrade errors.
+pub async fn connect_model_websocket(
+    request: Request,
+    config: WebSocketConfig,
+    nodelay: bool,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
+    websocket_tls(request, config, nodelay, Purpose::Model).await
+}
+
+/// Builds a client for requests to a configured model API. Provider credentials
+/// stay at their original destination. Callers validate loopback HTTP with `permits_http_url`.
+/// # Errors
+/// Returns an error if the operator’s CA bundle cannot be loaded.
+pub fn model_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
+    let config = Purpose::Model.cached()?;
+    Ok(http_builder(&config).redirect(reqwest::redirect::Policy::none()))
 }
 
 /// Opens a connection to an explicitly authorized platform WebSocket route.
@@ -124,13 +245,7 @@ pub async fn connect_platform_relay(
             "platform relay requires WSS on port 443",
         )));
     }
-    websocket_tls(
-        request,
-        config,
-        true,
-        platform_config().map_err(io::Error::other)?,
-    )
-    .await
+    websocket_tls(request, config, true, Purpose::Platform).await
 }
 
 /// Builds an HTTPS-only client for routes the application has matched to a fixed platform origin.
@@ -138,36 +253,25 @@ pub async fn connect_platform_relay(
 /// # Errors
 /// Returns an error if the platform TLS profile cannot be configured.
 pub fn platform_http_client_builder() -> Result<reqwest::ClientBuilder, Error> {
-    let config = platform_config()?;
+    let config = Purpose::Platform.cached()?;
     Ok(http_builder(&config)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none()))
-}
-
-fn platform_config() -> Result<Arc<ClientConfig>, Error> {
-    static PLATFORM: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    if let Some(existing) = PLATFORM.get() {
-        return Ok(Arc::clone(existing));
-    }
-    let provider = CryptoProvider {
-        signature_verification_algorithms: aws_lc_rs::default_provider()
-            .signature_verification_algorithms,
-        ..CryptoProvider::clone(&PROVIDER) // rules-allow: retain the shared suite and exchange policy
-    };
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: trust store owns its anchors
-    let client = ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(super::policy::VERSIONS)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::clone(PLATFORM.get_or_init(|| Arc::new(client))))
 }
 
 async fn websocket_tls(
     request: Request,
     config: WebSocketConfig,
     nodelay: bool,
-    tls: Arc<ClientConfig>,
+    purpose: Purpose,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), tungstenite::Error> {
+    let uri = request.uri();
+    if uri.scheme_str() == Some("ws") && !uri.host().is_some_and(loopback) {
+        return Err(tungstenite::Error::Io(io::Error::other(
+            "plaintext WebSockets require loopback",
+        )));
+    }
+    let tls = purpose.cached().map_err(io::Error::other)?;
     tokio_tungstenite::connect_async_tls_with_config(
         request,
         Some(config),

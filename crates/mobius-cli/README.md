@@ -43,8 +43,8 @@ cargo build -p mobius-cli
 cargo run -p mobius-cli --bin mobius
 ```
 
-Plaintext is restricted to loopback. A gateway reachable over the network must use a
-publicly trusted TLS certificate matching its public hostname. Initialize it once, then run the
+Plaintext is restricted to loopback. A gateway reachable over the network must use an
+ML-DSA-65 certificate matching its hostname. Install the gateway’s ML-DSA-65 trust root independently and set `SSL_CERT_FILE` to the PEM trust bundle on the CLI machine. Initialize it once, then run the
 supervised connection flow while the gateway is stopped:
 
 ```sh
@@ -79,7 +79,7 @@ WebSocket pairing and reconnects also establish an inner ML-KEM-768 TLS 1.3 chan
 to the gateway key embedded in the pairing code or saved device token. Hosting
 relays can see the admission header and traffic metadata but cannot read gateway
 frames. Older WebSocket credentials require a fresh pairing code; there is no
-plaintext fallback. Direct TCP and TLS connections keep their existing transport.
+plaintext fallback. Direct remote TLS also requires standalone ML-KEM-768 and authenticates the gateway with its ML-DSA-65 hostname certificate.
 
 Obtain and renew the admission credential through your hosting service; the CLI does not sign
 in to the service or refresh its sessions. A service account session may authorize more than
@@ -124,8 +124,7 @@ mobius extensions
 ```
 
 The same lifecycle screen is available as `/extensions` from an idle chat. Installation accepts
-a PQ-capable HTTPS Git URL, or a GitHub tree URL; update, uninstall, and digest-bound hook trust operate on
-the selected installed extension.
+a GitHub tree or HTTPS Git URL. Git checkout at `github.com:443` accepts conventional TLS. Other Git hosts must support post-quantum key exchange. Update, uninstall, and digest-bound hook trust operate on the selected installed extension.
 
 `/login` is the single provider setup path. It opens the guided provider screen, where API keys
 can be pasted into a masked field, the environment variable declared by the provider manifest is

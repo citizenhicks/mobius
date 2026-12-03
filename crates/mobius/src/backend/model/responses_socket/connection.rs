@@ -346,7 +346,6 @@ pub(super) async fn connect(
     let socket = super::super::transport::connect_authorized_websocket(
         Some(auth),
         socket_url,
-        false,
         MAX_SOCKET_MESSAGE_BYTES,
         Some(Duration::from_millis(settings.socket_connect_timeout_ms)),
         |auth| auth.authorize_websocket(session_id),

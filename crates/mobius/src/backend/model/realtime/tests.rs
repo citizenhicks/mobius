@@ -77,19 +77,16 @@ async fn transport(api: VoiceApi) -> (Arc<RealtimeTransport>, TcpListener) {
     let mut calls_url = Url::parse(&format!("{base}/calls")).unwrap();
     calls_url.set_query(Some("intent=quicksilver&architecture=avas"));
     (
-        Arc::new(RealtimeTransport {
-            api,
-            platform_live: false,
-            client: crate::backend::model::provider::http_client_builder()
-                .unwrap()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap(),
-            auth: Arc::new(Auth::default()),
-            calls_url,
-            api_url: Url::parse(&base.replace("/realtime", "/live")).unwrap(),
-            settings: crate::backend::model::ModelTransportSettings::default(),
-        }),
+        Arc::new(
+            RealtimeTransport::with_endpoints(
+                api,
+                Arc::new(Auth::default()),
+                calls_url.as_str(),
+                &base.replace("/realtime", "/live"),
+                crate::backend::model::ModelTransportSettings::default(),
+            )
+            .unwrap(),
+        ),
         listener,
     )
 }
@@ -620,35 +617,26 @@ async fn sideband_event_backpressure_preserves_order_and_terminal_errors() {
 }
 
 #[test]
-fn platform_live_requires_the_provisioned_https_sessions_endpoint() {
-    let allowed = "https://platform.example/api/v1/live/sessions";
-    for (url, provisioned, expected) in [
-        (allowed, Some(allowed), true),
-        (allowed, None, false),
+fn voice_rejects_remote_plaintext_for_calls_and_sideband() {
+    for (calls, sideband) in [
         (
-            "https://other.example/api/v1/live/sessions",
-            Some(allowed),
-            false,
+            "http://provider.example/calls",
+            "https://provider.example/live",
         ),
         (
-            "https://platform.example/api/v1/models",
-            Some(allowed),
-            false,
-        ),
-        (
-            "https://platform.example:8443/api/v1/live/sessions",
-            Some(allowed),
-            false,
-        ),
-        (
-            "http://platform.example/api/v1/live/sessions",
-            Some(allowed),
-            false,
+            "https://provider.example/calls",
+            "http://provider.example/live",
         ),
     ] {
-        assert_eq!(
-            configured_platform_live(&Url::parse(url).unwrap(), provisioned),
-            expected
+        assert!(
+            RealtimeTransport::with_endpoints(
+                VoiceApi::OpenAi,
+                Arc::new(Auth::default()),
+                calls,
+                sideband,
+                crate::backend::model::ModelTransportSettings::default(),
+            )
+            .is_err()
         );
     }
 }

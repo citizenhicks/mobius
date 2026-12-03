@@ -314,15 +314,16 @@ start_page = "about:blank"
 
 System Node, external Playwright and system Chromium can be combined without bundled
 Node/browsers. Mismatched workers fail with instructions to re-export current resources.
-Managed npm and Playwright downloads require TLS 1.3 with AES-256-GCM,
-ML-KEM-768 or X25519MLKEM768, and an ML-DSA-65 identity chain. Configure
-HTTPS mirrors with compatible certificates and install their trust roots using
-`computer.ca_file`. The installers can fetch only through a short-lived loopback
-mirror. The gateway handles upstream TLS validation, HTTPS redirects, and configured
-HTTP proxies. Stock public registries and browser CDNs with classical
-identities fail during setup. An existing complete runtime, or an operator-provisioned
-runtime, can be used without these downloads. The installer policy applies to
-package and browser acquisition. Chromium uses its own network stack for browsing.
+Managed Node.js, npm and Playwright downloads require TLS 1.3, AES-256-GCM
+and either standalone ML-KEM-768 or X25519MLKEM768. Both key exchanges accept
+a hostname-verified ML-DSA-65, RSA or ECDSA certificate under a trusted root.
+Use `computer.ca_file` for a private HTTPS mirror’s trust root. The installers
+fetch through a short-lived loopback mirror. The gateway verifies each upstream
+HTTPS redirect and handles configured HTTP proxies. The public npm registry
+rejected the required TLS profile in the latest checks. Cold setup needs a
+compatible registry containing the locked package tarballs, or a preinstalled
+runtime. The Node and Playwright browser download endpoints accepted hybrid TLS.
+Chromium uses its own network stack for browsing. [Tested endpoints](../../README.md#provider-compatibility)
 
 The installer executable search path contains the selected Node directory,
 `/usr/bin` and `/bin`. The child processes receive the temporary mirror address.
