@@ -1,18 +1,23 @@
 //! Serve the two managed installers through the same Rust HTTPS client as the Node distribution.
 use super::{ComputerConfig, Error, Result};
 use futures_util::TryStreamExt as _;
-use http_body_util::{Either, Empty, StreamBody};
+use http_body_util::{Either, Full, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::CONTENT_LENGTH;
 use hyper::{Method, Request, Response};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use url::Url;
 
+const MAX_CONNECTIONS: usize = 8;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(super) struct Mirror {
+    connection_timeout: Duration,
     listener: TcpListener,
     prefix: String,
     npm: bool,
@@ -54,6 +59,8 @@ impl Mirror {
             .or_else(|| std::env::var_os("NODE_EXTRA_CA_CERTS"))
             .map(PathBuf::from);
         Ok(Self {
+            connection_timeout: HEADER_TIMEOUT
+                + Duration::from_secs(config.download_timeout_seconds),
             listener: TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
             prefix: format!("/{}/", uuid::Uuid::new_v4()),
             npm,
@@ -146,91 +153,73 @@ impl Mirror {
     }
 
     pub(super) async fn serve(&self) -> Result<()> {
-        loop {
-            let (stream, _) = self.listener.accept().await?;
-            let service = hyper::service::service_fn(|request: Request<Incoming>| async move {
-                let target = self
-                    .upstream(request.uri().path())
-                    .ok()
-                    .filter(|_| request.method() == Method::GET && request.uri().query().is_none());
-                let Some(url) = target else {
-                    return Response::builder()
-                        .status(404)
-                        .body(Either::Left(Empty::<Bytes>::new()))
-                        .map_err(|error| Error::Internal(error.to_string()));
-                };
-                let response = self
-                    .client
-                    .get(url)
-                    .send()
-                    .await
-                    .and_then(mobius::backend::model::provider::HttpResponse::error_for_status)
-                    .map_err(|e| {
-                        Error::Invalid(format!(
-                            "installer HTTPS download failed: {}",
-                            e.without_url()
-                        ))
-                    })?;
-                let mut builder = Response::builder().status(response.status());
-                if let Some(size) = response.content_length() {
-                    builder = builder.header(CONTENT_LENGTH, size);
+        let incoming = futures_util::stream::try_unfold(&self.listener, |listener| async move {
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _)) => return Ok(Some((stream, listener))),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionAborted
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => return Err(error),
                 }
-                builder
-                    .body(Either::Right(StreamBody::new(
-                        response.bytes_stream().map_ok(Frame::data),
-                    )))
-                    .map_err(|error| Error::Internal(error.to_string()))
-            });
-            hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .map_err(|error| {
-                    let cause = std::error::Error::source(&error)
-                        .map_or_else(|| error.to_string(), ToString::to_string);
-                    Error::Invalid(format!("installer download failed: {cause}"))
-                })?;
+            }
+        });
+        incoming
+            .try_for_each_concurrent(MAX_CONNECTIONS, |stream| async move {
+                self.serve_connection(stream).await;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn serve_connection(&self, stream: TcpStream) {
+        let service = hyper::service::service_fn(|request: Request<Incoming>| async move {
+            let target = self
+                .upstream(request.uri().path())
+                .ok()
+                .filter(|_| request.method() == Method::GET && request.uri().query().is_none());
+            let Some(url) = target else {
+                return Response::builder()
+                    .status(404)
+                    .body(Either::Left(Full::new(Bytes::new())));
+            };
+            let response = match self.client.get(url).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::debug!(error = %error.without_url(), "installer HTTPS download failed");
+                    return Response::builder().status(502).body(Either::Left(Full::new(
+                        Bytes::from_static(b"Installer HTTPS download failed"),
+                    )));
+                }
+            };
+            let mut builder = Response::builder().status(response.status());
+            if !response.status().is_success() {
+                return builder.body(Either::Left(Full::new(Bytes::new())));
+            }
+            if let Some(size) = response.content_length() {
+                builder = builder.header(CONTENT_LENGTH, size);
+            }
+            builder.body(Either::Right(StreamBody::new(
+                response.bytes_stream().map_ok(Frame::data),
+            )))
+        });
+        // Bound a slow reader even after its upstream response is ready. Dropping
+        // the mirror cancels these connection futures together with the installer.
+        let connection = hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_TIMEOUT)
+            .serve_connection(TokioIo::new(stream), service);
+        if let Ok(Err(error)) = tokio::time::timeout(self.connection_timeout, connection).await {
+            tracing::debug!(%error, "installer client connection ended");
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn each_installer_can_read_only_its_approved_artifacts() {
-        let mut mirror = Mirror::open(&ComputerConfig::default(), true)
-            .await
-            .unwrap();
-        mirror.registry = source("https://mirror.example/packages").unwrap();
-        mirror.chromium = source("https://browser.example/downloads").unwrap();
-        let url = |artifact: &str| format!("{}{artifact}", mirror.prefix);
-        let tarball = url("npm/playwright/-/playwright-1.65.0.tgz");
-        let browser = url("chromium/builds/cft/release/chrome.zip");
-        assert_eq!(
-            mirror.upstream(&tarball).unwrap().as_str(),
-            "https://mirror.example/packages/playwright/-/playwright-1.65.0.tgz"
-        );
-        assert!(mirror.upstream(&browser).is_err());
-        assert!(mirror.upstream(&url("npm/unlocked/-/other.tgz")).is_err());
-        assert!(
-            mirror
-                .upstream("/unguessable/npm/playwright/-/playwright-1.65.0.tgz")
-                .is_err()
-        );
-        mirror.npm = false;
-        assert_eq!(
-            mirror.upstream(&browser).unwrap().as_str(),
-            "https://browser.example/downloads/builds/cft/release/chrome.zip"
-        );
-        assert!(mirror.upstream(&tarball).is_err());
-        for path in [
-            "chromium/builds/../other.zip",
-            "browser/builds/%2e%2e/other.zip",
-            "browser/https://elsewhere.example/file.zip",
-        ] {
-            assert!(mirror.upstream(&url(path)).is_err());
-        }
-    }
-}
+mod tests;
