@@ -131,6 +131,10 @@ fn solid(shape: BotShape) -> (u32, f32) {
         // The eyes of the X sit in its upper lobes.
         BotShape::Cross => (7, 0.16),
         BotShape::Pill => (8, 0.04),
+        // The animals' eyes sit in their heads, below the ears.
+        BotShape::Mouse => (9, -0.13),
+        BotShape::Rabbit => (10, -0.25),
+        BotShape::Bear => (11, -0.02),
     }
 }
 
@@ -146,6 +150,9 @@ pub(crate) fn shape_label(shape: BotShape) -> &'static str {
         BotShape::Flower => "Flower",
         BotShape::Cross => "X",
         BotShape::Pill => "Pill",
+        BotShape::Mouse => "Mouse",
+        BotShape::Rabbit => "Rabbit",
+        BotShape::Bear => "Bear",
     }
 }
 
