@@ -24,9 +24,9 @@ esac
 
 sha256_check() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum --check "$@"
+        sha256sum -c -
     else
-        shasum -a 256 --check "$@"
+        shasum -a 256 -c -
     fi
 }
 
@@ -39,7 +39,7 @@ trap 'rm -rf "$work"' EXIT
 
 fetch() {
     local name=$1 expected=$2 url=$3
-    if [[ -f "$cache/$name" ]] && printf '%s  %s\n' "$expected" "$cache/$name" | sha256_check --status; then
+    if [[ -f "$cache/$name" ]] && printf '%s  %s\n' "$expected" "$cache/$name" | sha256_check >/dev/null; then
         return
     fi
     curl --fail --location --silent --show-error \

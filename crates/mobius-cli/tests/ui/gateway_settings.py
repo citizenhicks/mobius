@@ -161,18 +161,19 @@ def provider_models(ui, config, calls):
     ui.wait("Provider test passed")
     assert calls == ["fixture-chat", "fixture-chat"], calls
     assert not config()["configured_providers"]["fixture"].get("group_endpoints")
+    ui.command("set-window-option", "-t", "ui", "remain-on-exit", "on")
     ui.key("BTab", "Enter")
 
     deadline = time.monotonic() + 10
     expected = [{"kind": "language", "api": "chat_completions", "path": "custom/chat"}]
-    while True:
-        provider = config()["configured_providers"]["fixture"]
-        if provider.get("group_endpoints") == expected:
-            assert [v["id"] for v in provider["models"][0]["reasoning"]] == ["low", "high"]
-            return
+    while not (status := ui.command("display-message", "-p", "-t", "ui", "#{pane_dead_status}").strip()):
         if time.monotonic() > deadline:
-            raise AssertionError("Provider editor did not persist the selected group API and path")
+            raise AssertionError("Provider editor did not exit after saving")
         time.sleep(.03)
+    assert status == "0", f"Provider editor exited with status {status}"
+    provider = config()["configured_providers"]["fixture"]
+    assert provider.get("group_endpoints") == expected
+    assert [v["id"] for v in provider["models"][0]["reasoning"]] == ["low", "high"]
 
 
 def automation_navigation(ui, state, cli):
