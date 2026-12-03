@@ -360,6 +360,12 @@ impl Endpoint {
                     "gateway access was denied; sign in to the gateway service again".into(),
                 )
             }
+            WsError::Io(error) if error.kind() != std::io::ErrorKind::InvalidData => {
+                Error::Protocol(
+                    "could not reach the gateway; check the gateway address and network connection, then retry"
+                        .into(),
+                )
+            }
             error => websocket_error(error),
         }
     }
