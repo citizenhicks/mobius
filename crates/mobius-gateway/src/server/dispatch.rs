@@ -1489,7 +1489,10 @@ async fn update_session_file_upload(
         match begin_upload_mutation(connection.selected.as_ref(), connection.bots, &key.0).await {
             Ok(mutation) => mutation,
             Err(rejection) => {
-                connection.uploads.remove(&key);
+                // No chunk or finish was applied while another mutation held the lock.
+                if rejection.code != "gateway_busy" {
+                    connection.uploads.remove(&key);
+                }
                 return write_rejection(writer, request_id, rejection).await;
             }
         };
