@@ -203,6 +203,12 @@ async fn staged_deletion_releases_uploads_and_resumes_after_restart() {
     .expect("other uploads remain available")
     .expect("publish");
     drop(deletion);
+    // A crash in remove_dir_all can leave a file directory whose metadata is already gone.
+    let tombstone = store
+        .state
+        .root
+        .join(format!("{DELETED_PREFIX}{}", session_storage_key(&deleted)));
+    std::fs::create_dir(tombstone.join(uuid::Uuid::new_v4().to_string())).unwrap();
     let reopened = SessionFileStore::new(state.path(), None);
     reopened
         .cleanup_deleted_sessions()

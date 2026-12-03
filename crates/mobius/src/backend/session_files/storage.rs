@@ -51,12 +51,17 @@ pub(super) async fn read_resolved_chunk(
     })
 }
 
+// Staged deletions are no longer live references and may be partially removed after a crash.
+fn is_live_session_entry(name: &std::ffi::OsStr) -> bool {
+    name != BLOB_DIR && !name.to_string_lossy().starts_with(super::DELETED_PREFIX)
+}
+
 pub(super) async fn cleanup_stale_files(root: &Path) -> Result<()> {
     let blob_root = root.join(BLOB_DIR);
     ensure_private_dir(&blob_root).await?;
     let mut sessions = tokio::fs::read_dir(root).await?;
     while let Some(session) = sessions.next_entry().await? {
-        if session.file_name() == BLOB_DIR {
+        if !is_live_session_entry(&session.file_name()) {
             continue;
         }
         let file_type = session.file_type().await?;
@@ -150,7 +155,7 @@ pub(super) async fn gc_unreferenced_blobs(root: &Path) -> Result<()> {
     let mut referenced = BTreeMap::new();
     let mut sessions = tokio::fs::read_dir(root).await?;
     while let Some(session) = sessions.next_entry().await? {
-        if session.file_name() == BLOB_DIR {
+        if !is_live_session_entry(&session.file_name()) {
             continue;
         }
         let file_type = session.file_type().await?;
