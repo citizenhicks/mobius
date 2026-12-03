@@ -6,7 +6,7 @@
 <h1 align="center">möbius</h1>
 
 <p align="center"><strong>An open-source runtime for coding agents.</strong></p>
-<p align="center">A Rust framework, a gateway that runs your agents, a terminal client, and a native macOS app.<br>Run it on your own machine and pick up the same conversation from your Mac, terminal, iPhone, or iPad.</p>
+<p align="center">A Rust framework, a gateway that runs your agents, a terminal client, and a native macOS app.<br>Run it on your own machine and pick up the same conversation from your Mac or terminal.</p>
 
 <p align="center">
   <a href="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml"><img src="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml/badge.svg?branch=main" alt="Rust CI"></a>
@@ -19,7 +19,6 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#embed-the-framework">Embed</a> ·
   <a href="#work-on-this-repository">Contribute</a> ·
-  <a href="https://mobius.thinkingsand.dev/how">User guide</a> ·
   <a href="https://docs.rs/mobius/latest/mobius/">Rust API</a>
 </p>
 
@@ -31,8 +30,6 @@
 | [`mobius-gateway`](https://crates.io/crates/mobius-gateway) | `crates/mobius-gateway/` | The headless server that runs the agents: pairing, Bots, chats, and scheduled routines | You are hosting agents for one or more clients |
 | [`mobius-cli`](https://crates.io/crates/mobius-cli) | `crates/mobius-cli/` | The `mobius` terminal client, packaged with the `mobius-gateway` executable | You want to use möbius in a terminal |
 | `mobius-desktop` | [`apps/macos/`](apps/macos/) | The native macOS app (Rust and GPUI), shipped as a signed app, not on crates.io | You want to use möbius on a Mac |
-
-The iPhone and iPad app connects to the same gateway and is maintained separately.
 
 ## Transport encryption
 
@@ -49,14 +46,12 @@ The paired gateway channel already uses ML-DSA-65 to authenticate the gateway, s
 | Gateway ↔ model API, OAuth endpoint or provider WebSocket | The configured provider client offers standalone and hybrid ML-KEM and can negotiate conventional TLS 1.3 or TLS 1.2. It verifies the destination certificate and hostname. This applies to the provider operation, including custom provider base URLs. |
 | Incoming third-party HTTPS webhooks | One ML-DSA-65 identity serves the port. The listener chooses pure when offered. Hybrid is available only to HTTP/1.1 webhook senders. |
 | Generic external HTTPS, runtime downloads and extension Git | TLS 1.3 and AES-256-GCM. Either standalone ML-KEM-768 or X25519MLKEM768 is required. Both accept a verified ML-DSA-65, RSA or ECDSA identity. Git operations at exactly `github.com:443` can negotiate conventional TLS and trust public CAs only. |
+| Gateway relay over WSS | The Rust client requires the ordinary external TLS profile. Quick Tunnel relays on port 443 trust public CAs only. Self-hosted relays can also use operator roots. The paired channel runs inside WSS. The external `cloudflared` process negotiates its own tunnel transport. |
 | Managed npm install | Only the Playwright tarballs pinned in the gateway lockfile may use conventional HTTPS at `registry.npmjs.org:443`. The gateway verifies the hostname and public CA chain, refuses redirects, and npm checks each SHA-512 integrity hash. Custom registries require the ordinary external TLS profile. |
-| Rust WSS relays and macOS Cloud account HTTPS | Require the ordinary external TLS 1.3 profile. Quick Tunnel relays on port 443, the bundled macOS Cloud API and its matched hosted relay trust public CAs only. Custom origins can also use operator roots. Account HTTPS refuses redirects. |
-| iOS outer WSS and Cloud account HTTPS | Apple’s system TLS 1.3 verifies the endpoint. The app refuses redirects and cannot enforce a PQ exchange on this leg. The paired gateway channel inside WSS stays pure. |
-| Apple sign-in, APNs and platform control APIs | Apple identity tokens use RS256. Apple client and APNs provider tokens use ES256. Managed hosting and tunnel control APIs use platform HTTPS, whose group and signature can be classical. |
 | Direct WebRTC call media | WebRTC negotiates its own DTLS-SRTP session with the media provider. It has no Möbius PQ guarantee. |
 | Local operator TCP and stored data | Local TCP uses an operator credential on loopback. Transport encryption ends at each application endpoint. Disk, backup and operating-system protections have separate owners. |
 
-Pure gateway TLS uses AES-256-GCM with SHA-384. On generic external connections, either form of ML-KEM protects recorded traffic against later key recovery. Standalone ML-KEM with an RSA or ECDSA certificate provides post-quantum key exchange only. A fully post-quantum connection also authenticates the peer with ML-DSA-65. Model operations and GitHub Git can negotiate conventional key agreement and additional cipher suites in Rust. A new remote session on either gateway transport proves knowledge of the pairing credential in both directions using HMAC-SHA-256 over that session's TLS exporter. Upgrading from the Noise release requires pairing again. Programs launched by an agent, external browsers and the operating system use their own network stacks. The manual macOS updater relies on Apple Developer ID and notarization. See the [gateway installation guide](crates/mobius-gateway/README.md) for trust anchors and listener setup.
+Pure gateway TLS uses AES-256-GCM with SHA-384. On generic external connections, either form of ML-KEM protects recorded traffic against later key recovery. Standalone ML-KEM with an RSA or ECDSA certificate provides post-quantum key exchange only. A fully post-quantum connection also authenticates the peer with ML-DSA-65. A new remote session on either gateway transport proves knowledge of the pairing credential in both directions using HMAC-SHA-256 over that session's TLS exporter. Upgrading from the Noise release requires pairing again. Programs launched by an agent, external browsers and the operating system use their own network stacks. The manual macOS updater relies on Apple Developer ID and notarization. See the [gateway installation guide](crates/mobius-gateway/README.md) for trust anchors and listener setup.
 
 On an established connection, a 26-byte prompt used 309 bytes of TLS records with either the hardened hybrid baseline or the pure gateway. Across 80 streamed chat turns per build on a simulated 60 ms RTT, 10 Mb/s link, median delivery of the first visible text was 68.64 ms with hybrid and 69.21 ms with the final pure build. Fresh inner handshakes used 2,907 bytes with hybrid and 8,018 bytes with pure. The benchmark used a local deterministic model on an Apple M4 Max.
 
@@ -88,8 +83,6 @@ Here **hybrid** means X25519MLKEM768. The separate WebPKI probes verified RSA-PS
 | GitLab, Codeberg and SourceHut | `gitlab.com`, `codeberg.org`, `git.sr.ht` | Each returned a public Git upload-pack advertisement. The Rust client also verified both hops through the GitLab 308 and Codeberg 301 redirects. |
 | GitHub | `github.com` | Git transport negotiated TLS 1.3, X25519 and AES-128-GCM and received a public Git upload-pack advertisement (200). |
 | Bitbucket | `bitbucket.org` | The required generic Git TLS profile failed before HTTP. |
-
-Checks at the Cloudflare API, Quick Tunnel control and hosted Cloud origin negotiated TLS 1.3, hybrid and AES-256-GCM. The Blaxel API negotiated TLS 1.3, hybrid and AES-128-GCM. Workers fetch and the external cloudflared process control their own TLS negotiation. The native Rust relay and account clients enforce the ordinary profile.
 
 Custom endpoints must complete the TLS checks for their operation on their own host. Custom provider and ordinary external endpoints can add private trust anchors through `SSL_CERT_FILE`. These results cover the network leg tested. Account authorization, model access, quotas and media negotiation require their own checks.
 
@@ -153,20 +146,22 @@ On Linux, sandboxed command execution requires **Bubblewrap**.
 mobius-gateway connect
 ```
 
-The gateway prints an address and a single-use pairing code. Enter them in the Apple app
-under **Use your own gateway**, or run the `mobius pair` command it prints on another
-terminal. By default this uses an account-free Cloudflare tunnel whose address changes
-when the gateway restarts. The [gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md)
+The gateway prints an address and a single-use pairing code. Run the printed
+`mobius pair` command in another terminal. Quick Connect uses an account-free
+Cloudflare tunnel whose address changes when the gateway restarts. The
+[gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md)
 covers stable addresses and direct TLS. Keep the gateway machine awake and reachable for
 remote access and scheduled work.
 
-The iPhone and iPad app is in TestFlight beta. If you would rather not host a gateway,
-[möbius Cloud](https://mobius.thinkingsand.dev/) runs this same gateway for you; it is in
-beta and optional.
-
 ## How it fits together
 
-<p align="center"><img src="assets/gateway.svg" width="640" alt="A message from the terminal reaches a bot on your gateway, goes to a model provider and back, runs a tool in the workspace, and the result streams to the Mac, terminal and iPhone at once."></p>
+```mermaid
+flowchart LR
+    cli[Terminal client] <--> gateway[Self-hosted gateway]
+    mac[macOS app] <--> gateway
+    gateway <--> model[Model provider]
+    gateway <--> workspace[Workspace files and tools]
+```
 
 The gateway is where files, commands, provider credentials, and agent sessions live.
 Clients send requests and render the same event stream, so work continues while the
@@ -174,7 +169,7 @@ gateway runs, even after you close a client.
 
 | Concept | What it means |
 | --- | --- |
-| **Gateway** | The runtime on your Mac, Linux machine, or cloud host. It serves all your paired clients. |
+| **Gateway** | The runtime on a Mac or Linux host you operate. It serves all your paired clients. |
 | **Bot** | A reusable agent profile: purpose, model, tools, instructions, and approval policy. |
 | **Chat** | A conversation with one Bot, a selected workspace, and its own durable transcript. |
 | **Routine** | A scheduled task owned by a Bot. Each run gets a fresh conversation. |
@@ -250,8 +245,6 @@ and contributions are welcome.
 
 | Read | For |
 | --- | --- |
-| [User guide](https://mobius.thinkingsand.dev/how) | Setup, everyday workflows, Bots, and settings |
-| [Terminal manual](https://mobius.thinkingsand.dev/manual) | Command reference and manual pages |
 | [CLI guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-cli/README.md) | Installation, provider setup, and terminal controls |
 | [Gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md) | Hosting, pairing, sandbox policy, and computer control |
 | [Gateway configuration](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/CONFIGURATION.md) | Every `gateway.toml` setting and environment variable |
