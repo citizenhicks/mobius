@@ -207,7 +207,7 @@ impl Workspace {
                         }))))))
             .child(button("storage-cleanup", "Clean up remote storage").primary().w_full()
                 .h(height::LARGE).pill_corners()
-                .icon(icon("hi.trash", &self.palette).text_color(self.palette.on_button_accent()))
+                .icon(icon("hi.trash", &self.palette).text_color(self.palette.on_accent))
                 .disabled(!self.client.link.is_ready())
                 .on_click(cx.listener(|this, _, window, cx| this.open_storage_cleanup(window, cx))))
     }
@@ -425,7 +425,7 @@ impl Workspace {
                 )
                 .h(height::LARGE)
                 .pill_corners()
-                .when(saved, |button| button.text_color(self.palette.signal))
+                .when(saved, |button| button.text_color(self.palette.signal_text))
                 .flex_1()
                 .disabled(
                     busy || self.storage.selected.is_empty()

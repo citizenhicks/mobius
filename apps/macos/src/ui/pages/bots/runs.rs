@@ -46,11 +46,12 @@ impl Workspace {
 
     fn run_row(&self, run: &RoutineRun, cx: &Context<Self>) -> AnyElement {
         let p = self.palette;
-        let color = match run.status {
-            RoutineRunStatus::Succeeded => p.signal,
-            RoutineRunStatus::Failed => p.danger,
-            RoutineRunStatus::Running => p.accent,
-            RoutineRunStatus::Skipped | RoutineRunStatus::Cancelled => p.muted,
+        // The dot keeps the hue; the word takes its text colour.
+        let (color, word) = match run.status {
+            RoutineRunStatus::Succeeded => (p.signal, p.signal_text),
+            RoutineRunStatus::Failed => (p.danger, p.danger_text),
+            RoutineRunStatus::Running => (p.accent, p.accent),
+            RoutineRunStatus::Skipped | RoutineRunStatus::Cancelled => (p.muted, p.muted),
         };
         let name = self
             .client
@@ -139,7 +140,7 @@ impl Workspace {
             .child(
                 div()
                     .typography(Type::Label)
-                    .text_color(color)
+                    .text_color(word)
                     .child(run_status_label(run.status)),
             )
             .context_menu(move |menu, _, cx| fill_menu(menu, &view, &actions, cx))

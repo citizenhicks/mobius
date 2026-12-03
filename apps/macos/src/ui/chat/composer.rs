@@ -318,7 +318,7 @@ impl Workspace {
             return slot
                 .child(
                     Button::new("send")
-                        .primary()
+                        .info()
                         .size(height::PRIMARY)
                         .p_0()
                         .pill_corners()

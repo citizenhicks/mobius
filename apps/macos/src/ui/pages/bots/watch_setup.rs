@@ -762,8 +762,7 @@ fn events_filter_field(
             .when(selected, |button| {
                 let palette = cx.global::<crate::ui::theme::Palette>();
                 button.primary().icon(
-                    crate::ui::primitives::icon("hi.check", palette)
-                        .text_color(palette.on_button_accent()),
+                    crate::ui::primitives::icon("hi.check", palette).text_color(palette.on_accent),
                 )
             })
             .disabled(setup.configuring)

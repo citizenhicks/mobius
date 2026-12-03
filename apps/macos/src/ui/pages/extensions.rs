@@ -80,7 +80,7 @@ impl Workspace {
                     div()
                         .px(space::XXS)
                         .typography(Type::Caption)
-                        .text_color(if needs_trust { p.warning } else { p.muted })
+                        .text_color(if needs_trust { p.warning_text } else { p.muted })
                         .child(footer),
                 ),
             );

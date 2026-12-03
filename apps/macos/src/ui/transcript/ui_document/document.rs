@@ -359,8 +359,8 @@ impl Workspace {
     fn ui_stat(&self, stat: &UiStat) -> Div {
         let p = self.palette;
         let tint = match stat.trend {
-            Some(UiTrend::Up) => p.signal,
-            Some(UiTrend::Down) => p.danger,
+            Some(UiTrend::Up) => p.signal_text,
+            Some(UiTrend::Down) => p.danger_text,
             Some(UiTrend::Flat) | None => p.muted,
         };
         div()
