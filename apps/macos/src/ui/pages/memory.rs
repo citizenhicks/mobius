@@ -453,7 +453,7 @@ impl Workspace {
                     ),
                     None => (
                         bot_id.to_string(),
-                        "A deleted Bot".to_owned(),
+                        "A deleted bot".to_owned(),
                         Leading::glyph("hi.userQuestion01"),
                     ),
                 },
@@ -572,8 +572,8 @@ impl Workspace {
             &memory.bot_id,
         ) {
             (Some(bot), _) => bot.name.to_string(),
-            (None, Some(_)) => "A deleted Bot".to_owned(),
-            (None, None) => "Unknown Bot".to_owned(),
+            (None, Some(_)) => "A deleted bot".to_owned(),
+            (None, None) => "Unknown bot".to_owned(),
         }
     }
 
@@ -979,7 +979,7 @@ impl Workspace {
             });
         self.confirm_destructive(
             "Forget this memory page?",
-            format!("{name} No Bot will see it again."),
+            format!("{name} No bot will see it again."),
             "Forget",
             window,
             cx,

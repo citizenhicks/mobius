@@ -223,7 +223,7 @@ impl Inputs {
         let seconds = interval(routine);
         let instructions = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Describe what this Bot should do")
+                .placeholder("Describe what this bot should do")
                 .auto_grow(3, 6)
         });
         let text = routine.map_or("", |routine| routine.instructions.as_str());

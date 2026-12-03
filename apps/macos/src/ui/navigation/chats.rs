@@ -43,7 +43,7 @@ impl Workspace {
         });
         let search = toolbar_button(
             "chat-search",
-            "Search Möbius · ⌘K",
+            "Search möbius · ⌘K",
             "hi.magnifyingGlass",
             cx,
         )
@@ -188,7 +188,7 @@ impl Workspace {
         let message = if catalog.attention_only {
             "No chats need attention"
         } else if !catalog.bot_filter.is_empty() {
-            "No chats for the selected Bots"
+            "No chats for the selected bots"
         } else {
             "No chats yet"
         };
@@ -521,7 +521,7 @@ impl Workspace {
         for (id, message) in news {
             if active {
                 self.announce_with_action(Tone::Info, message, Some(NoticeAction::OpenChat(id)));
-            } else if let Err(error) = self.native.notify(&id, "Möbius", &message) {
+            } else if let Err(error) = self.native.notify(&id, "möbius", &message) {
                 tracing::warn!(%error, "system notification not shown");
             }
         }

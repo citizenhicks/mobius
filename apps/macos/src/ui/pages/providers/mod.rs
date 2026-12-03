@@ -264,7 +264,7 @@ impl Workspace {
         )
         .child(
             EmptyState::new("hi.plugsConnected", "No provider yet")
-                .detail("Add a subscription or API provider so Bots have models to use.")
+                .detail("Add a subscription or API provider so bots have models to use.")
                 .action(add),
         )
     }

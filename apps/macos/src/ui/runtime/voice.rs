@@ -37,7 +37,7 @@ impl Workspace {
             Some(VoiceCapability::Ready { .. }) => None,
             Some(VoiceCapability::Unavailable { reason }) => Some(reason),
             Some(VoiceCapability::Off) | None => {
-                Some("Turn on Voice for this Bot and connect a provider with voice in Settings.")
+                Some("Turn on Voice for this bot and connect a provider with voice in Settings.")
             }
         }
     }

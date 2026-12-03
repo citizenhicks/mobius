@@ -201,7 +201,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.choose_attachments(window, cx)))
                 .into_any_element()
         } else {
-            let reason = "Connect to a gateway and select a Bot that accepts files.";
+            let reason = "Connect to a gateway and select a bot that accepts files.";
             unavailable("attach-unavailable", button, reason, cx)
         };
         self.morph_control("composer-lead-mark", control, "hi.plus")

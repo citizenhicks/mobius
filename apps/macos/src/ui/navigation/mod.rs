@@ -298,7 +298,7 @@ impl Workspace {
             self.chats_actions(cx)
         } else {
             vec![
-                toolbar_button("search", "Search Möbius · ⌘K", "hi.magnifyingGlass", cx)
+                toolbar_button("search", "Search möbius · ⌘K", "hi.magnifyingGlass", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.command_palette(window, cx)))
                     .into_any_element(),
             ]

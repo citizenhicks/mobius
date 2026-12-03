@@ -209,7 +209,7 @@ impl Workspace {
                 .cloned() // rules-allow: the dialog builder runs on every render and each Command owns its groups
                 .fold(
                     Command::new(&state)
-                        .placeholder("Search chats, Bots, providers and commands…")
+                        .placeholder("Search chats, bots, providers and commands…")
                         .bordered(false)
                         // Inside the dialog's hairline, so its fill keeps the dialog's corners.
                         .inner_corners(radius::TILE, inset::HAIRLINE)

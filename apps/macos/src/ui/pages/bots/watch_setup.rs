@@ -861,7 +861,7 @@ fn advanced_rules_row(
                         crate::ui::primitives::TextEdit::new("Receiver rules", settings.as_str())
                             .kind(crate::ui::primitives::EditKind::Multiline { min: 5, max: 12 })
                             .caption(
-                                "Set authentication, matching fields and the fields sent to the Bot.",
+                                "Set authentication, matching fields and the fields sent to the bot.",
                             ),
                         window,
                         cx,

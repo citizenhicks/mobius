@@ -111,7 +111,7 @@ impl Workspace {
         ];
         if !bot.built_in {
             actions.push(
-                MenuAction::new("Delete Bot…", "hi.trash", move |this, window, cx| {
+                MenuAction::new("Delete bot…", "hi.trash", move |this, window, cx| {
                     this.delete_bot(&delete, window, cx);
                 })
                 .disabled(!ready),
@@ -133,7 +133,7 @@ impl Workspace {
         );
         let config = bot.config.config.clone(); // rules-allow: the rename sends the configuration as it was when the dialog opened
         self.edit_text(
-            TextEdit::new("Rename Bot", &*bot.name).ok_label("Rename"),
+            TextEdit::new("Rename bot", &*bot.name).ok_label("Rename"),
             window,
             cx,
             move |this, name, _, cx| {
@@ -159,12 +159,12 @@ impl Workspace {
         };
         let (id, revision) = (Arc::clone(&bot.id), bot.config.revision);
         self.confirm_destructive(
-            "Delete this Bot and all its data?",
+            "Delete this bot and all its data?",
             format!(
                 "This permanently deletes every conversation, routine, and run history owned by @{}. Active work must finish first.",
                 bot.handle
             ),
-            "Delete Bot and All Data",
+            "Delete bot and All Data",
             window,
             cx,
             move |this, window, cx| {

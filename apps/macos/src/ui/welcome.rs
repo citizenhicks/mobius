@@ -45,7 +45,7 @@ const STEPS: [Step; 4] = [
         glyph: "hi.hardDrives",
         current_glyph: "hi.hardDrives",
         title: "Start on this Mac.",
-        body: "Your Mac runs a gateway that keeps your Bots and chats together. Have a gateway on another computer? You can pair it here.",
+        body: "Your Mac runs a gateway that keeps your bots and chats together. Have a gateway on another computer? You can pair it here.",
         scene: Scene::Gateway,
     },
     Step {
@@ -53,15 +53,15 @@ const STEPS: [Step; 4] = [
         glyph: "hi.plugsConnected",
         current_glyph: "hi.plugsConnected.fill",
         title: "Connect a provider.",
-        body: "A provider gives your Bot access to a model. In Providers, choose Add provider and follow the instructions for the service you use.",
+        body: "A provider gives your bot access to a model. In Providers, choose Add provider and follow the instructions for the service you use.",
         scene: Scene::Provider,
     },
     Step {
-        label: "Give your Bot a job",
+        label: "Give your bot a job",
         glyph: "bot.face.line",
         current_glyph: "bot.face",
-        title: "Give your Bot a job.",
-        body: "In Bots, choose New Bot. Give it a name and describe what you want it to do. In its settings, check the model and choose which tools it can use.",
+        title: "Give your bot a job.",
+        body: "In Bots, choose New bot. Give it a name and describe what you want it to do. In its settings, check the model and choose which tools it can use.",
         scene: Scene::Bot,
     },
     Step {
@@ -69,7 +69,7 @@ const STEPS: [Step; 4] = [
         glyph: "hi.note01",
         current_glyph: "hi.note01.fill",
         title: "Start your first chat.",
-        body: "Open New chat, choose your Bot and pick a folder. Try asking, “What’s in this folder, and where should I start?”",
+        body: "Open New chat, choose your bot and pick a folder. Try asking, “What’s in this folder, and where should I start?”",
         scene: Scene::Chat,
     },
 ];

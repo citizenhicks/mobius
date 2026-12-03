@@ -551,7 +551,7 @@ impl Workspace {
         self.shell.computer_setup_noticed = true;
         self.shell.notices.push((
             Tone::Warning,
-            "A Bot tried to use this Mac, but computer control isn’t set up. Click to finish setup."
+            "A bot tried to use this Mac, but computer control isn’t set up. Click to finish setup."
                 .to_owned(),
             Some(navigation::NoticeAction::ComputerSetup),
         ));

@@ -130,7 +130,7 @@ impl Workspace {
         let bot_name = if auto_bot {
             AUTO
         } else {
-            selected_bot.map_or("Choose Bot", |bot| bot.name.as_ref())
+            selected_bot.map_or("Choose bot", |bot| bot.name.as_ref())
         };
         let bot_glyph = match selected_bot {
             Some(bot) => BotFace::new(Accent::from(bot.tint).color(), bot.shape, glyph::INLINE)
@@ -138,7 +138,7 @@ impl Workspace {
             None => icon("bot.face", &p).size(glyph::INLINE).into_any_element(),
         };
         let bot = menu_row("draft-bot", bot_glyph, bot_name.to_owned(), auto_bot, &p)
-            .accessibility_label(format!("Choose Bot: {bot_name}"));
+            .accessibility_label(format!("Choose bot: {bot_name}"));
         #[cfg(feature = "snapshot")]
         let bot = bot.child(crate::ui::snapshot::probe("chat-draft-bot".into()));
         let auto_folder = self.draft_auto.contains(&RouteTarget::Workspace);
@@ -419,7 +419,7 @@ impl Workspace {
                 let reason = if self.client.link.is_ready() {
                     (!enabled).then(|| {
                         format!(
-                            "Turn on {} for this Bot to change this setting.",
+                            "Turn on {} for this bot to change this setting.",
                             feature.label
                         )
                     })

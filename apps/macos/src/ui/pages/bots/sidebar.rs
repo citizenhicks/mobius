@@ -14,7 +14,7 @@ impl Workspace {
     /// New Bot, then Bots by name; the selected Bot expands to its overview and settings.
     pub(in crate::ui) fn bots_list(&self, cx: &Context<Self>) -> AnyElement {
         let mut list = sidebar_list().child(
-            SidebarRow::new("new-bot", "New Bot")
+            SidebarRow::new("new-bot", "New bot")
                 .leading(Leading::glyph("hi.plus"))
                 .disabled(!self.client.link.is_ready())
                 .on_click(cx.listener(|this, _, window, cx| this.create_bot_dialog(window, cx))),

@@ -456,7 +456,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
             if let Some((target, text)) = last {
                 let author = this
                     .composer_bot()
-                    .map_or_else(|| "the Bot".to_owned(), |bot| bot.name.to_string());
+                    .map_or_else(|| "the bot".to_owned(), |bot| bot.name.to_string());
                 this.begin_reply(target, text, author, window, cx);
             }
         });

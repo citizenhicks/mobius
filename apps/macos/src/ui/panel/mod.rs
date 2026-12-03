@@ -394,7 +394,7 @@ impl Workspace {
                         bar.child(
                             toolbar_button(
                                 "bot-settings-back",
-                                "Back to Bot settings",
+                                "Back to bot settings",
                                 back_icon(cx),
                                 cx,
                             )

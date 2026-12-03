@@ -432,7 +432,7 @@ impl Workspace {
             div()
                 .typography(Type::Caption)
                 .text_color(p.muted)
-                .child("Files the Bot sends back show here.")
+                .child("Files the bot sends back show here.")
                 .into_any_element()
         });
         CardSection {

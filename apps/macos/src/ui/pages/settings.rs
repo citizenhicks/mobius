@@ -367,7 +367,7 @@ impl Workspace {
                     .child(
                         Row::new("tints-row", "Colours")
                             .subtitle(
-                                "Soft Nord hues, or brighter ones, for accents, providers and Bots.",
+                                "Soft Nord hues, or brighter ones, for accents, providers and bots.",
                             )
                             .control(self.tint_picker(cx)),
                     )

@@ -72,14 +72,14 @@ impl Workspace {
     /// Why the Bot's computer cannot open now.
     pub(in crate::ui) fn computer_unavailable_reason(&self) -> Option<&'static str> {
         if !self.client.link.is_ready() {
-            return Some("Connect to a gateway to see the Bot’s computer.");
+            return Some("Connect to a gateway to see the bot’s computer.");
         }
         if !self.active_session_ready() {
             return Some("Wait for the chat to open.");
         }
         (self.interactive_computer_view() == ComputerView::Unavailable
             && Self::agent_browser_origin().is_none())
-        .then_some("This Bot has no computer to show yet.")
+        .then_some("This bot has no computer to show yet.")
     }
 
     pub(in crate::ui) fn computer_title(&self) -> String {

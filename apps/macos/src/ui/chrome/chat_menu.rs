@@ -106,7 +106,7 @@ impl Workspace {
             chat_menu_trigger(
                 "chat-options",
                 if draft {
-                    "Choose AI Bot"
+                    "Choose AI bot"
                 } else {
                     "Chat options"
                 },
@@ -333,7 +333,7 @@ pub(in crate::ui) fn session_menu(
         let choices = reassign_choices(session_id, &facts);
         let reassign = WeakEntity::clone(view);
         let bot = Some(icon("bot.face.line", &palette(cx)));
-        menu = menu.submenu_with_icon(bot, "Reassign Bot", window, cx, move |menu, _, cx| {
+        menu = menu.submenu_with_icon(bot, "Reassign bot", window, cx, move |menu, _, cx| {
             request_menu(menu, &choices, &reassign, cx)
         });
     }

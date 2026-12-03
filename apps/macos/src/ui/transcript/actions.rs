@@ -88,7 +88,7 @@ impl Message {
                 _ => self
                     .preview_author
                     .as_deref()
-                    .unwrap_or("the Bot")
+                    .unwrap_or("the bot")
                     .to_owned(),
             },
             |(name, _, _)| name.to_string(),
