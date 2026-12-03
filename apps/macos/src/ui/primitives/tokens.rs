@@ -1,6 +1,7 @@
 //! The one spacing, inset, radius, glyph, height and width scale (`docs/DESIGN.md`).
-//! Values follow SwiftUI's MobiusSpace and MobiusStyle; a size that is not here is either
-//! derived from these or a documented one-off at its call site.
+//! Spacing steps and radii are shared with iOS (MobiusSpace, MobiusStyle); heights, widths
+//! and hairlines are the Mac's own. A size that is not here is either derived from these or
+//! a documented one-off at its call site.
 
 /// Every gap and padding is one of these steps (MobiusSpace): 8 by default, 16 only at a page
 /// edge, inside a card or popover, or around an outer container; 4 and 2 are optical nudges.
@@ -103,7 +104,7 @@ pub mod face {
     pub const FORM: Pixels = px(60.);
 }
 
-/// Control boxes and row heights: 20/26/30/36/44 (MobiusStyle rows and icon boxes).
+/// Control boxes and row heights: 20/26/30/32/36/44, the Mac's own hit targets.
 pub mod height {
     use gpui::{Pixels, px};
     /// Close and dismiss marks, counters and the gateway switcher.
@@ -141,8 +142,8 @@ pub mod width {
     pub const TRAFFIC_LIGHTS: Pixels = px(87.);
     pub const PAGE: Pixels = px(720.);
     pub const TRANSCRIPT: Pixels = px(736.);
-    /// The empty space a user bubble keeps on its leading side (SwiftUI Spacer).
-    pub const BUBBLE_INDENT: Pixels = px(42.);
+    /// The empty space a user bubble keeps on its leading side.
+    pub const BUBBLE_INDENT: Pixels = px(40.);
     /// A reply quote or fork label inside the transcript.
     pub const QUOTE: Pixels = px(420.);
     /// The composer floating over a full-width document.
@@ -151,7 +152,7 @@ pub mod width {
     pub const TOAST: Pixels = px(420.);
     /// Empty-state and hero prose.
     pub const NOTE: Pixels = px(360.);
-    pub const POPOVER: Pixels = px(300.);
+    pub const POPOVER: Pixels = px(320.);
     pub const DIALOG: Pixels = px(480.);
     /// Dialogs laid out as a settings form, such as a routine.
     pub const DIALOG_FORM: Pixels = px(520.);
