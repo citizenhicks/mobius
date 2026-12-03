@@ -78,9 +78,19 @@ fn opening_unmigratable_versions_never_rewrites_config() {
         if invalid {
             contents = contents.replacen("127.0.0.1:8741", "127.0.0.1:0", 1);
         }
+        if version != STORAGE {
+            contents.insert_str(0, "legacy_option = true\n");
+        }
         fs::write(&path, &contents).expect("write incompatible config");
 
-        ConfigStore::open(state).expect_err("config must be rejected");
+        let error = ConfigStore::open(state).expect_err("config must be rejected");
+        if version != STORAGE {
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("uses storage-{version}"))
+            );
+        }
 
         assert_eq!(fs::read_to_string(path).expect("read config"), contents);
     }

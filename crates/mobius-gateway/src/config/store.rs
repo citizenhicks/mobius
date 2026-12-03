@@ -236,6 +236,16 @@ impl ConfigStore {
             "gateway configuration",
         )?;
         let config: GatewayConfig = toml::from_slice(&contents).map_err(|error| {
+            // An older schema may contain fields the current decoder rejects.
+            #[derive(Deserialize)]
+            struct StorageHeader {
+                storage: u32,
+            }
+            if let Ok(header) = toml::from_slice::<StorageHeader>(&contents)
+                && let Err(mismatch) = super::validate_storage(header.storage)
+            {
+                return mismatch;
+            }
             Error::Invalid(format!(
                 "gateway configuration at {} could not be read; preserve the state directory and correct the configuration or follow the release upgrade instructions: {error}",
                 store.path.display()
