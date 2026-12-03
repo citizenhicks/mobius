@@ -1,87 +1,244 @@
-//! Give system Git smart HTTP over the same authenticated TLS connector as other outbound clients.
-use crate::Error;
-use hyper::body::Incoming;
-use hyper::header::{CONNECTION, HOST, HeaderValue};
+//! Give Git smart HTTP over the same authenticated TLS connector as other outbound clients.
+use crate::{Error, Result};
+use base64::Engine as _;
+use http_body_util::{Either, Empty};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{AUTHORIZATION, CONNECTION, HOST, HeaderValue, LOCATION, PROXY_AUTHORIZATION};
 use hyper::service::service_fn;
-use hyper::{Method, Request, Uri};
-use hyper_util::rt::TokioIo;
+use hyper::{Method, Request, Response, Uri};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use percent_encoding::percent_decode_str;
 use std::io;
+use std::sync::Mutex;
 use tokio::net::TcpListener;
 use url::{Position, Url};
 
-pub(super) async fn serve(listener: TcpListener, authority: &str, origin: &Url) -> Error {
-    // Smart HTTP uses sequential discovery and upload-pack requests on a shallow clone.
+const DISCOVERY: &str = "info/refs?service=git-upload-pack";
+
+pub(super) fn take_authorization(url: &mut Url) -> Result<Option<HeaderValue>> {
+    if url.username().is_empty() && url.password().is_none() {
+        return Ok(None);
+    }
+    let mut credentials = percent_decode_str(url.username()).collect::<Vec<_>>();
+    if credentials.contains(&b':') {
+        return Err(Error::Invalid(
+            "a Git HTTP username cannot contain a colon".into(),
+        ));
+    }
+    credentials.push(b':');
+    credentials.extend(percent_decode_str(url.password().unwrap_or_default()));
+    if credentials.iter().any(u8::is_ascii_control) {
+        return Err(Error::Invalid(
+            "invalid control character in Git credentials".into(),
+        ));
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
+    let mut header = HeaderValue::from_str(&format!("Basic {encoded}"))
+        .map_err(|error| Error::Invalid(format!("invalid Git authorization header: {error}")))?;
+    header.set_sensitive(true);
+    url.set_password(None)
+        .and_then(|()| url.set_username(""))
+        .map_err(|()| Error::Invalid("invalid Git URL".into()))?;
+    Ok(Some(header))
+}
+
+pub(super) async fn serve(
+    listener: TcpListener,
+    authority: &str,
+    origin: &Url,
+    authorization: Option<&HeaderValue>,
+) -> Error {
+    // Git sees only synthetic repository IDs. Each discovery redirect authorizes one
+    // new repository and each subsequent request opens its own verified TLS connection.
+    let repositories = Mutex::new(vec![origin.to_owned()]);
     loop {
-        let result = async {
-            let (local, _) = listener.accept().await?;
-            let service = service_fn(|mut request: Request<Incoming>| async move {
-                let path = request.uri().path_and_query().ok_or_else(invalid_request)?;
-                let git_path = path
-                    .as_str()
-                    .strip_prefix(origin.path().trim_end_matches('/'))
-                    .ok_or_else(invalid_request)?;
+        let (local, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(error) => return error.into(),
+        };
+        let service = service_fn(|mut request: Request<Incoming>| {
+            let repositories = &repositories;
+            async move {
                 if request
                     .uri()
                     .authority()
                     .map(hyper::http::uri::Authority::as_str)
                     != Some(authority)
-                    || !matches!(
-                        (request.method(), git_path),
-                        (&Method::GET, "/info/refs?service=git-upload-pack")
-                            | (&Method::POST, "/git-upload-pack")
-                    )
+                {
+                    return Response::builder()
+                        .status(404)
+                        .body(Either::Left(Empty::<Bytes>::new()))
+                        .map_err(io::Error::other);
+                }
+                let path = request.uri().path_and_query().ok_or_else(invalid_request)?;
+                let (index, command) = path
+                    .as_str()
+                    .strip_prefix('/')
+                    .and_then(|p| p.split_once('/'))
+                    .ok_or_else(invalid_request)?;
+                let discovery = request.method() == Method::GET && command == DISCOVERY;
+                if !(discovery
+                    || (request.method() == Method::POST && command == "git-upload-pack"))
                 {
                     return Err(invalid_request());
                 }
-                *request.uri_mut() = Uri::builder()
-                    .path_and_query(path.to_owned())
-                    .build()
+                let repository = repositories
+                    .lock()
+                    .map_err(|_invalid| invalid_request())?
+                    .get(
+                        index
+                            .parse::<usize>()
+                            .map_err(|_invalid| invalid_request())?,
+                    )
+                    .cloned() // rules-allow: the URL outlives the redirect table lock during network I/O
+                    .ok_or_else(invalid_request)?;
+                let target = Url::parse(&format!(
+                    "{}/{command}",
+                    repository.as_str().trim_end_matches('/')
+                ))
+                .map_err(io::Error::other)?;
+                *request.uri_mut() = target[Position::BeforePath..]
+                    .parse::<Uri>()
                     .map_err(io::Error::other)?;
-                request.headers_mut().insert(
+                let headers = request.headers_mut();
+                headers.insert(
                     HOST,
-                    HeaderValue::from_str(&origin[Position::BeforeHost..Position::AfterPort])
+                    HeaderValue::from_str(&repository[Position::BeforeHost..Position::AfterPort])
                         .map_err(io::Error::other)?,
                 );
-                request
-                    .headers_mut()
-                    .insert(CONNECTION, HeaderValue::from_static("close"));
-                request.headers_mut().remove("proxy-connection");
-                let host = origin
-                    .host_str()
-                    .ok_or_else(invalid_request)?
-                    .trim_matches(['[', ']']);
+                headers.insert(CONNECTION, HeaderValue::from_static("close"));
+                headers.remove("proxy-connection");
+                headers.remove(PROXY_AUTHORIZATION);
+                headers.remove(AUTHORIZATION);
+                if let Some(header) =
+                    authorization.filter(|_| repository.origin() == origin.origin())
+                {
+                    headers.insert(AUTHORIZATION, header.clone()); // rules-allow: the request owns its credential header
+                }
                 let remote = mobius::protocol::tls::external::connect_tls(
-                    host,
-                    origin.port().unwrap_or(443),
+                    repository
+                        .host_str()
+                        .ok_or_else(invalid_request)?
+                        .trim_matches(['[', ']']),
+                    repository.port().unwrap_or(443),
                 )
                 .await?;
                 let (mut sender, connection) =
                     hyper::client::conn::http1::handshake(TokioIo::new(remote))
                         .await
                         .map_err(io::Error::other)?;
-                // The body streams to Git. Closing the local client drops the response,
-                // and the deadline bounds a stalled upstream connection.
                 tokio::spawn(tokio::time::timeout(super::GIT_TIMEOUT, connection));
-                sender.send_request(request).await.map_err(io::Error::other)
-            });
-            hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(local), service)
-                .await
-                .map_err(|error| {
-                    Error::Invalid(format!("extension HTTPS transport failed: {error}"))
-                })
-        }
-        .await;
-        if let Err(error) = result {
-            return error;
+                let mut response = sender
+                    .send_request(request)
+                    .await
+                    .map_err(io::Error::other)?;
+                if response.status().is_redirection() {
+                    if !discovery {
+                        return Err(invalid_request());
+                    }
+                    let location = response
+                        .headers()
+                        .get(LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(invalid_request)?;
+                    let destination = discovery_redirect(&target, location)?;
+                    let mut repositories =
+                        repositories.lock().map_err(|_invalid| invalid_request())?;
+                    if repositories.len() > 5 || repositories.contains(&destination) {
+                        return Err(invalid_request());
+                    }
+                    let local = format!("http://{authority}/{}/{DISCOVERY}", repositories.len());
+                    repositories.push(destination);
+                    drop(repositories);
+                    response.headers_mut().insert(
+                        LOCATION,
+                        HeaderValue::from_str(&local).map_err(io::Error::other)?,
+                    );
+                }
+                Ok(response.map(Either::Right))
+            }
+        });
+        let connection = hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .timer(TokioTimer::new())
+            .header_read_timeout(std::time::Duration::from_secs(3))
+            .serve_connection(TokioIo::new(local), service)
+            .await;
+        if let Err(error) = connection
+            && error.is_user()
+        {
+            let cause = std::error::Error::source(&error)
+                .map_or_else(|| error.to_string(), ToString::to_string);
+            return Error::Invalid(format!("extension HTTPS transport failed: {cause}"));
         }
     }
+}
+
+fn discovery_redirect(current: &Url, location: &str) -> io::Result<Url> {
+    let mut next = current
+        .join(location)
+        .map_err(|_invalid| invalid_request())?;
+    if next.scheme() != "https"
+        || !next.username().is_empty()
+        || next.password().is_some()
+        || next.fragment().is_some()
+        || next.query() != Some("service=git-upload-pack")
+    {
+        return Err(invalid_request());
+    }
+    let base = next
+        .path()
+        .strip_suffix("/info/refs")
+        .ok_or_else(invalid_request)?
+        .to_owned();
+    next.set_path(&base);
+    next.set_query(None);
+    Ok(next)
 }
 
 fn invalid_request() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "expected a smart HTTP request for this Git origin",
+        "expected a smart HTTP request for this Git repository",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unrelated_requests_leave_the_clone_proxy_available() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            let origin = Url::parse("https://git.example/repo").unwrap();
+            serve(listener, "secret.invalid", &origin, None).await
+        });
+        for _ in 0..2 {
+            let mut peer = tokio::net::TcpStream::connect(address).await.unwrap();
+            peer.write_all(b"GET http://other.invalid/0/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: other.invalid\r\n\r\n").await.unwrap();
+            let mut response = String::new();
+            peer.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 404"));
+        }
+        serving.abort();
+    }
+
+    #[test]
+    fn only_https_smart_discovery_redirects_are_authorized() {
+        let current =
+            Url::parse("https://git.example/old/info/refs?service=git-upload-pack").unwrap();
+        let next = discovery_redirect(&current, "/new/info/refs?service=git-upload-pack").unwrap();
+        assert_eq!(next.as_str(), "https://git.example/new");
+        for location in [
+            "http://git.example/new/info/refs?service=git-upload-pack",
+            "https://name:secret@git.example/new/info/refs?service=git-upload-pack",
+            "/collector?service=git-upload-pack",
+            "/new/info/refs?service=git-receive-pack",
+        ] {
+            assert!(discovery_redirect(&current, location).is_err());
+        }
+    }
 }

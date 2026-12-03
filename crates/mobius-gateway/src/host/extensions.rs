@@ -30,14 +30,18 @@ impl GatewayHost {
         let id = Arc::clone(&staged.id);
         let result = self
             .mutate_extension(&id, |next, _| {
-                if next
-                    .installed_extensions
-                    .insert(staged.id, staged.installed)
-                    .is_some()
-                {
-                    return Err(invalid_config(Error::Invalid(format!(
-                        "extension `{id}` is already installed"
-                    ))));
+                if let Some(current) = next.installed_extensions.get_mut(&staged.id) {
+                    if !staged.authenticated || current.source != staged.installed.source {
+                        return Err(invalid_config(Error::Invalid(format!(
+                            "extension `{id}` is already installed"
+                        ))));
+                    }
+                    // Re-entering the same source with fresh credentials updates a private
+                    // repository without persisting a password or changing its provenance.
+                    current.replace_snapshot(staged.installed);
+                } else {
+                    next.installed_extensions
+                        .insert(staged.id, staged.installed);
                 }
                 Ok(())
             })

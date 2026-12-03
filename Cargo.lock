@@ -4953,6 +4953,7 @@ dependencies = [
  "image",
  "mobius",
  "nix 0.29.0",
+ "percent-encoding",
  "plist",
  "rcgen",
  "rusqlite",

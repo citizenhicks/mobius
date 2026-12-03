@@ -516,11 +516,15 @@ detach, reset another holder's inhibitor, or depend on telemetry requests for cl
 ## Extension sources
 
 Extension installs and updates require a smart HTTPS Git origin that negotiates the
-external TLS profile. Custom ports are supported. SSH sources already installed
-remain usable from their local snapshot. Fetching requires an HTTPS source.
-Embedded credentials, queries, fragments and unsafe refs are rejected. Git credential helpers
-and repository hooks remain disabled during installation. Extension hook execution
-retains its explicit authorization contract.
+external TLS profile. Private repositories can use HTTPS Basic credentials in the
+install URL. The gateway sends them only to the original HTTPS origin and strips them
+from the stored source. To update a private repository, install the same URL, ref
+and subdirectory again with fresh credentials. The ordinary Update action fetches
+the stored URL anonymously. The gateway follows up to five HTTPS smart-discovery
+redirects, verifying TLS on each connection. Queries and fragments on the install
+URL are rejected. Git credential helpers and repository hooks stay disabled during
+checkout. A changed snapshot requires fresh authorization for its extension hooks.
+Legacy SSH source records require a fresh HTTPS installation for this release.
 
 ## Environment reference
 
@@ -535,11 +539,10 @@ retains its explicit authorization contract.
 | `MOBIUS_GATEWAY_ACCESS_EXPIRES_AT` | Explicit access expiry, Unix seconds |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Default-endpoint provider credentials |
 | `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` | Other default-endpoint provider credentials |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy policy; installer and extension Git also forward lowercase variants |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | HTTP client and managed installer proxy policy, including lowercase variants. Extension Git connects directly to its HTTPS origin. |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Direct TLS and provider connections use ML-DSA-65 trust anchors from the PEM file in `SSL_CERT_FILE`. Download trust also supports PEM directory settings. |
 | `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `npm_config_cafile` | Node/npm installer CA settings |
 | `PLAYWRIGHT_DOWNLOAD_HOST`, `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST` | Browser distribution mirrors |
-| `SSH_AUTH_SOCK` | Native SSH agent for extension Git |
 | `HOME`, `USERPROFILE`, `PATH` | Native home/executable discovery |
 | `USER`, `USERNAME` | Optional local session display name |
 

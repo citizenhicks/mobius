@@ -72,6 +72,7 @@ impl InstalledExtension {
 }
 
 pub(crate) struct StagedExtension {
+    pub(crate) authenticated: bool,
     pub(crate) id: Arc<str>,
     pub(crate) installed: InstalledExtension,
     pub(crate) snapshot_created: bool,
@@ -139,13 +140,13 @@ impl ExtensionStore {
         reference: Option<&str>,
         subdirectory: Option<&str>,
     ) -> Result<StagedExtension> {
-        let (source, origin) = ExtensionSource::parse(url, reference, subdirectory)?;
+        let (source, authorization) = ExtensionSource::parse(url, reference, subdirectory)?;
         prepare_private_directory(&self.root)?;
         let staging = tempfile::Builder::new()
             .prefix("stage-")
             .tempdir_in(&self.root)?;
         let checkout = staging.path().join("checkout");
-        clone_source(&source, &origin, &checkout).await?;
+        clone_source(&source, authorization.as_ref(), &checkout).await?;
         let revision = git_revision(&checkout).await?;
         let selected = confined_checkout_path(&checkout, source.subdirectory.as_deref())?;
         let package = staging.path().join("package");
@@ -158,6 +159,7 @@ impl ExtensionStore {
         let id = extension_id(kind, &inspected.name);
         let (digest, created) = self.commit_snapshot(&package)?;
         Ok(StagedExtension {
+            authenticated: authorization.is_some(),
             id: id.into(),
             installed: InstalledExtension {
                 kind,
@@ -321,7 +323,10 @@ impl ExtensionSource {
         url: &str,
         reference: Option<&str>,
         subdirectory: Option<&str>,
-    ) -> Result<(Self, Url)> {
+    ) -> Result<(Self, Option<hyper::header::HeaderValue>)> {
+        if url.len() > MAX_EXTENSION_SOURCE_BYTES {
+            return Err(Error::Invalid("extension URL is too long".into()));
+        }
         let mut url = Url::parse(url.trim())
             .map_err(|error| Error::Invalid(format!("invalid extension URL: {error}")))?;
         let mut reference = reference
@@ -356,38 +361,29 @@ impl ExtensionSource {
                 "extension checkouts require a PQ-capable HTTPS Git origin".into(),
             ));
         }
+        let authorization = git_https::take_authorization(&mut url)?;
         let source = Self {
             url: url.as_str().trim_end_matches('/').into(),
             reference: reference.map(Into::into),
             subdirectory: subdirectory.map(Into::into),
         };
         source.validate(&url)?;
-        Ok((source, url))
+        Ok((source, authorization))
     }
 
     fn validate(&self, parsed: &Url) -> Result<()> {
         if self.url.len() > MAX_EXTENSION_SOURCE_BYTES || self.url.trim() != &*self.url {
             return Err(Error::Invalid("extension URL is invalid".into()));
         }
-        let ssh = parsed.scheme() == "ssh";
-        let invalid_username = if ssh {
-            parsed.username().starts_with('-')
-                || !parsed
-                    .username()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-        } else {
-            !parsed.username().is_empty()
-        };
-        if !matches!(parsed.scheme(), "https" | "ssh")
+        if parsed.scheme() != "https"
             || parsed.host_str().is_none_or(|host| host.starts_with('-'))
-            || invalid_username
+            || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
         {
             return Err(Error::Invalid(
-                "extension source must be an HTTPS or SSH Git URL without a password, query, or fragment".into(),
+                "stored extension source must be an HTTPS Git URL without credentials, query, or fragment".into(),
             ));
         }
         if self.reference.as_ref().is_some_and(|reference| {
@@ -526,7 +522,12 @@ fn lowercase_hex(value: &str, lengths: &[usize]) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-async fn clone_source(source: &ExtensionSource, origin: &Url, checkout: &Path) -> Result<()> {
+async fn clone_source(
+    source: &ExtensionSource,
+    authorization: Option<&hyper::header::HeaderValue>,
+    checkout: &Path,
+) -> Result<()> {
+    let origin = Url::parse(&source.url).map_err(|error| Error::Invalid(error.to_string()))?;
     // Git retains ownership of pack negotiation and checkout. Its sole network route
     // is a short-lived local HTTP proxy scoped to this origin and repository.
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
@@ -537,7 +538,7 @@ async fn clone_source(source: &ExtensionSource, origin: &Url, checkout: &Path) -
         .arg(format!("http.proxy=http://{}", listener.local_addr()?));
     command.args([
         "-c",
-        "http.followRedirects=false",
+        "http.followRedirects=initial",
         "-c",
         "http.version=HTTP/1.1",
         "clone",
@@ -551,16 +552,13 @@ async fn clone_source(source: &ExtensionSource, origin: &Url, checkout: &Path) -
     }
     command
         .arg("--")
-        .arg(format!(
-            "http://{authority}{}",
-            origin.path().trim_end_matches('/')
-        ))
+        .arg(format!("http://{authority}/0"))
         .arg(checkout);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let status = tokio::time::timeout(GIT_TIMEOUT, async {
         tokio::select! {
             status = command.status() => Ok(status?),
-            failure = git_https::serve(listener, &authority, origin) => Err(failure),
+            failure = git_https::serve(listener, &authority, &origin, authorization) => Err(failure),
         }
     })
     .await

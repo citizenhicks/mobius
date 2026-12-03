@@ -30,6 +30,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 mobius.workspace = true
+percent-encoding = "2"
 rusqlite.workspace = true
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 semver = "1"
