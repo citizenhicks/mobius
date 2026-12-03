@@ -323,7 +323,7 @@ HTTPS redirect and handles configured HTTP proxies. For the two lockfile-pinned
 Playwright tarballs at `https://registry.npmjs.org:443`, the gateway allows
 conventional TLS, trusts only public CAs, and refuses redirects. npm verifies
 the SHA-512 hash of each tarball before installation.
-Chromium uses its own network stack for browsing. [Tested endpoints](../../README.md#provider-compatibility)
+Chromium uses its own network stack for browsing. [Tested endpoints](ENCRYPTION.md#provider-compatibility)
 
 The installer executable search path contains the selected Node directory,
 `/usr/bin` and `/bin`. The child processes receive the temporary mirror address.
