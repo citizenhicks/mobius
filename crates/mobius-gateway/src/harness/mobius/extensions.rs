@@ -367,23 +367,34 @@ impl ExtensionSource {
             reference: reference.map(Into::into),
             subdirectory: subdirectory.map(Into::into),
         };
-        source.validate(&url)?;
+        source.validate_metadata(&url)?;
         Ok((source, authorization))
     }
 
-    fn validate(&self, parsed: &Url) -> Result<()> {
+    fn validate_metadata(&self, parsed: &Url) -> Result<()> {
         if self.url.len() > MAX_EXTENSION_SOURCE_BYTES || self.url.trim() != &*self.url {
             return Err(Error::Invalid("extension URL is invalid".into()));
         }
-        if parsed.scheme() != "https"
+        // Historic SSH origins identify installed snapshots. Every checkout still goes through
+        // parse(), which requires HTTPS before staging or updating an extension.
+        let valid_origin = match parsed.scheme() {
+            "https" => parsed.username().is_empty(),
+            "ssh" => {
+                !parsed.username().starts_with('-')
+                    && parsed.username().bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                    })
+            }
+            _ => false,
+        };
+        if !valid_origin
             || parsed.host_str().is_none_or(|host| host.starts_with('-'))
-            || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
         {
             return Err(Error::Invalid(
-                "stored extension source must be an HTTPS Git URL without credentials, query, or fragment".into(),
+                "invalid stored extension origin or credentials, query, or fragment".into(),
             ));
         }
         if self.reference.as_ref().is_some_and(|reference| {
@@ -455,7 +466,7 @@ pub(crate) fn validate_installed(installed: &BTreeMap<Arc<str>, InstalledExtensi
     for (id, extension) in installed {
         let url = Url::parse(&extension.source.url)
             .map_err(|error| Error::Invalid(format!("invalid stored extension URL: {error}")))?;
-        extension.source.validate(&url)?;
+        extension.source.validate_metadata(&url)?;
         if **id != *extension_id(extension.kind, &extension.name)
             || !valid_package_name(&extension.name)
         {

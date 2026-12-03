@@ -160,6 +160,16 @@ fn private_git_credentials_never_enter_stored_source() {
     assert!(authorization.is_sensitive());
     assert_eq!(authorization, "Basic b3duZXI6cEBzcyt3b3Jk");
     let parsed = Url::parse("ssh://git@git.example/team/repo.git").unwrap();
-    assert!(source.validate(&parsed).is_err());
+    let legacy = ExtensionSource {
+        url: parsed.as_str().into(),
+        ..source
+    };
+    legacy.validate_metadata(&parsed).unwrap();
+    for url in [
+        "ssh://git:password@git.example/team",
+        "ssh://-option@git.example/team",
+    ] {
+        assert!(legacy.validate_metadata(&Url::parse(url).unwrap()).is_err());
+    }
     assert!(ExtensionSource::parse(parsed.as_str(), None, None).is_err());
 }
