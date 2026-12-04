@@ -368,6 +368,13 @@ final class NativeCloud: NSObject {
     private func fail(_ error: Error) {
         let failure =
             error as? CloudFailure ?? CloudFailure("Couldn’t connect to möbius Cloud. Try again.")
+        let forgottenEndpoint: String? =
+            if failure.kind == .session {
+                (try? keychain.load()).map { config.gatewayEndpoint(for: $0.userID) }
+                    ?? status.gatewayEndpoint
+            } else {
+                nil
+            }
         if failure.kind == .session { try? keychain.remove() }
         update {
             if failure.kind == .session { $0 = CloudStatus() }
@@ -375,6 +382,9 @@ final class NativeCloud: NSObject {
             $0.stage = nil
             $0.errorKind = failure.kind
             $0.error = failure.message
+        }
+        if let forgottenEndpoint {
+            emit(.object(["type": .string("cloud_forget"), "endpoint": .string(forgottenEndpoint)]))
         }
     }
 

@@ -255,6 +255,25 @@ private func client(_ status: Int, _ body: String) -> CloudClient {
         })
 }
 
+@MainActor @Test func expiredSessionForgetsItsGateway() async throws {
+    let keychain = keychain()
+    defer { try? keychain.remove() }
+    try keychain.save(
+        CloudCredential(token: token, userID: UUID(uuidString: userID)!, expiresAt: .distantFuture))
+    var events: [JSONValue] = []
+    let cloud = NativeCloud(
+        config: config, client: client(401, "{}"), keychain: keychain, emit: { events.append($0) })
+    cloud.refresh()
+    await cloud.task?.value
+    #expect(try keychain.load() == nil && !cloud.status.signedIn)
+    #expect(cloud.status.errorKind == .session)
+    #expect(
+        events.contains {
+            $0["type"]?.stringValue == "cloud_forget"
+                && $0["endpoint"]?.stringValue == gatewayEndpoint
+        })
+}
+
 @MainActor @Test func signOutWithARejectedBearerStillForgetsTheGateway() async throws {
     let keychain = keychain()
     defer { try? keychain.remove() }
