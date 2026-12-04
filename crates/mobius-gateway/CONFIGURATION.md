@@ -340,7 +340,12 @@ and headed launch paths share the browser policy.
 
 `set-desktop --enabled true` enables the desktop. `[computer.desktop]` accepts
 `resolution` (default `[1365,768]`), `depth` (24), `display_start`/`display_end` (100–200)
-and `startup_timeout_seconds` (15). `[computer.desktop.tools]` selects `xauth`, `xvnc`,
+and `startup_timeout_seconds` (15). Set `socket_directory` to a dedicated absolute
+directory on a local filesystem that supports Unix sockets when desktop state is
+on a network or shared volume. Its parent must exist. The gateway creates the
+directory with mode 0700 and requires an existing directory to have the same mode
+and owner as the gateway user. The default socket is `desktop/rfb.sock` under the
+state directory. The browser profile is configured independently. `[computer.desktop.tools]` selects `xauth`, `xvnc`,
 `vncconfig` and `setpriv` by command/absolute path. Linux requires Bubblewrap, Chromium
 system libraries, TigerVNC, xauth and **setpriv (util-linux)**.
 
@@ -524,8 +529,9 @@ detach, reset another holder's inhibitor, or depend on telemetry requests for cl
 
 ## Extension sources
 
-Extension installs and updates require a smart HTTPS Git origin that negotiates the
-external TLS profile. Private repositories can use HTTPS Basic credentials in the
+Extension installs and updates use smart HTTPS Git. The Git operation at exactly
+`github.com:443` may use conventional TLS. Other Git origins must negotiate the
+external post-quantum profile, including redirect targets. Private repositories can use HTTPS Basic credentials in the
 install URL. The gateway sends them only to the original HTTPS origin and strips them
 from the stored source. To update a private repository, install the same URL, ref
 and subdirectory again with fresh credentials. The ordinary Update action fetches

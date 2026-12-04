@@ -320,7 +320,7 @@ pub(crate) async fn assemble(
     live_chats: Arc<dyn LiveChats>,
     host_access: crate::host::HostAccess,
 ) -> Result<BuiltAgent> {
-    let (workspace_path, execution, telemetry, tls, profile_directory) = {
+    let (workspace_path, execution, telemetry, tls, private_desktop_dirs) = {
         let config = crate::config::lock(&gateway)?;
         // The snapshot outlives the configuration lock.
         (
@@ -328,7 +328,10 @@ pub(crate) async fn assemble(
             config.execution.clone(), // rules-allow: snapshot taken under the configuration lock
             config.telemetry.clone(), // rules-allow: snapshot taken under the configuration lock
             config.tls.clone(),       // rules-allow: snapshot taken under the configuration lock
-            config.computer.browser.profile_directory.clone(), // rules-allow: snapshot taken under the configuration lock
+            [
+                config.computer.browser.profile_directory.clone(),
+                config.computer.desktop.socket_directory.clone(),
+            ], // rules-allow: snapshot taken under the configuration lock
         )
     };
     let models = Arc::clone(&prepared.models);
@@ -405,7 +408,10 @@ pub(crate) async fn assemble(
             .with_desktop(desktop)
             .with_remote_desktop(remote_desktop)
             .with_file_roots(
-                profile_directory.into_iter().chain(bearer_files),
+                private_desktop_dirs
+                    .into_iter()
+                    .flatten()
+                    .chain(bearer_files),
                 &attached_folders,
                 &read_roots,
             )?,

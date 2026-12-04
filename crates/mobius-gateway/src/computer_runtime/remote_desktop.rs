@@ -84,11 +84,47 @@ pub(crate) struct DesktopUse {
     remote: Arc<RemoteDesktop>,
 }
 
-pub(super) fn prepare_configured_profile(config: &ComputerConfig) -> Result<()> {
+pub(super) fn prepare_private_directories(config: &ComputerConfig) -> Result<()> {
     if let Some(path) = &config.browser.profile_directory {
         private_directory(path)?;
     }
+    if let Some(path) = &config.desktop.socket_directory {
+        prepare_socket_directory(path)?;
+    }
     Ok(())
+}
+
+fn desktop_socket(directory: &Path, config: &ComputerConfig) -> Result<PathBuf> {
+    let parent = if let Some(path) = &config.desktop.socket_directory {
+        prepare_socket_directory(path)?;
+        path
+    } else {
+        directory
+    };
+    Ok(parent.join("rfb.sock"))
+}
+
+/// A configured socket directory must already be private or be created privately.
+fn prepare_socket_directory(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let info = fs::symlink_metadata(path)?;
+            if info.is_dir()
+                && info.uid() == nix::unistd::geteuid().as_raw()
+                && info.mode() & 0o777 == 0o700
+            {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "desktop socket directory must be owned by the gateway with mode 0700".into(),
+                ))
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl RemoteDesktop {
@@ -666,7 +702,7 @@ impl Runtime {
             processes::clean_record(&directory.join(format!("{name}.json"))).await?;
         }
         let authority = directory.join("Xauthority");
-        let socket = directory.join("rfb.sock");
+        let socket = desktop_socket(&directory, config)?;
         clean_socket(&socket).await?;
         let mut children = Vec::new();
         let mut browser = None;
@@ -1120,6 +1156,9 @@ async fn start_display(
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(config.desktop.startup_timeout_seconds);
     while UnixStream::connect(socket).await.is_err() {
+        if let Some(display_server) = children.last_mut() {
+            display_server.check_running()?;
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(Error::Internal(
                 "virtual desktop did not become ready".into(),
