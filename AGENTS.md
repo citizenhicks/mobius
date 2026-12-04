@@ -4,6 +4,8 @@ möbius is a small framework whose shipped runtime has one headless composition
 root. Keep changes local to the module that owns the behavior; do not add adapter
 layers, parallel registries, or speculative extension points.
 
+Develop on `dev`, qualify release candidates on `test`, and promote stable releases on `main`. macOS distributes Nightly from a qualified RC and Production from a stable tag.
+
 ## Ownership
 
 | Path | Owns |
