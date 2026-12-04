@@ -26,6 +26,9 @@ struct CloudFailure: LocalizedError, Equatable {
         .session, "Your Cloud sign-in expired. Sign in again.")
     static let reauthenticationRequired = CloudFailure(
         "Sign in again to connect your gateway.")
+    static let accountMismatch = CloudFailure(
+        "That sign-in belongs to another Cloud account. To switch accounts, sign out first.")
+    static let subscriptionRequired = CloudFailure("An active Cloud subscription is required.")
     static let invalidAccount = CloudFailure("möbius Cloud returned invalid account information.")
     static let invalidGateway = CloudFailure("möbius Cloud returned an invalid gateway response.")
     static let invalidSignIn = CloudFailure("möbius Cloud returned an invalid sign-in response.")
@@ -497,6 +500,17 @@ final class CloudClient {
             if error.status == 403, error.code == "reauthentication_required" {
                 throw CloudFailure.reauthenticationRequired
             }
+            if path == "api/mobile/gateway" {
+                switch (error.status, error.error) {
+                case (409, "An active entitlement is required"):
+                    throw CloudFailure.subscriptionRequired
+                // Cloud refuses before it issues a grant, so the request can simply be repeated.
+                case (409, "Gateway is not ready"): throw CloudRetryAfter(seconds: 5)
+                case (429, _), (503, _):
+                    if let seconds = error.retryAfter { throw CloudRetryAfter(seconds: seconds) }
+                default: break
+                }
+            }
             throw error.status == 401 ? CloudFailure.expired : CloudFailure.unavailable
         }
     }
@@ -529,15 +543,26 @@ final class CloudClient {
             return response
         }
         guard (200..<300).contains(response.statusCode) else {
-            let code = try? JSONDecoder().decode(CloudErrorResponse.self, from: data).code
-            throw CloudHTTPError(status: response.statusCode, code: code)
+            let failure = try? JSONDecoder().decode(CloudErrorResponse.self, from: data)
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            throw CloudHTTPError(
+                status: response.statusCode, code: failure?.code, error: failure?.error,
+                retryAfter: retryAfter.flatMap { $0 > 0 ? $0 : nil })
         }
         return data
     }
 }
 
-private struct CloudErrorResponse: Decodable { let code: String? }
+private struct CloudErrorResponse: Decodable {
+    let code: String?
+    let error: String?
+}
 struct CloudHTTPError: Error {
     let status: Int
     var code: String? = nil
+    var error: String? = nil
+    var retryAfter: Int? = nil
 }
+
+/// Cloud asks for the same gateway request again after a wait: starting, busy or throttled.
+struct CloudRetryAfter: Error { let seconds: Int }

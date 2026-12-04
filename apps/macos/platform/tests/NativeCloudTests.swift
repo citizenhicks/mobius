@@ -241,8 +241,142 @@ private func client(_ status: Int, _ body: String) -> CloudClient {
     cloud.signOut()
     await cloud.task?.value
     #expect(try keychain.load() == credential)
-    #expect(cloud.status.error != nil)
+    #expect(cloud.status.error != nil && cloud.status.signOutFailed)
     #expect(!events.contains { $0["type"]?.stringValue == "cloud_forget" })
+
+    // Cloud stays unreachable, so the sign-in is forgotten on this Mac alone.
+    cloud.signOut(localOnly: true)
+    await cloud.task?.value
+    #expect(try keychain.load() == nil && cloud.status == CloudStatus())
+    #expect(
+        events.contains {
+            $0["type"]?.stringValue == "cloud_forget"
+                && $0["endpoint"]?.stringValue == gatewayEndpoint
+        })
+}
+
+@MainActor @Test func signOutWithARejectedBearerStillForgetsTheGateway() async throws {
+    let keychain = keychain()
+    defer { try? keychain.remove() }
+    try keychain.save(
+        CloudCredential(token: token, userID: UUID(uuidString: userID)!, expiresAt: .distantFuture))
+    var events: [JSONValue] = []
+    let cloud = NativeCloud(
+        config: config, client: client(401, "{}"), keychain: keychain, emit: { events.append($0) })
+    cloud.signOut()
+    await cloud.task?.value
+    #expect(try keychain.load() == nil && cloud.status == CloudStatus())
+    #expect(
+        events.contains {
+            $0["type"]?.stringValue == "cloud_forget"
+                && $0["endpoint"]?.stringValue == gatewayEndpoint
+        })
+}
+
+@MainActor @Test func reauthenticationAsAnotherAccountKeepsTheSavedSignInAndGateway() async throws {
+    let newToken = String(repeating: "b", count: 43)
+    let newUserID = "9c75115e-8650-44c6-b33d-255abcf830e7"
+    let keychain = keychain()
+    defer { try? keychain.remove() }
+    var saved = CloudCredential(
+        token: token, userID: UUID(uuidString: userID)!, expiresAt: .distantFuture)
+    saved.gatewayEndpoint = gatewayEndpoint
+    try keychain.save(saved)
+    var events: [JSONValue] = []
+    var revoked: [String] = []
+    let transport = CloudClient(
+        config: config,
+        transport: { request in
+            let body: String
+            switch request.url?.path {
+            case "/api/mobile/account":
+                body =
+                    #"{"userId":"\#(userID)","email":"saved@example.com","subscribed":false,"ageEligibility":{"eligible":true}}"#
+            case "/api/desktop/auth/exchange":
+                body =
+                    #"{"token":"\#(newToken)","userId":"\#(newUserID)","expiresAt":"2999-01-01T00:00:00Z"}"#
+            case "/api/mobile/sign-out":
+                revoked.append(request.value(forHTTPHeaderField: "Authorization") ?? "")
+                body = "{}"
+            default:
+                throw CloudFailure.unavailable
+            }
+            return (
+                Data(body.utf8),
+                HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
+        })
+    let cloud = NativeCloud(
+        config: config, client: transport, keychain: keychain, emit: { events.append($0) })
+    cloud.refresh()
+    await cloud.task?.value
+    #expect(cloud.status.signedIn)
+    cloud.completeSignIn(
+        url: URL(string: "app.mobius.desktop://auth/callback?state=\(token)&code=\(token)"),
+        error: nil,
+        authorization: CloudSignIn(
+            state: token, codeVerifier: token, callbackScheme: config.callbackScheme),
+        generation: 1)
+    await cloud.task?.value
+    try await waitUntil { !revoked.isEmpty }
+    #expect(revoked == ["Bearer \(newToken)"])
+    #expect(try keychain.load() == saved)
+    #expect(cloud.status.signedIn && cloud.status.error == CloudFailure.accountMismatch.message)
+    #expect(!events.contains { $0["type"]?.stringValue == "cloud_forget" })
+}
+
+@MainActor @Test func connectingWaitsOutRetryAfterAndNamesAMissingSubscription() async throws {
+    let keychain = keychain()
+    defer { try? keychain.remove() }
+    try keychain.save(
+        CloudCredential(token: token, userID: UUID(uuidString: userID)!, expiresAt: .distantFuture))
+    var grants = 0
+    var events: [JSONValue] = []
+    let transport = CloudClient(
+        config: config,
+        transport: { request in
+            var status = 200
+            var headers: [String: String] = [:]
+            let body: String
+            switch (request.url!.path, request.httpMethod) {
+            case ("/api/mobile/account", _):
+                body =
+                    #"{"userId":"\#(userID)","subscribed":true,"ageEligibility":{"eligible":true}}"#
+            case ("/api/mobile/gateway", "GET"):
+                body = #"{"status":"ready"}"#
+            case ("/api/mobile/gateway", _):
+                grants += 1
+                if grants == 3 {
+                    status = 409
+                    body = #"{"error":"An active entitlement is required"}"#
+                } else if grants == 1 {
+                    status = 503
+                    headers = ["Retry-After": "1"]
+                    body = #"{"error":"Gateway is temporarily unavailable","code":"gateway_starting"}"#
+                } else {
+                    body =
+                        #"{"endpoint":"\#(gatewayEndpoint)","pairingCode":"one-time-code","expiresAt":"2999-01-01T00:00:00Z"}"#
+                }
+            default:
+                throw CloudFailure.unavailable
+            }
+            return (
+                Data(body.utf8),
+                HTTPURLResponse(
+                    url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+            )
+        })
+    let cloud = NativeCloud(
+        config: config, client: transport, keychain: keychain, emit: { events.append($0) })
+    cloud.refresh(connect: true)
+    await cloud.task?.value
+    #expect(grants == 2 && cloud.status.error == nil)
+    #expect(events.contains { $0["type"]?.stringValue == "cloud_pairing" })
+
+    cloud.refresh(connect: true)
+    await cloud.task?.value
+    #expect(cloud.status.error == CloudFailure.subscriptionRequired.message)
 }
 
 @MainActor @Test func differentAccountReauthenticationForgetsOldGatewayEvenIfRevocationFails()

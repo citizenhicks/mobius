@@ -13,7 +13,7 @@ pub(in crate::ui) const SUBSCRIPTIONS: &str = "https://apps.apple.com/account/su
 /// What sets a plan apart, in words rather than machine specs.
 fn plan_summary(plan: &str) -> &'static str {
     if plan == "Cloud Plus" {
-        "A faster machine, more storage and 4× the AI usage"
+        "A faster machine, more storage and 3× the AI usage"
     } else {
         "A private gateway for everyday work"
     }
@@ -201,7 +201,21 @@ impl Workspace {
             let sign_out = toolbar_button("cloud-sign-out", "Sign out", "hi.lockOpen", cx)
                 .on_click(cx.listener(|this, _, _, _| this.cloud(CloudAction::SignOut)))
                 .into_any_element();
-            vec![sign_out, pair]
+            let mut actions = vec![sign_out];
+            // Cloud could not revoke the sign-in; this Mac can still forget it.
+            if status.sign_out_failed {
+                let local = toolbar_button(
+                    "cloud-sign-out-local",
+                    "Sign out on this Mac",
+                    "hi.laptopMinimal",
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, _| this.cloud(CloudAction::SignOutLocal)))
+                .into_any_element();
+                actions.push(local);
+            }
+            actions.push(pair);
+            actions
         } else {
             let mut actions = vec![pair];
             for (index, provider) in
@@ -245,7 +259,7 @@ impl Workspace {
             )
             .child(
                 Row::new("cloud-plans", "Plans")
-                    .subtitle("Cloud for everyday work, or Cloud Plus for a faster machine, more storage and 4× the AI usage."),
+                    .subtitle("Cloud for everyday work, or Cloud Plus for a faster machine, more storage and 3× the AI usage."),
             )
             .child(
                 Row::new("cloud-account", "Account")

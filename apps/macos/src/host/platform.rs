@@ -386,6 +386,8 @@ pub struct CloudStatus {
     /// The provider of the saved sign-in, e.g. "apple".
     pub provider: Option<String>,
     pub stage: Option<CloudStage>,
+    /// Cloud could not revoke the sign-in; signing out on this Mac alone is offered.
+    pub sign_out_failed: bool,
     pub error_kind: Option<CloudErrorKind>,
     pub error: Option<String>,
 }
@@ -425,6 +427,8 @@ pub enum CloudAction {
     Connect,
     SignOut,
     ConfirmAge,
+    /// Forgets the sign-in on this Mac without asking Cloud to revoke it.
+    SignOutLocal,
 }
 
 impl CloudAction {
@@ -435,6 +439,7 @@ impl CloudAction {
             Self::Connect => 2,
             Self::SignOut => 3,
             Self::ConfirmAge => 4,
+            Self::SignOutLocal => 5,
             Self::SignIn(provider) => 16 + provider,
         }
     }
