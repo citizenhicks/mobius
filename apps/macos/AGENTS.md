@@ -19,6 +19,10 @@ The gateway owns protocol and capability behavior; this client renders gateway r
 and never re-implements gateway rules. Platform views render presentation types rather
 than branching on middleware names.
 
+## Release channels
+
+A qualified `test` revision can ship as macOS Nightly with version `0.18.x-rc.N`. Use the violet edge ring and diagonal top-right NIGHTLY earmark. A promoted `main` revision ships as Production with version `0.18.x` and the original icon. The `dev` branch can produce `0.18.x-dev.N` development builds. The two distributed macOS channels are Nightly and Production.
+
 ## App-specific rules
 
 - The app is a member of the root Cargo workspace (excluded from `default-members`
