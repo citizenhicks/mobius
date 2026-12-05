@@ -1,4 +1,4 @@
-![möbius Nightly preview](assets/channels/nightly.png)
+![möbius Dev preview](assets/channels/dev.png)
 
 <h1 align="center">möbius</h1>
 
