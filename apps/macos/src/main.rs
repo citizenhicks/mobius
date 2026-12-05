@@ -82,7 +82,7 @@ fn open_workspace(cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(860.), px(600.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Möbius".into()),
+                title: Some("möbius".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(16.))),
             }),
@@ -97,7 +97,7 @@ fn open_workspace(cx: &mut App) {
             cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
         },
     ) {
-        eprintln!("Could not open Möbius: {error}");
+        eprintln!("Could not open möbius: {error}");
         cx.quit();
     }
 }

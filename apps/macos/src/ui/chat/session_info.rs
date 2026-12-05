@@ -432,7 +432,7 @@ impl Workspace {
             div()
                 .typography(Type::Caption)
                 .text_color(p.muted)
-                .child("Files the Bot sends back show here.")
+                .child("Files the bot sends back show here.")
                 .into_any_element()
         });
         CardSection {
@@ -679,7 +679,7 @@ impl Render for SectionDrag {
             }],
             None,
         );
-        let inset = space::L + px(1.);
+        let inset = space::L + inset::HAIRLINE;
         // Keep the lifted title just before the handle that the pointer grabbed.
         let tile = div()
             .absolute()

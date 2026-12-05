@@ -54,7 +54,7 @@
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
 +  quad.border_color.a *= motion.opacity;
-@@ -110,0 +111,121 @@
+@@ -110,0 +111,142 @@
 +// A `blob` background: a soft solid marched along the view axis and lit under one fixed
 +// light, with two eyes drawn on its surface so they turn with it.
 +float blob_smin(float a, float b, float k) {
@@ -76,8 +76,18 @@
 +  return length(float2(pow(pow(q.x, power) + pow(q.y, power), 1.0 / power), p.z)) - radius;
 +}
 +
++// An ellipsoid of radii `r` around `c`, its top leaned outward by `lean`.
++float blob_egg(float3 p, float3 c, float3 r, float lean) {
++  float3 q = p - c;
++  q.xy = float2(cos(lean) * q.x - sin(lean) * q.y, sin(lean) * q.x + cos(lean) * q.y);
++  float k0 = length(q / r), k1 = length(q / (r * r));
++  return k0 * (k0 - 1.0) / k1;
++}
++
 +float blob_body(float3 p, int shape) {
 +  p.z /= 0.75;
++  // Mirrored, so one ear draws both.
++  float3 m = float3(abs(p.x), p.y, p.z);
 +  switch (shape) {
 +    case 0: return length(p) - 0.8;
 +    case 1: return blob_dome(p, 3.25, 0.8);
@@ -93,6 +103,17 @@
 +        d = blob_smin(d, length(p - lobe) - 0.42, 0.24);
 +      }
 +      return d;
++    }
++    case 9:
++      return blob_smin(length(p - float3(0.0, -0.17, 0.0)) - 0.56,
++                       blob_egg(m, float3(0.54, 0.36, 0.0), float3(0.34, 0.34, 0.12), 0.0), 0.07);
++    case 10:
++      return blob_smin(length(p - float3(0.0, -0.27, 0.0)) - 0.6,
++                       blob_egg(m, float3(0.23, 0.48, 0.0), float3(0.25, 0.32, 0.22), 0.25), 0.03);
++    case 11: {
++      float d = blob_smin(length(p - float3(0.0, -0.12, 0.0)) - 0.6,
++                          blob_egg(m, float3(0.45, 0.38, 0.0), float3(0.22, 0.22, 0.157), 0.0), 0.12);
++      return blob_smin(d, length(p - float3(0.0, -0.34, 0.4)) - 0.26, 0.16);
 +    }
 +    default: {
 +      p.x -= clamp(p.x, -0.36, 0.36);

@@ -1,5 +1,24 @@
 use super::*;
 
+#[tokio::test]
+async fn configured_socket_directory_is_private_and_supports_connections() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("display");
+    let mut config = ComputerConfig::default();
+    config.desktop.socket_directory = Some(runtime.clone());
+    prepare_private_directories(&config).unwrap();
+    let socket = desktop_socket(root.path(), &config).unwrap();
+    assert_eq!(socket.parent(), Some(runtime.as_path()));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let (connected, accepted) = tokio::join!(UnixStream::connect(&socket), listener.accept());
+    connected.unwrap();
+    accepted.unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(prepare_private_directories(&config).is_err());
+}
+
 async fn sleeping_runtime(remote: &RemoteDesktop) -> u32 {
     let directory = remote.state_dir.join("desktop");
     fs::create_dir_all(directory.join("profile")).unwrap();

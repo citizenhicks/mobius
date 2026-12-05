@@ -146,3 +146,30 @@ fn snapshot_permissions_reject_symlinks_in_both_directions() {
         assert_eq!(fs::metadata(&target).unwrap().permissions(), before);
     }
 }
+
+#[test]
+fn private_git_credentials_never_enter_stored_source() {
+    let (source, authorization) = ExtensionSource::parse(
+        "https://owner:p%40ss%2Bword@git.example/team/repo.git",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(&*source.url, "https://git.example/team/repo.git");
+    let authorization = authorization.unwrap();
+    assert!(authorization.is_sensitive());
+    assert_eq!(authorization, "Basic b3duZXI6cEBzcyt3b3Jk");
+    let parsed = Url::parse("ssh://git@git.example/team/repo.git").unwrap();
+    let legacy = ExtensionSource {
+        url: parsed.as_str().into(),
+        ..source
+    };
+    legacy.validate_metadata(&parsed).unwrap();
+    for url in [
+        "ssh://git:password@git.example/team",
+        "ssh://-option@git.example/team",
+    ] {
+        assert!(legacy.validate_metadata(&Url::parse(url).unwrap()).is_err());
+    }
+    assert!(ExtensionSource::parse(parsed.as_str(), None, None).is_err());
+}

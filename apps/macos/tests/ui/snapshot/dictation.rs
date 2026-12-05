@@ -149,6 +149,15 @@ pub(super) async fn edit_endpoint(
     press("test:Dictation", cx)?;
     test_result("failed", view, cx).await?;
     capture(&dir.join("failed-test.png"), cx)?;
+    // The failed probe raises a toast over the first row of model cards.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while view.read_with(cx, |this, _| this.shell.toast.is_some())? {
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "Provider failure toast did not dismiss"
+        );
+        wait(cx.background_executor(), 100).await;
+    }
     back_to_grid(view, cx).await?;
     capture(&dir.join("failed-test-card.png"), cx)?;
     open_card(&instance, dictation, cx).await?;

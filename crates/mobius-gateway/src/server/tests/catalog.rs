@@ -169,3 +169,66 @@ async fn opened_replay(events: &mut GatewayEvents) -> (u64, usize, Option<usize>
         }
     }
 }
+
+#[tokio::test]
+async fn unsent_fork_reaches_connected_sidebar() {
+    use mobius::protocol::FrontendEvent;
+    let root = tempfile::tempdir().unwrap();
+    let (server, grant) = configured_test_server(root.path().join("state")).await;
+    let endpoint = format!("tcp://{}", server.listen_addr()).parse().unwrap();
+    let gateway = RunningGateway::start(server).await;
+    let (client, identity) = GatewayClient::pair(&endpoint, grant.code, "fork", PRESENT_CLIENT)
+        .await
+        .unwrap();
+    let (sender, mut events) = client.into_parts();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let parent = create_chat(&sender, &mut events, &workspace).await;
+    let (_, mut sidebar) =
+        GatewayClient::connect(&endpoint, identity.token.as_str(), PRESENT_CLIENT)
+            .await
+            .unwrap()
+            .into_parts();
+    let submit = |id: &str, op| ClientMessage::Submit {
+        session_id: parent.share(),
+        submission: Submission { id: id.into(), op },
+    };
+    sender
+        .send(submit("seed", user_message("fork here", Vec::new())))
+        .await
+        .unwrap();
+    wait_session_activity(&mut sidebar, &parent, SessionActivityState::Running).await;
+    wait_session_activity(&mut sidebar, &parent, SessionActivityState::Idle).await;
+    sender
+        .send(submit("picker", Op::command("sessions", "fork", "")))
+        .await
+        .unwrap();
+    let op = loop {
+        if let ServerMessage::AgentEvent { record, .. } = next_gateway_message(&mut events).await
+            && let EventMsg::Frontend(FrontendEvent::Picker { options, .. }) = &record.event.msg
+        {
+            break options
+                .iter()
+                .find(|option| option.label == "fork here")
+                .unwrap()
+                .op
+                .clone();
+        }
+    };
+    sender.send(submit("fork", op)).await.unwrap();
+    let fork = loop {
+        if let ServerMessage::AgentEvent { record, .. } = next_gateway_message(&mut events).await
+            && let EventMsg::Frontend(FrontendEvent::OpenSession { session_id }) = &record.event.msg
+        {
+            break session_id.share();
+        }
+    };
+    loop {
+        if let ServerMessage::SessionsChanged { sessions, .. } = next_gateway_message(&mut sidebar).await
+            && sessions.iter().any(|slot| matches!(slot, crate::wire::SessionSlot::Changed(row) if row.session_id == fork))
+        {
+            break;
+        }
+    }
+    gateway.shutdown().await;
+}

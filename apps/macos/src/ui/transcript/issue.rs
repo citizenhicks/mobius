@@ -3,7 +3,6 @@ use crate::ui::Workspace;
 use crate::ui::pages::SUBSCRIPTIONS;
 use crate::ui::primitives::icon_button;
 use crate::ui::primitives::{Shape as _, Type, Typography as _, height, space};
-use crate::ui::theme::mix;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -261,7 +260,7 @@ impl Workspace {
             .border_color(p.danger.opacity(0.25))
             .bg(p.danger.opacity(0.06))
             .typography(Type::Body)
-            .text_color(mix(p.danger, p.text, 0.15))
+            .text_color(p.danger_text)
             .whitespace_normal()
             .child(explanation.text)
             .child(

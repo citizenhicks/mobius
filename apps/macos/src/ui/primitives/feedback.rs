@@ -160,7 +160,12 @@ impl RenderOnce for Notice {
             .border_color(color.opacity(0.25))
             .bg(color.opacity(0.06))
             .typography(Type::Caption)
-            .text_color(mix(color, p.text, 0.15))
+            .text_color(match self.tone {
+                Tone::Info => mix(color, p.text, 0.15),
+                Tone::Success => p.signal_text,
+                Tone::Warning => p.warning_text,
+                Tone::Error => p.danger_text,
+            })
             .whitespace_normal()
             .child(self.title)
     }

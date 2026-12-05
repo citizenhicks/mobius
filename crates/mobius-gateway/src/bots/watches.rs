@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::Value;
-use sha2::Sha256;
 
 use super::events::{record_for_receiver, stable_id};
 use super::storage::BotStorage;
@@ -497,7 +496,7 @@ fn replay_receipt(
 
 // A receipt retains only a bounded fingerprint of the key-sorted payload.
 pub(crate) fn payload_digest(data: &Value) -> Result<[u8; 32]> {
-    use sha2::Digest as _;
+    use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, data)?;
     Ok(hash.finalize().into())

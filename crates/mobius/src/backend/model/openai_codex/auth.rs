@@ -359,7 +359,7 @@ async fn save_login_credential(path: PathBuf, credential: OAuthCredential) -> Re
 }
 
 fn http_client_with_settings(settings: &super::super::ModelTransportSettings) -> Result<Client> {
-    crate::backend::model::transport::cached_no_redirect_client(
+    crate::backend::model::transport::cached_model_client(
         None,
         None,
         Some(settings.oauth_request_timeout_ms),

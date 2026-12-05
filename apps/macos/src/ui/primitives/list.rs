@@ -8,7 +8,7 @@ use crate::ui::theme::Palette;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Div, ElementId, Hsla, Pixels, Role, SharedString,
-    StyledText, Window, div, px, relative, transparent_black,
+    StyledText, Window, div, relative, transparent_black,
 };
 use gpui_component::tooltip::Tooltip;
 use mobius_gateway::wire::BotShape;
@@ -540,7 +540,7 @@ impl RenderOnce for Row {
                     .tab_stop(true)
                     .border_1()
                     .border_color(transparent_black())
-                    .px(space::L - px(1.))
+                    .px(space::L - inset::HAIRLINE)
                     .hover(|style| style.bg(p.hover))
                     .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
                     .when(self.external, gpui::Styled::cursor_pointer)

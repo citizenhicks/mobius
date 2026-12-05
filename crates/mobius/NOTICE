@@ -65,5 +65,4 @@ trademarks remain with their respective owners.
 The macOS app in apps/macos includes third-party fonts, icon artwork and the noVNC
 viewer, listed with their licenses in apps/macos/assets/NOTICE, and the LiveKit WebRTC
 SDK, licensed as in apps/macos/platform/resources/WebRTC-LICENSE.txt. Its builds also
-download Chromium through CEF (BSD-style licenses) and Sparkle (MIT License), which
-ship under their own license terms.
+download Chromium through CEF under BSD-style licenses.

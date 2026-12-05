@@ -1,8 +1,7 @@
-use sha2::Digest;
-
 use super::bots::gateway_with_bot;
 use super::*;
 use crate::wire::{HarnessKind, MemoryRecord, WorkspaceInfo};
+use sha2::Digest as _;
 
 fn write_page(dir: &std::path::Path, name: &str, frontmatter: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
@@ -31,10 +30,7 @@ async fn memory_pages_list_with_their_project_bot_links_and_edit_by_id() {
             .unwrap()
             .as_bytes(),
     );
-    let scope = format!(
-        "s-{}",
-        format!("{digest:x}").chars().take(32).collect::<String>()
-    );
+    let scope = format!("s-{digest:.32x}");
     std::fs::create_dir_all(root.join(&scope)).unwrap();
     std::fs::write(root.join(&scope).join("_scope.json"), owner.to_string()).unwrap();
     write_page(

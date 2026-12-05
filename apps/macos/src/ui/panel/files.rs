@@ -27,7 +27,7 @@ impl Workspace {
 
     pub(in crate::ui) fn choose_file(&self, window: &Window, cx: &Context<Self>) {
         let owner = TabOwner::of(&self.page_tabs);
-        self.choose_paths("Open in Möbius", window, cx, move |this, paths, cx| {
+        self.choose_paths("Open in möbius", window, cx, move |this, paths, cx| {
             for path in paths {
                 let id = path.to_string_lossy().into_owned();
                 let title = path

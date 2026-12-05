@@ -274,7 +274,8 @@ pub fn gauge_button(
     .pill_corners()
 }
 
-/// Send, stop and dictate: 18 glyph on the accent fill in a 32 circle.
+/// Send, stop and dictate: 18 glyph on the vivid accent (the theme's info button) in a 32
+/// circle.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -292,7 +293,7 @@ pub fn primary_button(
 pub(crate) fn primary_control(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     Button::new(id)
-        .primary()
+        .info()
         .size(height::PRIMARY)
         .p_0()
         .pill_corners()
@@ -723,9 +724,10 @@ pub fn accent_tile_picker(
 }
 
 /// The ribbon's folded face: the accent lifted toward white, as `AccentTint.artworkTint`.
+/// White has nowhere lighter to go, so its fold steps darker than the ribbon instead.
 fn fold_tint(accent: Accent) -> Hsla {
     if accent == Accent::White {
-        return accent.color();
+        return crate::ui::theme::white_fold();
     }
     crate::ui::theme::mix(accent.color(), white(), 0.35)
 }
@@ -1050,9 +1052,11 @@ pub fn diff_count_labels(
     p: &Palette,
 ) -> [Div; 2] {
     [
-        div().text_color(p.signal).child(format!("{bound}+{added}")),
         div()
-            .text_color(p.danger)
+            .text_color(p.signal_text)
+            .child(format!("{bound}+{added}")),
+        div()
+            .text_color(p.danger_text)
             .child(format!("{bound}−{removed}")),
     ]
 }

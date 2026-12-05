@@ -151,19 +151,25 @@ async fn drain_stderr(mut stderr: impl AsyncRead + Unpin) {
     }
 }
 
+pub(crate) fn quick_hostname(host: &str) -> bool {
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .split_once('.')
+        .is_some_and(|(label, domain)| {
+            domain.eq_ignore_ascii_case("trycloudflare.com") && crate::hostnames::valid_label(label)
+        })
+}
+
 fn quick_endpoint(candidate: &str) -> Option<Endpoint> {
     let url = Url::parse(candidate).ok()?;
     let hostname = url.host_str()?;
-    let label = hostname.strip_suffix(".trycloudflare.com")?;
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
-        || label.is_empty()
-        || label.contains('.')
-        || !crate::hostnames::valid_label(label)
+        || !quick_hostname(hostname)
         || (candidate != format!("https://{hostname}")
             && candidate != format!("https://{hostname}/"))
     {
@@ -224,6 +230,7 @@ mod tests {
 
     #[test]
     fn quick_endpoint_rejects_untrusted_url_shapes() {
+        assert!(quick_hostname("bright-river.TRYCLOUDFLARE.COM."));
         for candidate in [
             "http://bright-river.trycloudflare.com",
             "https://eviltrycloudflare.com",

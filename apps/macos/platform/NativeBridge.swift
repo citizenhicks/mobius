@@ -46,7 +46,6 @@ final class NativeBridge: NSObject, UNUserNotificationCenterDelegate {
     lazy var cloud = CloudConfig.current.map { config in
         NativeCloud(config: config, emit: { [weak self] in self?.emit($0) })
     }
-    lazy var updates = NativeUpdates.live(emit: { [weak self] in self?.emit($0) })
 
     override private init() {
         super.init()

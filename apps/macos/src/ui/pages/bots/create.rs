@@ -75,7 +75,7 @@ fn preview(face: impl IntoElement, title: String, detail: String, muted: Hsla) -
                 div()
                     .typography(Type::Headline)
                     .truncate()
-                    .child(or(title, "Your Bot")),
+                    .child(or(title, "Your bot")),
             )
             .child(
                 div()

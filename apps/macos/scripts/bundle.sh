@@ -71,11 +71,9 @@ native_dir="$staging_dir/native"
 "$app_dir/scripts/build-native.sh" "$native_dir" "$core_dir"
 cp "$native_dir/libMobiusNative.dylib" "$app/Contents/Frameworks/"
 ditto "$native_dir/LiveKitWebRTC.framework" "$app/Contents/Frameworks/LiveKitWebRTC.framework"
-sparkle="$app/Contents/Frameworks/Sparkle.framework"
-ditto "$native_dir/Sparkle.framework" "$sparkle"
-# The XPC services exist for sandboxed hosts; this app installs through Autoupdate.
-rm -rf "$sparkle/XPCServices" "$sparkle/Versions/B/XPCServices"
-xcrun actool "$app_dir/platform/resources/AppIcon.icon" \
+bash "$app_dir/scripts/channel-art.sh" "$app_dir/platform/resources" "$native_dir/channel-art"
+cp "$native_dir/channel-art/ChannelAppearance.plist" "$app/Contents/Resources/"
+xcrun actool "$native_dir/channel-art/AppIcon.icon" \
     --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 \
     --target-device mac --app-icon AppIcon --output-partial-info-plist "$native_dir/icon-info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Merge '$native_dir/icon-info.plist'" "$app/Contents/Info.plist"
@@ -91,10 +89,6 @@ xattr -cr "$app"
 signing=(--force --sign "$identity")
 if [[ "$identity" != '-' ]]; then signing+=(--options runtime --timestamp); fi
 codesign "${signing[@]}" "$app/Contents/Frameworks/LiveKitWebRTC.framework"
-# Sign Sparkle's helpers inside out, as Sparkle documents for Developer ID.
-codesign "${signing[@]}" "$sparkle/Versions/B/Autoupdate"
-codesign "${signing[@]}" "$sparkle/Versions/B/Updater.app"
-codesign "${signing[@]}" "$sparkle"
 codesign "${signing[@]}" "$app/Contents/Frameworks/libMobiusNative.dylib"
 codesign "${signing[@]}" "$app/Contents/MacOS/cloudflared"
 # Chromium inside out: its libraries, the framework, then helpers. Renderers compile

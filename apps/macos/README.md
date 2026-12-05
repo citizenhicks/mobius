@@ -16,7 +16,7 @@ brew tap citizenhicks/mobius
 brew install --cask mobius-app
 ```
 
-It updates itself with Sparkle. It runs the local gateway by default and can pair with
+Settings → Version opens the promoted, notarized disk image for manual installation. It runs the local gateway by default and can pair with
 any other gateway with a one-time code, or sign in to möbius Cloud.
 
 Cloud endpoints and sign-in providers come from `platform/Info.plist`'s `MobiusCloud`
@@ -30,6 +30,15 @@ One to four unique providers are supported. `ageGate: null` skips Apple's age sh
 A build without either configuration has no Cloud sign-in. Changing the API URL
 requires a new sign-in; 0.17.7 also requires existing Cloud users to sign in once again
 because credentials are now isolated by the complete service URL.
+
+Cloud account HTTPS and gateway WSS require TLS 1.3, AES-256-GCM and either
+standalone ML-KEM-768 or X25519MLKEM768. Both exchanges accept a hostname-verified
+ML-DSA-65, RSA or ECDSA certificate. The bundled Cloud API at
+`https://mobius.thinkingsand.dev:443` and its matched hosted relay trust public
+CAs only. Custom origins also accept private roots from `SSL_CERT_FILE`.
+Account HTTP refuses redirects. The paired channel inside WSS requires standalone
+ML-KEM-768 and the pinned ML-DSA-65 identity. Browser
+sign-in runs in the system authentication session.
 
 ## Build and run
 
@@ -55,6 +64,8 @@ bundle carries the gateway, the native bridge, WebRTC, Chromium with its helper 
 and icons, and runs without a source checkout. The build links to a signed bundle under
 `~/Library/Caches`, outside Documents, so FileProvider cannot add metadata that breaks
 the signature.
+
+Packaged builds follow the same channels as iOS. The app icon and window edge use gold DEV on `dev` and violet NIGHTLY on `nightly`. A bundle from `main` uses the original icon. The packager generates both treatments from the same Icon Composer source.
 
 ## Browser and native control
 

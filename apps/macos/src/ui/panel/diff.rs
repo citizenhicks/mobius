@@ -510,14 +510,14 @@ fn file_label(file: &DiffFile, p: &Palette) -> Div {
                 .when(file.additions() > 0, |el| {
                     el.child(
                         div()
-                            .text_color(p.signal)
+                            .text_color(p.signal_text)
                             .child(format!("+{}", file.additions())),
                     )
                 })
                 .when(file.deletions() > 0, |el| {
                     el.child(
                         div()
-                            .text_color(p.danger)
+                            .text_color(p.danger_text)
                             .child(format!("−{}", file.deletions())),
                     )
                 }),

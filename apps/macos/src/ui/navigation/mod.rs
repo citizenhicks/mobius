@@ -14,7 +14,7 @@ pub(in crate::ui) use sidebar::sidebar_list;
 pub(super) use history::History;
 pub use menus::install_menus;
 pub(in crate::ui) use menus::{ActiveShortcuts, apply_shortcuts};
-pub(in crate::ui) use updates::{CheckForUpdates, UpdateUi};
+pub(in crate::ui) use updates::DownloadLatestDesktop;
 
 pub(super) use catalog::CatalogState;
 #[cfg(feature = "snapshot")]
@@ -57,7 +57,6 @@ pub(in crate::ui) struct ShellState {
     pub(in crate::ui) computer_setup_noticed: bool,
     /// The usage lines the menu bar item last showed.
     pub(in crate::ui) menu_bar_usage: Vec<String>,
-    pub(in crate::ui) updates: UpdateUi,
     /// The list and item whose rows showed last frame (`disclosed_item`).
     disclosed: (Section, Option<String>),
     /// Rows easing open or closed beneath their item.
@@ -91,7 +90,6 @@ impl ShellState {
             restored: false,
             computer_setup_noticed: false,
             menu_bar_usage: Vec::new(),
-            updates: UpdateUi::default(),
             disclosed: (Section::default(), None),
             disclosures: motion::Reveals::default(),
             recaps: recaps::RecapState::default(),
@@ -284,7 +282,7 @@ impl Workspace {
             )
             .child(self.rail_section(Section::Mobius, cx))
             .child(div().flex_1())
-            .child(self.update_rail_button(cx))
+            .child(self.whats_new_button(cx))
             .child(self.rail_section(Section::Events, cx))
             .child(self.rail_section(Section::Settings, cx))
             .into_any_element()
@@ -300,7 +298,7 @@ impl Workspace {
             self.chats_actions(cx)
         } else {
             vec![
-                toolbar_button("search", "Search Möbius · ⌘K", "hi.magnifyingGlass", cx)
+                toolbar_button("search", "Search möbius · ⌘K", "hi.magnifyingGlass", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.command_palette(window, cx)))
                     .into_any_element(),
             ]

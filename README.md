@@ -1,12 +1,9 @@
-<p align="center">
-  <img src="assets/MobiusMark.svg" width="14%" align="middle" alt="möbius logo">&nbsp;
-  <img src="assets/screenshots/macos-dark.png" width="82%" align="middle" alt="The möbius macOS app: a chat beside its diff, with other chats in the sidebar">
-</p>
+![möbius Nightly preview](assets/channels/nightly.png)
 
 <h1 align="center">möbius</h1>
 
 <p align="center"><strong>An open-source runtime for coding agents.</strong></p>
-<p align="center">A Rust framework, a gateway that runs your agents, a terminal client, and a native macOS app.<br>Run it on your own machine and pick up the same conversation from your Mac, terminal, iPhone, or iPad.</p>
+<p align="center">A Rust framework, a gateway that runs your agents, a terminal client, and a native macOS app.<br>Run it on your own machine and pick up the same conversation from your Mac or terminal.</p>
 
 <p align="center">
   <a href="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml"><img src="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml/badge.svg?branch=main" alt="Rust CI"></a>
@@ -19,7 +16,6 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#embed-the-framework">Embed</a> ·
   <a href="#work-on-this-repository">Contribute</a> ·
-  <a href="https://mobius.thinkingsand.dev/how">User guide</a> ·
   <a href="https://docs.rs/mobius/latest/mobius/">Rust API</a>
 </p>
 
@@ -31,8 +27,6 @@
 | [`mobius-gateway`](https://crates.io/crates/mobius-gateway) | `crates/mobius-gateway/` | The headless server that runs the agents: pairing, Bots, chats, and scheduled routines | You are hosting agents for one or more clients |
 | [`mobius-cli`](https://crates.io/crates/mobius-cli) | `crates/mobius-cli/` | The `mobius` terminal client, packaged with the `mobius-gateway` executable | You want to use möbius in a terminal |
 | `mobius-desktop` | [`apps/macos/`](apps/macos/) | The native macOS app (Rust and GPUI), shipped as a signed app, not on crates.io | You want to use möbius on a Mac |
-
-The iPhone and iPad app connects to the same gateway and is maintained separately.
 
 ## Benchmark
 
@@ -83,20 +77,22 @@ On Linux, sandboxed command execution requires **Bubblewrap**.
 mobius-gateway connect
 ```
 
-The gateway prints an address and a single-use pairing code. Enter them in the Apple app
-under **Use your own gateway**, or run the `mobius pair` command it prints on another
-terminal. By default this uses an account-free Cloudflare tunnel whose address changes
-when the gateway restarts. The [gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md)
+The gateway prints an address and a single-use pairing code. Run the printed
+`mobius pair` command in another terminal. Quick Connect uses an account-free
+Cloudflare tunnel whose address changes when the gateway restarts. The
+[gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md)
 covers stable addresses and direct TLS. Keep the gateway machine awake and reachable for
 remote access and scheduled work.
 
-The iPhone and iPad app is in TestFlight beta. If you would rather not host a gateway,
-[möbius Cloud](https://mobius.thinkingsand.dev/) runs this same gateway for you; it is in
-beta and optional.
-
 ## How it fits together
 
-<p align="center"><img src="assets/gateway.svg" width="640" alt="A message from the terminal reaches a bot on your gateway, goes to a model provider and back, runs a tool in the workspace, and the result streams to the Mac, terminal and iPhone at once."></p>
+```mermaid
+flowchart LR
+    cli[Terminal client] <--> gateway[Self-hosted gateway]
+    mac[macOS app] <--> gateway
+    gateway <--> model[Model provider]
+    gateway <--> workspace[Workspace files and tools]
+```
 
 The gateway is where files, commands, provider credentials, and agent sessions live.
 Clients send requests and render the same event stream, so work continues while the
@@ -104,7 +100,7 @@ gateway runs, even after you close a client.
 
 | Concept | What it means |
 | --- | --- |
-| **Gateway** | The runtime on your Mac, Linux machine, or cloud host. It serves all your paired clients. |
+| **Gateway** | The runtime on a Mac or Linux host you operate. It serves all your paired clients. |
 | **Bot** | A reusable agent profile: purpose, model, tools, instructions, and approval policy. |
 | **Chat** | A conversation with one Bot, a selected workspace, and its own durable transcript. |
 | **Routine** | A scheduled task owned by a Bot. Each run gets a fresh conversation. |
@@ -148,6 +144,8 @@ shipped composition root and the largest worked example.
 
 ## Work on this repository
 
+Local development starts on `dev`. See the [contribution branches](AGENTS.md#contribution-branches) for promotions, urgent fixes and how to bring them back.
+
 ```sh
 cargo run --locked -p mobius-cli --bin mobius   # build and run the terminal client
 just test                                       # every test in the workspace
@@ -180,11 +178,11 @@ and contributions are welcome.
 
 | Read | For |
 | --- | --- |
-| [User guide](https://mobius.thinkingsand.dev/how) | Setup, everyday workflows, Bots, and settings |
-| [Terminal manual](https://mobius.thinkingsand.dev/manual) | Command reference and manual pages |
 | [CLI guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-cli/README.md) | Installation, provider setup, and terminal controls |
 | [Gateway guide](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/README.md) | Hosting, pairing, sandbox policy, and computer control |
 | [Gateway configuration](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/CONFIGURATION.md) | Every `gateway.toml` setting and environment variable |
+| [Transport encryption](crates/mobius-gateway/ENCRYPTION.md) | Pairing security, TLS policy, tested provider hosts and verification commands |
+| [Gateway contracts](crates/mobius-gateway/CONTRACTS.md) | Wire and storage revisions, upgrade boundaries, rollback and reconnect behavior |
 | [Bots and context](https://github.com/citizenhicks/mobius/blob/main/crates/mobius-gateway/BOTS.md) | Chats, routines, subagents, and memory boundaries |
 | [Rust API](https://docs.rs/mobius/latest/mobius/) | The `mobius` crate |
 | [Privacy](https://github.com/citizenhicks/mobius/blob/main/PRIVACY.md) | What leaves your machine |

@@ -1,7 +1,6 @@
 use super::{
     Component, Error, MAX_WORKSPACE_DIRECTORY_NAME_BYTES, Path, PathBuf, Result, TlsConfig, env, fs,
 };
-use sha2::Digest as _;
 
 /// A canonical workspace directory checked against the gateway's private boundaries.
 #[derive(Debug)]
@@ -144,7 +143,8 @@ fn validate_workspace_boundaries(
 }
 
 pub(crate) fn workspace_id(path: &Path) -> String {
-    let digest = sha2::Sha256::digest(path.as_os_str().as_encoded_bytes());
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
     format!("path-v1:{digest:x}")
 }
 

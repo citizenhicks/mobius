@@ -217,9 +217,11 @@ impl ReadyPayload {
 /// A stable digest of one catalog value's wire form.
 #[must_use]
 pub fn content_revision(value: &impl Serialize) -> String {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
-    if let Err(error) = serde_json::to_writer(&mut hasher, value) {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    // Serde emits short fragments. Feed larger blocks into the digest while
+    // keeping memory bounded even when a session catalog is large.
+    if let Err(error) = serde_json::to_writer(std::io::BufWriter::new(&mut hasher), value) {
         tracing::warn!(%error, "catalog revision covers a partially serialized record");
     }
     // The first 16 digest bytes, as 32 hex digits.
@@ -969,11 +971,17 @@ pub enum BotShape {
     Cross,
     /// Selects the pill case.
     Pill,
+    /// Selects the mouse case: a head with two large flat ears.
+    Mouse,
+    /// Selects the rabbit case: a head with two upright ears.
+    Rabbit,
+    /// Selects the bear case: a head with two small ears and a muzzle.
+    Bear,
 }
 
 impl BotShape {
     /// Every shape, in the order pickers show them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Circle,
         Self::Squircle,
         Self::Triangle,
@@ -983,6 +991,9 @@ impl BotShape {
         Self::Flower,
         Self::Cross,
         Self::Pill,
+        Self::Mouse,
+        Self::Rabbit,
+        Self::Bear,
     ];
 }
 

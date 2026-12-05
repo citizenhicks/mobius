@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: desktop-release
@@ -23,6 +24,16 @@ jobs:
     name: Require verified release source
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Verify production contribution and README
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/check-lane.py tip main "$GITHUB_SHA"
+          python3 .github/check-lane.py verify-readme main
+          python3 .github/check-lane.py version main "${GITHUB_REF_NAME#mobius-desktop-v}"
       - name: Require successful core and desktop CI for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,6 +45,7 @@ jobs:
               --jq 'any(.[]; .conclusion == "success")' | grep -Fxq true
           done
   release:
+    environment: prod
     needs: quality
     name: Build, notarize and publish
     runs-on: macos-26
@@ -95,15 +107,13 @@ jobs:
           umask 077
           printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/mobius.provisionprofile"
-      - name: Build, notarize and sign the update
+      - name: Build, sign and notarize the disk image
         env:
           MOBIUS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           MOBIUS_PROVISIONING_PROFILE: ${{ runner.temp }}/mobius.provisionprofile
           MOBIUS_NOTARY_KEY: ${{ runner.temp }}/notary.p8
           MOBIUS_NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           MOBIUS_NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
-          MOBIUS_RELEASE_REPOSITORY: ${{ github.repository }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: apps/macos/scripts/release.sh
       - name: Retain available native debug symbols
         run: |
@@ -128,15 +138,13 @@ jobs:
           name: mobius-desktop
           path: apps/macos/dist/*
           if-no-files-found: error
-      # The archive is published before the feed, so the feed never names a missing file.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#mobius-desktop-v}"
           gh release create "$GITHUB_REF_NAME" "apps/macos/dist/mobius-desktop-$version.dmg" \
-            "apps/macos/dist/mobius-desktop-$version.dmg.sha256" "apps/macos/dist/mobius-desktop-$version.zip" \
-            "apps/macos/dist/mobius-desktop-$version.zip.sha256" apps/macos/dist/appcast.xml apps/macos/dist/release.json \
+            "apps/macos/dist/mobius-desktop-$version.dmg.sha256" apps/macos/dist/release.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "möbius for macOS $version" \
             --notes-file ".github/release-notes/${GITHUB_REF_NAME}.md" --prerelease --latest=false

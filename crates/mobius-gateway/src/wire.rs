@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::error::Error as WebSocketError;
 
 use crate::{Error, Result};
 
+pub(crate) use self::codec::validate_versions;
 pub use self::codec::{FrameReader, read_frame, validate_wire, write_frame};
 pub(crate) use self::codec::{
     SharedFrame, encode_bounded_frame, read_frame_with_limit, websocket_error, write_encoded,
@@ -36,7 +37,8 @@ pub(crate) use self::codec::{
 pub use self::harness::*;
 pub use self::memory::*;
 pub use self::messages::{
-    ClientFrame, ClientMessage, GatewayResponseError, ServerFrame, ServerMessage,
+    ClientFrame, ClientMessage, GatewayResponseError, ReplacementCredential, ServerFrame,
+    ServerMessage,
 };
 pub use self::receiver::*;
 pub use self::records::*;
@@ -111,5 +113,3 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) const WEBSOCKET_BRIDGE_BYTES: usize = 16 * 1024;

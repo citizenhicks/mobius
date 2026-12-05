@@ -46,7 +46,7 @@ impl Area {
 
     pub(super) fn menu(self) -> &'static str {
         match self {
-            Self::General => "Möbius",
+            Self::General => "möbius",
             Self::Navigation => "Go",
             other => other.label(),
         }
@@ -114,17 +114,17 @@ use Area::*;
 pub(in crate::ui) const SHORTCUTS: &[Shortcut] = &[
     entry(
         "check_updates",
-        "Check for Updates…",
+        "Download Latest Version…",
         General,
         None,
-        || Box::new(super::CheckForUpdates),
+        || Box::new(super::DownloadLatestDesktop),
     )
     .palette("hi.download01"),
     entry("settings", "Settings…", General, Some("cmd-,"), || {
         Box::new(OpenSettings)
     })
     .palette("hi.gear"),
-    entry("hide", "Hide Möbius", General, Some("cmd-h"), || {
+    entry("hide", "Hide möbius", General, Some("cmd-h"), || {
         Box::new(Hide)
     })
     .app_wide()
@@ -138,7 +138,7 @@ pub(in crate::ui) const SHORTCUTS: &[Shortcut] = &[
     )
     .app_wide(),
     entry("show_all", "Show All", General, None, || Box::new(ShowAll)).app_wide(),
-    entry("quit", "Quit Möbius", General, Some("cmd-q"), || {
+    entry("quit", "Quit möbius", General, Some("cmd-q"), || {
         Box::new(Quit)
     })
     .app_wide()

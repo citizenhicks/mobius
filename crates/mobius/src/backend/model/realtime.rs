@@ -278,14 +278,26 @@ impl RealtimeTransport {
         api_url: &str,
         settings: super::ModelTransportSettings,
     ) -> Result<Self> {
+        let calls_url = Url::parse(calls_url)
+            .map_err(|error| invalid(&format!("invalid voice calls endpoint: {error}")))?;
+        let api_url = Url::parse(api_url)
+            .map_err(|error| invalid(&format!("invalid voice sideband endpoint: {error}")))?;
+        if ![&calls_url, &api_url]
+            .into_iter()
+            .all(crate::protocol::tls::external::permits_http_url)
+        {
+            return Err(invalid("voice endpoints require HTTPS or loopback HTTP"));
+        }
         Ok(Self {
             api,
-            client: client(settings)?,
+            client: super::transport::cached_model_client(
+                Some(settings.voice_start_timeout_ms),
+                None,
+                None,
+            )?,
             auth,
-            calls_url: Url::parse(calls_url)
-                .map_err(|error| invalid(&format!("invalid voice calls endpoint: {error}")))?,
-            api_url: Url::parse(api_url)
-                .map_err(|error| invalid(&format!("invalid voice sideband endpoint: {error}")))?,
+            calls_url,
+            api_url,
             settings,
         })
     }
@@ -628,10 +640,6 @@ impl Drop for CallCleanup {
             });
         }
     }
-}
-
-fn client(settings: super::ModelTransportSettings) -> Result<Client> {
-    super::transport::cached_no_redirect_client(Some(settings.voice_start_timeout_ms), None, None)
 }
 
 fn validate_call_id(id: &str) -> Result<()> {

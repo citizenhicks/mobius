@@ -4,6 +4,7 @@ mod app_bridge;
 pub(crate) mod browser;
 pub mod config;
 pub(crate) mod desktop;
+mod mirror;
 pub(crate) mod remote_desktop;
 
 use crate::wire::ServerMessage;
@@ -17,11 +18,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mobius::backend::model::provider::{HttpCertificate, HttpResponse};
+use mobius::backend::model::provider::HttpResponse;
 use mobius::backend::sandbox::ProcessGroupGuard;
 use mobius::middleware::computer_control::{self, ComputerRuntime};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use crate::wire::MiddlewareConfig;
@@ -32,6 +33,7 @@ const WORKER: &str = include_str!("computer_runtime/worker.cjs");
 const DOCUMENTATION_FILE: &str = "computer-control.md";
 const DOCUMENTATION: &str = include_str!("computer_runtime/computer-control.md");
 const PACKAGE: &str = include_str!("computer_runtime/package.json");
+const INSTALLER_NETWORK: &str = include_str!("computer_runtime/installer-network.cjs");
 const LOCKFILE: &str = include_str!("computer_runtime/package-lock.json");
 const MAX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
 const ROOT_SANDBOX_ERROR: &str = "Chromium cannot run as root with its sandbox enabled; run the gateway as a non-root user or explicitly set computer.browser.sandbox = false.";
@@ -75,7 +77,7 @@ pub(crate) async fn prepare(
     settings: &MiddlewareConfig,
     config: &ComputerConfig,
 ) -> Result<Option<PreparedComputer>> {
-    remote_desktop::prepare_configured_profile(config)?;
+    remote_desktop::prepare_private_directories(config)?;
     if !settings.enabled(computer_control::MANIFEST.id) {
         return Ok(None);
     }
@@ -271,7 +273,7 @@ async fn install_node(path: &Path, config: &ComputerConfig) -> Result<()> {
         .arg("-C")
         .arg(&node_directory)
         .args(["--strip-components", "1"]);
-    run(extract, path, config).await?;
+    run(extract, path, config, None).await?;
     fs::remove_file(archive)?;
     fs::hard_link(node_directory.join("bin/node"), path.join("node"))?;
     Ok(())
@@ -316,22 +318,38 @@ async fn populate(path: &Path, config: &ComputerConfig) -> Result<()> {
         .validate_root_sandbox(nix::unistd::geteuid().is_root())?;
     install_node(path, config).await?;
     export_resources(path)?;
+    let guard = path.join(".installer-network.cjs");
+    fs::write(&guard, INSTALLER_NETWORK)?;
     if config.playwright_module.is_none() {
         let mut npm = npm_command(path, config)?;
         npm.args(["ci", "--ignore-scripts", "--no-fund", "--no-audit"]);
-        run(npm, path, config).await?;
+        run(
+            npm,
+            path,
+            config,
+            Some(&mirror::Mirror::open(config, mirror::InstallerKind::Npm).await?),
+        )
+        .await?;
+        fs::write(path.join("package-lock.json"), LOCKFILE)?;
     }
     if config.browser.executable.is_none() {
         let mut browser = Command::new(node_executable(path, config)?);
         browser
             .arg(playwright_module(path, config).join("cli.js"))
             .args(["install", "chromium"]);
-        run(browser, path, config).await?;
+        run(
+            browser,
+            path,
+            config,
+            Some(&mirror::Mirror::open(config, mirror::InstallerKind::Browser).await?),
+        )
+        .await?;
     }
+    fs::remove_file(guard)?;
     let mut verify = Command::new(node_executable(path, config)?);
     verify.args(["-e", "(async()=>{const o=JSON.parse(process.argv[1]); const {chromium}=require(o.playwright_module); const b=await chromium.launch({headless:true,chromiumSandbox:o.sandbox,args:o.arguments,...(o.executable?{executablePath:o.executable}:{})}); await b.close()})().catch(e=>{console.error(e.message);process.exitCode=1})"])
         .arg(serde_json::to_string(&worker_options(path, config)?)?);
-    run(verify, path, config).await?;
+    run(verify, path, config, None).await?;
     fs::remove_dir_all(path.join(".home"))?;
     fs::remove_dir_all(path.join(".tmp"))?;
     fs::remove_file(path.join("install.log"))?;
@@ -471,26 +489,33 @@ pub(crate) fn resource_roots(
     Ok(roots)
 }
 
+fn download_client(
+    config: &ComputerConfig,
+    ca_file: Option<&Path>,
+    npm_registry: Option<&url::Url>,
+) -> Result<mobius::backend::model::provider::HttpClient> {
+    let builder = if npm_registry.is_some_and(|url| url.as_str() == "https://registry.npmjs.org/") {
+        mobius::protocol::tls::external::compatible_public_http_client_builder()
+    } else {
+        mobius::protocol::tls::external::http_client_builder(ca_file)
+    };
+    builder
+        .map_err(|e| Error::Invalid(format!("computer download trust: {e}")))?
+        .https_only(true)
+        .referer(false)
+        .connect_timeout(Duration::from_secs(config.download_connect_timeout_seconds))
+        .timeout(Duration::from_secs(config.download_timeout_seconds))
+        .build()
+        .map_err(|error| Error::Internal(error.to_string()))
+}
+
 async fn download(
     url: &str,
     destination: &Path,
     checksum: &str,
     config: &ComputerConfig,
 ) -> Result<()> {
-    let mut client = mobius::backend::model::provider::http_client_builder()
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(config.download_connect_timeout_seconds))
-        .timeout(Duration::from_secs(config.download_timeout_seconds));
-    let ca_file =
-        config.ca_file.as_deref().map(Cow::Borrowed).or_else(|| {
-            std::env::var_os("SSL_CERT_FILE").map(|path| Cow::Owned(PathBuf::from(path)))
-        });
-    if let Some(path) = ca_file {
-        client = client.tls_certs_merge(ca_certificates(&path).await?);
-    }
-    let client = client
-        .build()
-        .map_err(|error| Error::Internal(error.to_string()))?;
+    let client = download_client(config, config.ca_file.as_deref(), None)?;
     let mut response = client
         .get(url)
         .send()
@@ -523,7 +548,12 @@ async fn download(
     Ok(())
 }
 
-async fn run(mut command: Command, path: &Path, config: &ComputerConfig) -> Result<()> {
+async fn run(
+    mut command: Command,
+    path: &Path,
+    config: &ComputerConfig,
+    mirror: Option<&mirror::Mirror>,
+) -> Result<()> {
     fs::create_dir_all(path.join(".home"))?;
     fs::create_dir_all(path.join(".tmp"))?;
     command
@@ -542,15 +572,19 @@ async fn run(mut command: Command, path: &Path, config: &ComputerConfig) -> Resu
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(File::create(path.join("install.log"))?);
-    forward_installer_environment(&mut command, |name| std::env::var_os(name));
-    if let Some(path) = &config.ca_file {
-        command
-            .env("SSL_CERT_FILE", path)
-            .env("NODE_EXTRA_CA_CERTS", path)
-            .env("npm_config_cafile", path);
+    if let Some(mirror) = mirror {
+        mirror.configure(&mut command, path).await?;
     }
     let (mut child, _group) = ProcessGroupGuard::spawn(&mut command)?;
-    if !child.wait().await?.success() {
+    let status = if let Some(mirror) = mirror {
+        tokio::select! {
+            status = child.wait() => status?,
+            result = mirror.serve() => return result,
+        }
+    } else {
+        child.wait().await?
+    };
+    if !status.success() {
         // npm/download errors can contain authenticated proxy URLs. Keep them
         // inside the private installation directory rather than returning them to a client.
         return Err(Error::Internal("runtime installer failed".into()));
@@ -570,56 +604,6 @@ fn installer_path(path: &Path, config: &ComputerConfig) -> Result<OsString> {
     // standard system tools, never the gateway's ambient executable search path.
     std::env::join_paths([directory, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
         .map_err(|error| Error::Internal(error.to_string()))
-}
-
-fn forward_installer_environment(command: &mut Command, get: impl Fn(&str) -> Option<OsString>) {
-    crate::process_environment::forward_network_environment(command, &get);
-    for name in [
-        "NODE_EXTRA_CA_CERTS",
-        "NODE_USE_SYSTEM_CA",
-        "npm_config_cafile",
-        "NPM_CONFIG_CAFILE",
-        "PLAYWRIGHT_DOWNLOAD_HOST",
-        "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST",
-    ] {
-        if let Some(value) = get(name) {
-            command.env(name, value);
-        }
-    }
-    // Node/npm use their own CA setting rather than OpenSSL's SSL_CERT_FILE.
-    if get("NODE_EXTRA_CA_CERTS").is_none()
-        && let Some(value) = get("SSL_CERT_FILE")
-    {
-        command.env("NODE_EXTRA_CA_CERTS", value);
-    }
-}
-
-async fn ca_certificates(path: &Path) -> Result<Vec<HttpCertificate>> {
-    const MAX_CA_BYTES: usize = 1024 * 1024;
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take(
-            u64::try_from(MAX_CA_BYTES.saturating_add(1)).map_err(|error| {
-                Error::Internal(format!("computer CA limit is not representable: {error}"))
-            })?,
-        )
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > MAX_CA_BYTES {
-        return Err(Error::Invalid(
-            "computer CA bundle exceeds its size limit".into(),
-        ));
-    }
-    let certificates = HttpCertificate::from_pem_bundle(&bytes).map_err(|error| {
-        Error::Invalid(format!("invalid computer CA certificate bundle: {error}"))
-    })?;
-    if certificates.is_empty() {
-        return Err(Error::Invalid(
-            "computer CA bundle contains no certificates".into(),
-        ));
-    }
-    Ok(certificates)
 }
 
 #[cfg(test)]

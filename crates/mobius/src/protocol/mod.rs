@@ -33,6 +33,7 @@ mod diff;
 mod events;
 mod frontend;
 mod replay;
+pub mod tls;
 mod ui;
 
 pub use self::diff::{UnifiedDiffCounts, unified_diff_files};

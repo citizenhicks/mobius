@@ -1,6 +1,6 @@
 use super::super::telemetry::cancellation_reason;
 use super::{ActiveRoutine, HostState, MessageTarget};
-use crate::host::catalog::{activity_catalog, update_session_activity};
+use crate::host::catalog::{activity_catalog, gateway_catalog, update_session_activity};
 use crate::host::git::{status as git_status, switch_branch as switch_workspace_branch};
 use crate::host::rejection::{Rejection, internal};
 use crate::host::replay::{
@@ -100,6 +100,14 @@ impl HostState {
             self.broadcast_sessions()
                 .await
                 .map_err(|rejection| Error::Internal(rejection.message.to_string()))?;
+        } else if matches!(
+            event.msg,
+            EventMsg::Frontend(FrontendEvent::OpenSession { .. })
+        ) {
+            // A manual fork is durable before this event and has no turn activity of its own.
+            let (sessions, approvals) =
+                gateway_catalog(&self.checkpoints, &self.activities).await?;
+            crate::host::send_catalog(&self.gateway_events, sessions, approvals);
         }
 
         self.settle_idle().await;

@@ -225,7 +225,7 @@ struct HttpClientKey {
 
 const MAX_CACHED_HTTP_CLIENTS: usize = 16;
 
-pub(super) fn cached_no_redirect_client(
+pub(super) fn cached_model_client(
     connect_timeout_ms: Option<u64>,
     read_timeout_ms: Option<u64>,
     request_timeout_ms: Option<u64>,
@@ -247,9 +247,7 @@ pub(super) fn cached_no_redirect_client(
     {
         return Ok(Client::clone(client)); // rules-allow: reqwest::Client shares its pooled transport via Arc
     }
-    // Provider credentials and account headers must never follow redirects.
-    let mut builder = crate::backend::model::provider::http_client_builder()
-        .redirect(reqwest::redirect::Policy::none());
+    let mut builder = super::provider::http_client_builder()?;
     if let Some(ms) = connect_timeout_ms {
         builder = builder.connect_timeout(Duration::from_millis(ms));
     }
@@ -276,7 +274,7 @@ impl ModelTransportSettings {
     /// # Errors
     /// Returns HTTP client construction errors.
     pub fn streaming_client(&self) -> Result<Client> {
-        cached_no_redirect_client(
+        cached_model_client(
             Some(self.http_connect_timeout_ms),
             Some(self.http_idle_timeout_ms),
             None,
@@ -409,6 +407,22 @@ pub(super) fn request_error(error: reqwest::Error, provider: &str) -> Error {
     }
     let mut source = error.source();
     while let Some(cause) = source {
+        if let Some(rustls::Error::InvalidCertificate(reason)) =
+            cause.downcast_ref::<rustls::Error>()
+        {
+            use rustls::CertificateError;
+            let message = match reason {
+                CertificateError::UnknownIssuer => {
+                    "certificate issuer is untrusted; check the gateway's CA bundle"
+                }
+                CertificateError::NotValidForName
+                | CertificateError::NotValidForNameContext { .. } => {
+                    "certificate does not match the provider hostname"
+                }
+                _ => "certificate verification failed; check the provider certificate",
+            };
+            return ProviderError::new(format!("{provider} TLS {message}")).into();
+        }
         if let Some(io) = cause.downcast_ref::<std::io::Error>()
             && matches!(
                 io.kind(),
@@ -429,7 +443,14 @@ pub(super) fn request_error(error: reqwest::Error, provider: &str) -> Error {
             ))
             .into();
         }
-        source = cause.source();
+        // io::Error::source() delegates to its payload and can skip the TLS error itself.
+        source = match cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
     }
     // ponytail: disconnects without an I/O cause stay terminal; add typed protocol checks if needed.
     Error::Http(error.without_url())
@@ -638,7 +659,7 @@ where
         let config = WebSocketConfig::default()
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
-        let attempt = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+        let attempt = crate::protocol::tls::external::connect_model_websocket(request, config);
         let result = if let Some(limit) = connect_timeout {
             let Ok(result) = tokio::time::timeout(limit, attempt).await else {
                 return Err(WebSocketConnectError::TimedOut);

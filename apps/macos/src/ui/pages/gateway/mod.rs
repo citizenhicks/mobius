@@ -63,7 +63,7 @@ impl Workspace {
             GatewayPage::Routing => self.routing_page(window, cx),
             GatewayPage::Dictation => self.dictation_page(cx),
             GatewayPage::GitHub => self.github_page(cx),
-            GatewayPage::Ssh => self.ssh_page(cx),
+            GatewayPage::Ssh => self.ssh_page(),
         }
     }
 }
@@ -140,8 +140,8 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         match page {
             GatewayPage::Machine(gateway) => self.machine_actions(gateway, cx),
-            GatewayPage::Ssh => vec![self.create_ssh_identity_button(cx)],
-            GatewayPage::Devices
+            GatewayPage::Ssh
+            | GatewayPage::Devices
             | GatewayPage::GitHub
             | GatewayPage::Routing
             | GatewayPage::Dictation => Vec::new(),

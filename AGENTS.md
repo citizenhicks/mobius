@@ -4,7 +4,17 @@ möbius is a small framework whose shipped runtime has one headless composition
 root. Keep changes local to the module that owns the behavior; do not add adapter
 layers, parallel registries, or speculative extension points.
 
-Develop on `dev`, qualify release candidates on `test`, and promote stable releases on `main`. macOS distributes Nightly from a qualified RC and Production from a stable tag.
+## Contribution branches
+
+**Do all routine local development on `dev`.** Features, refactors and ordinary bug fixes land there first. Qualify a candidate by promoting `dev` → `nightly`. Promote the tested candidate from `nightly` → `main` for production.
+
+**CI runs locally on Dev.** Run the affected Rust tests with `just test`, and run `just rules` and `just complexity`. Use the macOS app’s README checks for native changes. Run `python3 .github/test-lanes.py` for contribution-policy changes. GitHub Actions runs the applicable suites on PRs targeting `nightly` or `main`. The merge audit checks provenance. Manual release qualification runs the full suite for its destination.
+
+Run **Prepare contribution** from the source branch and select the destination, or run `bash .github/prepare-contribution.sh <destination>` with your GitHub CLI login. It opens a PR containing the selected revision and the destination README header. CI verifies the header is the only adjustment.
+
+**Urgent exception.** For a hotfix or critical security fix, start a `hotfix/…` or `security/…` branch at the affected destination. A maintainer labels the PR `urgent-fix` and targets `nightly` or `main` directly. Include the impact and regression evidence. The destination's checks and release approval still apply. Use a merge commit for promotions and backmerges. An urgent-fix PR can also use a squash merge.
+
+**Bring the fix back.** After a production hotfix, merge `main` → `nightly`, then `nightly` → `dev`. After a Nightly-only hotfix, merge `nightly` → `dev`. Preserve merge ancestry so CI can verify that the next promotion contains the fix. Resume local work on `dev`.
 
 ## Ownership
 
@@ -79,7 +89,7 @@ module.
   copy that remains unavoidable. Tests may clone.
 - Add the smallest behavior-focused test that would catch the change. Only write a test if it would actually fail when the code is broken in a way that matters. Everything else is slop.
 - Assign Wire and Storage contract numbers only at release preparation. Follow the
-  [gateway release contract rules](crates/mobius-gateway/README.md#release-contracts).
+  [gateway release contract rules](crates/mobius-gateway/CONTRACTS.md).
 - Do not add compatibility code. This project has no legacy contract: no old
   names, aliases, dual reads or writes, fallback state discovery, or migrations.
 

@@ -305,14 +305,18 @@ impl Telemetry {
             config: RwLock::new(Arc::new(config.clone())), // rules-allow: the live copy is shared with deliveries apart from the durable configuration
             state_dir: state_dir.to_path_buf(),
             // One connection pool and root store for the gateway's lifetime.
-            client: mobius::backend::model::provider::http_client_builder()
-                .redirect(HttpRedirectPolicy::none())
-                .timeout(Duration::from_secs(config.policy.request_timeout_seconds))
-                .build()
-                .map_err(|error| {
-                    Error::Internal(format!(
-                        "telemetry HTTP client initialization failed: {error}"
-                    ))
+            client: mobius::protocol::tls::external::http_client_builder(None)
+                .map_err(|e| Error::Internal(e.to_string()))
+                .and_then(|builder| {
+                    builder
+                        .redirect(HttpRedirectPolicy::none())
+                        .timeout(Duration::from_secs(config.policy.request_timeout_seconds))
+                        .build()
+                        .map_err(|error| {
+                            Error::Internal(format!(
+                                "telemetry HTTP client initialization failed: {error}"
+                            ))
+                        })
                 }),
             statuses: Mutex::new(
                 config

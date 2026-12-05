@@ -7,30 +7,27 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
-use rustls::ClientConfig;
-use rustls::RootCertStore;
+use mobius::protocol::tls::external::TrustRoots;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
 use tokio_tungstenite::tungstenite::http::uri::Authority;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::wire::read_frame_with_limit;
 use crate::wire::{
     CatalogHint, ClientCapabilities, ClientFrame, ClientMessage, FrameReader,
-    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_wire,
+    MAX_PRE_AUTH_FRAME_BYTES, ServerFrame, ServerMessage, read_frame, validate_versions,
     websocket_error, write_frame,
 };
 use crate::{Error, Result};
 
 const DEFAULT_ENDPOINT: &str = "tcp://127.0.0.1:8741";
-use crate::wire::WEBSOCKET_BRIDGE_BYTES;
+
 /// Maximum number of frames a focused client flow may temporarily defer.
 pub const MAX_PENDING_FRAMES: usize = 1024;
 
@@ -39,6 +36,8 @@ impl<T> Transport for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 
 type BoxedTransport = Box<dyn Transport>;
 
+const GATEWAY_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Validated plaintext-loopback, authenticated-root TLS, or WSS endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -46,6 +45,7 @@ pub struct Endpoint {
     host: String,
     port: u16,
     websocket_authorization: Option<HeaderValue>,
+    relay_roots: TrustRoots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +141,20 @@ impl Endpoint {
         matches!(self.security, Security::WebSocketTls)
     }
 
+    /// Requires public CA roots for a known hosted WSS relay. The inner channel is always pinned.
+    /// The application must first verify the endpoint against its bundled service origin.
+    /// # Errors
+    /// Returns an error for endpoints other than WSS on port 443.
+    pub fn with_hosted_relay(mut self) -> Result<Self> {
+        if !self.is_websocket() || self.port != 443 {
+            return Err(Error::Invalid(
+                "hosted relay requires WSS on port 443".into(),
+            ));
+        }
+        self.relay_roots = TrustRoots::Public;
+        Ok(self)
+    }
+
     /// Adds a bearer credential to the secure WebSocket upgrade only.
     /// The caller must verify that this endpoint is trusted to receive the credential.
     /// Gateway protocol authentication remains separate.
@@ -184,16 +198,17 @@ impl Endpoint {
 
     async fn connect(&self, credential: &str) -> Result<BoxedTransport> {
         if self.is_websocket() {
-            crate::channel::credential_key(credential)?;
-            return self.connect_websocket(credential).await;
+            return self
+                .connect_websocket(crate::channel::credential_key(credential)?, credential)
+                .await;
         }
         let address = format_address(&self.host, self.port);
         let stream = TcpStream::connect(&address).await?;
-        self.secure_tcp(stream).await
+        self.secure_tcp(stream, credential).await
     }
 
-    async fn secure_tcp(&self, stream: TcpStream) -> Result<BoxedTransport> {
-        static TLS_CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    async fn secure_tcp(&self, stream: TcpStream, credential: &str) -> Result<BoxedTransport> {
+        static TLS_CLIENT_CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
         stream.set_nodelay(true)?;
         if self.security == Security::Plaintext {
             let peer = stream.peer_addr()?;
@@ -204,25 +219,25 @@ impl Endpoint {
             }
             return Ok(Box::new(stream));
         }
-        let config = Arc::clone(TLS_CLIENT_CONFIG.get_or_init(|| {
-            let mut roots = RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()); // rules-allow: the root store owns its trust anchors
-            Arc::new(
-                ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            )
-        }));
+        let config = if let Some(config) = TLS_CLIENT_CONFIG.get() {
+            config
+        } else {
+            let trusted = mobius::protocol::tls::client_config()
+                .map_err(|e| Error::Invalid(format!("direct TLS trust configuration: {e}")))?;
+            TLS_CLIENT_CONFIG.get_or_init(|| trusted)
+        };
         let name = ServerName::try_from(self.host.clone()) // rules-allow: the TLS session owns its server name
             .map_err(|error| {
                 Error::Invalid(format!("TLS endpoint has an invalid server name: {error}"))
             })?;
-        let stream = TlsConnector::from(config)
-            .connect(name, stream)
-            .await
-            .map_err(|error| {
-                Error::Protocol(format!("TLS handshake failed: {:?}", error.kind()))
-            })?;
+        let mut stream = tokio::time::timeout(
+            GATEWAY_HANDSHAKE_TIMEOUT,
+            TlsConnector::from(Arc::clone(config)).connect(name, stream),
+        )
+        .await
+        .map_err(|elapsed| Error::Protocol(format!("gateway TLS handshake timed out: {elapsed}")))?
+        .map_err(|error| Error::Protocol(format!("TLS handshake failed: {:?}", error.kind())))?;
+        crate::channel::verify_gateway(&mut stream, credential).await?;
         Ok(Box::new(stream))
     }
 
@@ -242,13 +257,15 @@ impl Endpoint {
                 IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
             });
         }
-        let transport = self.secure_tcp(TcpStream::connect(listen).await?).await?;
+        let transport = self
+            .secure_tcp(TcpStream::connect(listen).await?, token)
+            .await?;
         let (reader, mut writer) = tokio::io::split(transport);
         let mut reader = FrameReader::new(reader);
         write_frame(
             &mut writer,
             &ClientFrame::new(ClientMessage::Authenticate {
-                token: token.into(),
+                token: self.wire_credential(token).into(),
                 client: ClientCapabilities::default(),
                 catalog: CatalogHint::default(),
             }),
@@ -259,7 +276,7 @@ impl Endpoint {
             .ok_or_else(|| {
                 Error::Protocol("gateway closed during version authentication".into())
             })?;
-        validate_wire(response.wire)?;
+        validate_versions(crate::wire::WIRE, response.wire)?;
         match response.message {
             ServerMessage::Authenticated => {}
             ServerMessage::Error { code, message, .. } => {
@@ -294,52 +311,63 @@ impl Endpoint {
         }
     }
 
-    async fn connect_websocket(&self, credential: &str) -> Result<BoxedTransport> {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(crate::channel::MAX_RECORD))
-            .max_frame_size(Some(crate::channel::MAX_RECORD));
-        let (mut websocket, response) =
-            connect_async_with_config(self.websocket_request()?, Some(config), true)
-                .await
-                .map_err(|error| match error {
-                    tokio_tungstenite::tungstenite::Error::Http(response)
-                        if self.websocket_authorization.is_some()
-                            && matches!(response.status().as_u16(), 401 | 403) =>
-                    {
-                        Error::Invalid(
-                            "gateway access was denied; sign in to the gateway service again"
-                                .into(),
-                        )
-                    }
-                    error => websocket_error(error),
-                })?;
-        if response
-            .headers()
-            .get(SEC_WEBSOCKET_PROTOCOL)
-            .and_then(|value| value.to_str().ok())
-            != Some(crate::channel::SUBPROTOCOL)
-        {
-            return Err(Error::Invalid(
-                "gateway does not support the encrypted WebSocket protocol; update the gateway"
-                    .into(),
-            ));
-        }
-        let state = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            crate::channel::client_handshake(&mut websocket, credential),
+    async fn connect_websocket(&self, pin: [u8; 32], credential: &str) -> Result<BoxedTransport> {
+        let config = crate::channel::websocket_config();
+        let request = self.websocket_request()?;
+        let (websocket, _) = self
+            .relay_roots
+            .connect_relay(request, config)
+            .await
+            .map_err(|error| self.websocket_upgrade_error(error))?;
+        let mut transport = tokio::time::timeout(
+            GATEWAY_HANDSHAKE_TIMEOUT,
+            crate::channel::connect(websocket, pin),
         )
         .await
-        .map_err(|error| {
-            tracing::debug!(%error, "gateway channel handshake timed out");
+        .map_err(|elapsed| {
+            tracing::debug!(%elapsed, "gateway channel handshake timed out");
             Error::Unauthorized
         })??;
-        let (transport, bridge) = tokio::io::duplex(WEBSOCKET_BRIDGE_BYTES);
-        tokio::spawn(async move {
-            if let Err(error) = crate::channel::bridge(websocket, state, bridge).await {
-                tracing::debug!(%error, "gateway channel closed");
-            }
-        });
+        crate::channel::verify_gateway(&mut transport, credential).await?;
         Ok(Box::new(transport))
+    }
+
+    fn wire_credential<'a>(&self, credential: &'a str) -> &'a str {
+        if self.is_plaintext() { credential } else { "" }
+    }
+
+    fn websocket_upgrade_error(&self, error: tokio_tungstenite::tungstenite::Error) -> Error {
+        use tokio_tungstenite::tungstenite::Error as WsError;
+        use tokio_tungstenite::tungstenite::error::ProtocolError;
+        match error {
+            WsError::Http(response) if response.status().as_u16() == 400 => Error::Invalid(
+                "WebSocket upgrade rejected; check the gateway address and update the gateway"
+                    .into(),
+            ),
+            WsError::Http(response) if response.status().as_u16() == 426 => Error::Invalid(
+                "gateway requires a different WebSocket protocol; update the client and gateway"
+                    .into(),
+            ),
+            WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => Error::Invalid(
+                "gateway does not support the encrypted WebSocket protocol; update the gateway"
+                    .into(),
+            ),
+            WsError::Http(response)
+                if self.websocket_authorization.is_some()
+                    && matches!(response.status().as_u16(), 401 | 403) =>
+            {
+                Error::Invalid(
+                    "gateway access was denied; sign in to the gateway service again".into(),
+                )
+            }
+            WsError::Io(error) if error.kind() != std::io::ErrorKind::InvalidData => {
+                Error::Protocol(
+                    "could not reach the gateway; check the gateway address and network connection, then retry"
+                        .into(),
+                )
+            }
+            error => websocket_error(error),
+        }
     }
 
     fn websocket_request(&self) -> Result<Request<()>> {
@@ -408,7 +436,9 @@ impl FromStr for Endpoint {
                 "gateway endpoint port must be greater than zero".into(),
             ));
         }
-        if security == Security::Plaintext && !plaintext_host_is_loopback(host) {
+        if security == Security::Plaintext
+            && !mobius::protocol::tls::external::is_loopback_host(host)
+        {
             return Err(Error::Invalid(
                 "tcp:// endpoints are restricted to loopback; use tls:// or wss:// remotely".into(),
             ));
@@ -418,6 +448,14 @@ impl FromStr for Endpoint {
             host: host.into(),
             port,
             websocket_authorization: None,
+            relay_roots: if security == Security::WebSocketTls
+                && port == 443
+                && crate::cloudflare::quick_hostname(host)
+            {
+                TrustRoots::Public
+            } else {
+                TrustRoots::Operator
+            },
         })
     }
 }
@@ -481,7 +519,7 @@ impl GatewayClient {
         let client = Self::from_parts(reader, writer);
         let authentication = ClientFrame::new(ClientMessage::Authenticate {
             // The owned wire message is the one copy; callers keep their token.
-            token: token.to_owned(),
+            token: endpoint.wire_credential(token).to_owned(),
             client: capabilities,
             catalog: std::mem::take(&mut options.catalog),
         });
@@ -518,7 +556,7 @@ impl GatewayClient {
         client
             .sender
             .write(ClientMessage::Pair {
-                code,
+                code: endpoint.wire_credential(&code).into(),
                 client_label: client_label.into(),
                 client: capabilities,
             })
@@ -641,7 +679,7 @@ impl GatewayEvents {
             .next()
             .await?
             .ok_or_else(|| Error::Protocol(closed.into()))?;
-        validate_wire(frame.wire)?;
+        validate_versions(crate::wire::WIRE, frame.wire)?;
         Ok(frame)
     }
 
@@ -927,13 +965,6 @@ pub fn token_from_env() -> Result<String> {
         .ok_or_else(|| Error::Invalid("set MOBIUS_GATEWAY_TOKEN before connecting".into()))
 }
 
-fn plaintext_host_is_loopback(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
 fn format_address(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
@@ -946,8 +977,24 @@ fn format_address(host: &str, port: u16) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn silent_direct_tls_peer_times_out_before_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint: Endpoint = format!("tls://{addr}").parse().unwrap();
+        let (client, peer) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let (_silent_peer, _) = peer.unwrap();
+        let Err(error) = endpoint.secure_tcp(client.unwrap(), "unused").await else {
+            panic!("silent TLS peer must fail");
+        };
+        assert!(
+            matches!(error, Error::Protocol(ref message) if message.contains("timed out")),
+            "silent TLS peer must time out with a protocol error, got: {error}"
+        );
+    }
+
     #[tokio::test]
-    async fn websocket_redirects_are_rejected_without_exposing_response_secrets() {
+    async fn websocket_upgrade_errors_explain_legacy_gateways_and_redact_responses() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let endpoint = "wss://gateway.example"
@@ -955,28 +1002,42 @@ mod tests {
             .expect("endpoint")
             .with_websocket_bearer("remote-secret")
             .expect("bearer");
-        let (client, mut server) = tokio::io::duplex(2048);
-        let response = tokio::spawn(async move {
-            let mut headers = Vec::new();
-            while !headers.ends_with(b"\r\n\r\n") {
-                headers.push(server.read_u8().await.expect("request header"));
-            }
+        for (status, hint) in [
+            ("400 Bad Request", "update the gateway"),
+            ("426 Upgrade Required", "update the client and gateway"),
+            ("302 Found", "HTTP 302"),
+        ] {
+            let (client, mut server) = tokio::io::duplex(2048);
+            let response = tokio::spawn(async move {
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(server.read_u8().await.expect("request header"));
+                }
+                let header_text = String::from_utf8(headers).expect("headers");
+                assert!(
+                    header_text.contains("Bearer remote-secret"),
+                    "upgrade request must include websocket authorization: {header_text}"
+                );
+                server.write_all(format!("HTTP/1.1 {status}\r\nLocation: https://example.invalid\r\nContent-Length: 13\r\n\r\nremote-secret").as_bytes())
+                .await.expect("upgrade response");
+            });
+            let error = tokio_tungstenite::client_async(
+                endpoint.websocket_request().expect("request"),
+                client,
+            )
+            .await
+            .expect_err("upgrade should fail");
+            let error = endpoint.websocket_upgrade_error(error).to_string();
             assert!(
-                String::from_utf8(headers)
-                    .expect("headers")
-                    .contains("Bearer remote-secret")
+                error.contains(hint),
+                "expected upgrade error to contain {hint:?}, got: {error}"
             );
-            server.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example\r\nContent-Length: 13\r\n\r\nremote-secret")
-                .await.expect("redirect response");
-        });
-        let error =
-            tokio_tungstenite::client_async(endpoint.websocket_request().expect("request"), client)
-                .await
-                .expect_err("a redirect must not follow the bearer");
-        let error = websocket_error(error).to_string();
-        assert!(error.contains("HTTP 302"));
-        assert!(!error.contains("remote-secret"));
-        response.await.expect("server");
+            assert!(
+                !error.contains("remote-secret"),
+                "upgrade error must redact response secret: {error}"
+            );
+            response.await.expect("server");
+        }
     }
 
     #[test]

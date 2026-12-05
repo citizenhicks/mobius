@@ -430,7 +430,7 @@ impl Workspace {
                             .child(inline_button(
                                 "model-info",
                                 setting.map_or(
-                                    "Choose the model and reasoning effort used by this Bot.",
+                                    "Choose the model and reasoning effort used by this bot.",
                                     |setting| setting.description.as_str(),
                                 ),
                                 "hi.info",

@@ -100,7 +100,7 @@ impl EventItem {
         match self.target {
             EventTarget::Chat(_) => "Open chat",
             EventTarget::Extension(_) => "Review extension",
-            EventTarget::Bot(_) => "Open Bot",
+            EventTarget::Bot(_) => "Open bot",
         }
     }
 }

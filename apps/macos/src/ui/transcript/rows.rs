@@ -693,7 +693,7 @@ impl Workspace {
             .gap(space::S)
             .child(card)
             .when(!entry.is_pending() && !block.text.is_empty(), |column| {
-                column.child(div().text_color(p.danger).child(block.text.clone())) // rules-allow: the element owns its text while the block keeps it
+                column.child(div().text_color(p.danger_text).child(block.text.clone())) // rules-allow: the element owns its text while the block keeps it
             })
             .into_any_element()
     }

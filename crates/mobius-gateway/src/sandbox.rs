@@ -106,10 +106,10 @@ impl GatewaySandbox {
     /// Builds delegates with the operator's executable, output, and environment policy.
     /// # Errors
     /// Returns an error for invalid policy or inaccessible sandbox roots.
-    pub fn new_configured(
+    pub fn new_configured<'a>(
         workspace: &Path,
         state_dir: &Path,
-        tls_key: Option<&Path>,
+        tls_keys: impl IntoIterator<Item = &'a Path>,
         policy: &ExecutionConfig,
         output_bytes: OutputLimit,
         credential_environment: &[&str],
@@ -117,7 +117,7 @@ impl GatewaySandbox {
         Self::build(
             workspace,
             state_dir,
-            tls_key,
+            tls_keys,
             Duration::from_secs(policy.command_timeout_seconds),
             Some(policy),
             output_bytes,
@@ -125,10 +125,10 @@ impl GatewaySandbox {
         )
     }
 
-    fn build(
+    fn build<'a>(
         workspace: &Path,
         state_dir: &Path,
-        tls_key: Option<&Path>,
+        tls_keys: impl IntoIterator<Item = &'a Path>,
         timeout: Duration,
         policy: Option<&ExecutionConfig>,
         output_bytes: OutputLimit,
@@ -139,16 +139,9 @@ impl GatewaySandbox {
         }
         let root = std::fs::canonicalize(workspace)?;
         let state_dir = std::fs::canonicalize(state_dir)?;
-        let tls_key = tls_key.map(std::fs::canonicalize).transpose()?;
-        let tls_key = tls_key.as_deref().unwrap_or(&state_dir);
         if root.starts_with(&state_dir) || state_dir.starts_with(&root) {
             return Err(Error::Invalid(
                 "gateway state directory and chat workspace must not overlap".into(),
-            ));
-        }
-        if tls_key.starts_with(&root) {
-            return Err(Error::Invalid(
-                "TLS private key must be stored outside every chat workspace".into(),
             ));
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -158,8 +151,16 @@ impl GatewaySandbox {
 
         let mut delegate = LocalSandbox::new(&root)?
             .command_timeout(timeout)?
-            .deny_read(&state_dir)?
-            .deny_read(tls_key)?;
+            .deny_read(&state_dir)?;
+        for key in tls_keys {
+            let key = std::fs::canonicalize(key)?;
+            if key.starts_with(&root) {
+                return Err(Error::Invalid(
+                    "TLS private key must be stored outside every chat workspace".into(),
+                ));
+            }
+            delegate = delegate.deny_read(key)?;
+        }
         let mut full_access_delegate = LocalSandbox::new(&root)?
             .command_timeout(timeout)?
             .share_temporary_directory(&delegate)?;

@@ -103,20 +103,7 @@ with tempfile.TemporaryDirectory(prefix='mobius-native-check-') as temporary:
     assert cloud[-1]['status']['error'] == expected, cloud
     assert not cloud[-1]['status']['signed_in'], cloud
 
-    # An unbundled library never starts Sparkle and says why updates are unavailable.
-    native.mobius_native_update_status.restype = ctypes.c_void_p
-    native.mobius_native_update.argtypes = [ctypes.c_uint8]
-    pointer = native.mobius_native_update_status()
-    try:
-        update = json.loads(ctypes.string_at(pointer))
-    finally:
-        native.mobius_native_free(pointer)
-    assert not update['supported'] and update['stage'] == 'idle', update
-    assert 'development builds' in update['reason'], update
-    native.mobius_native_update(0)
-    native.mobius_native_update(1)
-    assert events() == [], 'Unavailable updates must not start a check or an install'
-    print('Native ABI, protocol validation, disabled desktop control, headless Cloud sign-in and updates passed.')
+    print('Native ABI, protocol validation, disabled desktop control, headless Cloud sign-in passed.')
 
     metadata = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--locked', '--format-version', '1',

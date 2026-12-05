@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   promote:
+    environment: prod
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 10
     defaults:
@@ -25,12 +27,10 @@ jobs:
         working-directory: apps/macos
     env:
       GH_TOKEN: ${{ github.token }}
-      FEED_TAG: mobius-desktop-appcast
+      DOWNLOAD_TAG: mobius-desktop-appcast
       VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: mobius-desktop-v${{ inputs.version }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
@@ -38,22 +38,17 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="mobius-desktop-v$VERSION"
+          # The verifier comes from the workflow revision. Only read the tagged package metadata.
+          git fetch --depth=1 --no-tags origin "refs/tags/$tag"
+          git show FETCH_HEAD:apps/macos/Cargo.toml > "$RUNNER_TEMP/desktop-tag.toml"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir dist \
-            --pattern "mobius-desktop-$VERSION.zip" \
-            --pattern "mobius-desktop-$VERSION.zip.sha256" \
-            --pattern "mobius-desktop-$VERSION.dmg" \
-            --pattern "mobius-desktop-$VERSION.dmg.sha256" --pattern appcast.xml
-          signature="$(python3 scripts/verify-release.py dist "$VERSION")"
-          (cd dist && shasum -a 256 -c "mobius-desktop-$VERSION.dmg.sha256")
-          key="$(plutil -extract SUPublicEDKey raw platform/Info.plist)"
-          swift scripts/verify-update.swift "$key" "$signature" "dist/mobius-desktop-$VERSION.zip"
-      - name: Promote the release and download channels
+            --pattern "mobius-desktop-$VERSION.dmg" --pattern "mobius-desktop-$VERSION.dmg.sha256" --pattern release.json
+          jq -e --arg revision "$(git rev-parse 'FETCH_HEAD^{commit}')" --arg tag "$tag" \
+            '.revision == $revision and .tag == $tag' dist/release.json >/dev/null
+          python3 scripts/verify-release.py dist "$VERSION" --manifest "$RUNNER_TEMP/desktop-tag.toml"
+      - name: Promote the verified disk image
         run: |
-          gh release edit "mobius-desktop-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest=false
-          # This feed already exists; fail rather than create a second update channel.
-          gh release view "$FEED_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
-          cp "dist/mobius-desktop-$VERSION.zip" dist/mobius-desktop-macos.zip
+          gh release view "$DOWNLOAD_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
           cp "dist/mobius-desktop-$VERSION.dmg" dist/mobius-desktop-macos.dmg
-          gh release upload "$FEED_TAG" dist/mobius-desktop-macos.zip --repo "$GITHUB_REPOSITORY" --clobber
-          gh release upload "$FEED_TAG" dist/mobius-desktop-macos.dmg --repo "$GITHUB_REPOSITORY" --clobber
-          gh release upload "$FEED_TAG" dist/appcast.xml --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$DOWNLOAD_TAG" dist/mobius-desktop-macos.dmg --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "mobius-desktop-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest=false

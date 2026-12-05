@@ -21,7 +21,7 @@ impl Workspace {
             input.set_masked(true, window, cx);
         });
         let view = cx.entity().downgrade();
-        let (muted, danger) = (self.palette.muted, self.palette.danger);
+        let (muted, danger) = (self.palette.muted, self.palette.danger_text);
         let missing = Rc::new(Cell::new(false));
         let focus = Entity::clone(&endpoint);
         window.open_dialog(cx, move |dialog, _, _| {

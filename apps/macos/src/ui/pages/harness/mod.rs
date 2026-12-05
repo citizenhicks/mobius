@@ -132,7 +132,7 @@ impl Workspace {
             grid = grid.card(card);
         }
         let header = PageHeader::new(name(HarnessKind::Mobius))
-            .subtitle("Providers, extensions and what new Bots start from");
+            .subtitle("Providers, extensions and what new bots start from");
         page("mobius", header).child(grid)
     }
 

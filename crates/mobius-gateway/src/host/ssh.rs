@@ -1,32 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
-use sha2::{Digest as _, Sha256};
-use tokio::process::Command;
 
 use crate::wire::SshIdentityRecord;
 
 use super::Rejection;
 
-const GENERATED_KEY_LABEL: &str = "id_ed25519";
-const KEYGEN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_IDENTITIES: usize = 64;
 const MAX_PUBLIC_KEY_BYTES: usize = 16 * 1024;
 const MAX_ALGORITHM_BYTES: usize = 128;
 
-// ponytail: one process-wide lock is enough for the single fixed key destination.
-static SETUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 pub(crate) fn identities() -> std::result::Result<Vec<SshIdentityRecord>, Rejection> {
     identities_in(&ssh_directory()?)
-}
-
-pub(crate) async fn generate() -> std::result::Result<(SshIdentityRecord, String), Rejection> {
-    generate_in(&ssh_directory()?).await
 }
 
 fn ssh_directory() -> std::result::Result<PathBuf, Rejection> {
@@ -66,7 +53,7 @@ fn identities_in(directory: &Path) -> std::result::Result<Vec<SshIdentityRecord>
         let Ok(public_key) = read_public_key(&entry.path()) else {
             continue;
         };
-        if let Some((identity, _)) = parse_public_key(label, &public_key) {
+        if let Some(identity) = parse_public_key(label, &public_key) {
             identities.push(identity);
         }
     }
@@ -74,107 +61,8 @@ fn identities_in(directory: &Path) -> std::result::Result<Vec<SshIdentityRecord>
     Ok(identities)
 }
 
-async fn generate_in(
-    directory: &Path,
-) -> std::result::Result<(SshIdentityRecord, String), Rejection> {
-    let _guard = SETUP_LOCK.lock().await;
-    protect_directory(directory)?;
-    let destination = directory.join(GENERATED_KEY_LABEL);
-    ensure_destination_available(&destination)?;
-
-    let temporary = tempfile::Builder::new()
-        .prefix(".mobius-keygen-")
-        .tempdir_in(directory)
-        .map_err(|error| ssh_error(format!("failed to prepare SSH key generation: {error}")))?;
-    let private_key = temporary.path().join("key");
-    let status = tokio::time::timeout(KEYGEN_TIMEOUT, async {
-        Command::new("ssh-keygen")
-            .arg("-q")
-            .arg("-t")
-            .arg("ed25519")
-            .arg("-N")
-            .arg("")
-            .arg("-C")
-            .arg("mobius")
-            .arg("-f")
-            .arg(&private_key)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .status()
-            .await
-    })
-    .await
-    .map_err(|error| ssh_error(format!("SSH key generation exceeded 10 seconds: {error}")))?
-    .map_err(|error| ssh_error(format!("ssh-keygen is unavailable on the host: {error}")))?;
-    if !status.success() {
-        return Err(ssh_error("ssh-keygen failed to generate an Ed25519 key"));
-    }
-    install_keypair(&private_key, &destination)
-}
-
-fn protect_directory(directory: &Path) -> std::result::Result<(), Rejection> {
-    match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(ssh_error(
-                "the host SSH directory is not a regular directory",
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(directory).map_err(|error| {
-                ssh_error(format!("failed to create the host SSH directory: {error}"))
-            })?;
-        }
-        Err(_) => return Err(ssh_error("failed to inspect the host SSH directory")),
-    }
-    protect(directory, true)
-}
-
-fn ensure_destination_available(destination: &Path) -> std::result::Result<(), Rejection> {
-    if path_exists(destination) || path_exists(&destination.with_extension("pub")) {
-        return Err(Rejection::new(
-            "ssh_identity_exists",
-            format!("SSH identity {GENERATED_KEY_LABEL} already exists on the host"),
-        ));
-    }
-    Ok(())
-}
-
-fn install_keypair(
-    temporary_private: &Path,
-    destination_private: &Path,
-) -> std::result::Result<(SshIdentityRecord, String), Rejection> {
-    ensure_destination_available(destination_private)?;
-    let temporary_public = temporary_private.with_extension("pub");
-    protect(temporary_private, false)?;
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&temporary_public, fs::Permissions::from_mode(0o644)).map_err(
-            |error| ssh_error(format!("failed to protect host SSH credentials: {error}")),
-        )?;
-    }
-    let public_key = read_public_key(&temporary_public).map_err(|error| {
-        ssh_error(format!(
-            "ssh-keygen returned an invalid public key: {error}"
-        ))
-    })?;
-    let (identity, public_key) = parse_public_key(GENERATED_KEY_LABEL, &public_key)
-        .ok_or_else(|| ssh_error("ssh-keygen returned an invalid public key"))?;
-
-    fs::hard_link(temporary_private, destination_private).map_err(identity_install_error)?;
-    let destination_public = destination_private.with_extension("pub");
-    if let Err(error) = fs::hard_link(&temporary_public, &destination_public) {
-        if let Err(cleanup) = fs::remove_file(destination_private) {
-            tracing::warn!(error = %cleanup, "failed to remove a partially installed SSH identity");
-        }
-        return Err(identity_install_error(error));
-    }
-    Ok((identity, public_key))
-}
-
-fn parse_public_key(label: &str, value: &[u8]) -> Option<(SshIdentityRecord, String)> {
+fn parse_public_key(label: &str, value: &[u8]) -> Option<SshIdentityRecord> {
+    use sha2::{Digest as _, Sha256};
     if value.is_empty() || value.len() > MAX_PUBLIC_KEY_BYTES {
         return None;
     }
@@ -198,14 +86,11 @@ fn parse_public_key(label: &str, value: &[u8]) -> Option<(SshIdentityRecord, Str
     }
     let fingerprint =
         base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob));
-    Some((
-        SshIdentityRecord {
-            label: label.into(),
-            algorithm: algorithm.into(),
-            fingerprint: format!("SHA256:{fingerprint}"),
-        },
-        line.into(),
-    ))
+    Some(SshIdentityRecord {
+        label: label.into(),
+        algorithm: algorithm.into(),
+        fingerprint: format!("SHA256:{fingerprint}"),
+    })
 }
 
 fn blob_algorithm(blob: &[u8]) -> Option<&str> {
@@ -229,32 +114,6 @@ fn read_public_key(path: &Path) -> std::io::Result<Vec<u8>> {
     }
     mobius::read_within(file, MAX_PUBLIC_KEY_BYTES as u64)?
         .ok_or_else(|| std::io::Error::other("public key is too large"))
-}
-
-fn path_exists(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Ok(_) => true,
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-    }
-}
-
-fn protect(path: &Path, directory: bool) -> std::result::Result<(), Rejection> {
-    let permissions = if directory {
-        mobius::owner_only::dir()
-    } else {
-        mobius::owner_only::file()
-    };
-    fs::set_permissions(path, permissions)
-        .map_err(|error| ssh_error(format!("failed to protect host SSH credentials: {error}")))
-}
-
-fn identity_install_error(error: impl std::fmt::Display) -> Rejection {
-    Rejection::new(
-        "ssh_identity_exists",
-        format!(
-            "SSH identity {GENERATED_KEY_LABEL} could not be installed without overwriting a host file: {error}"
-        ),
-    )
 }
 
 fn ssh_error(message: impl Into<Arc<str>>) -> Rejection {
@@ -295,56 +154,5 @@ mod tests {
         assert!(!serialized.contains("secret comment"));
         assert!(!serialized.contains(&public));
         assert!(!serialized.contains(&directory.path().display().to_string()));
-    }
-
-    #[test]
-    fn keypair_install_is_create_new_and_sets_owner_permissions() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = tempfile::tempdir().expect("SSH directory");
-        let temporary = tempfile::tempdir_in(directory.path()).expect("temporary key directory");
-        let temporary_private = temporary.path().join("key");
-        fs::write(&temporary_private, "PRIVATE MATERIAL").expect("private key");
-        fs::write(
-            temporary_private.with_extension("pub"),
-            public_key("mobius"),
-        )
-        .expect("public key");
-        let destination = directory.path().join(GENERATED_KEY_LABEL);
-
-        let (_, returned_public) =
-            install_keypair(&temporary_private, &destination).expect("install keypair");
-
-        assert!(!returned_public.contains("PRIVATE MATERIAL"));
-        assert_eq!(
-            fs::metadata(&destination)
-                .expect("private metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(destination.with_extension("pub"))
-                .expect("public metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o644
-        );
-
-        let replacement = tempfile::tempdir_in(directory.path()).expect("replacement directory");
-        let replacement_private = replacement.path().join("key");
-        fs::write(&replacement_private, "REPLACEMENT").expect("replacement private key");
-        fs::write(
-            replacement_private.with_extension("pub"),
-            public_key("replacement"),
-        )
-        .expect("replacement public key");
-        assert!(install_keypair(&replacement_private, &destination).is_err());
-        assert_eq!(
-            fs::read_to_string(&destination).expect("installed private key"),
-            "PRIVATE MATERIAL"
-        );
     }
 }

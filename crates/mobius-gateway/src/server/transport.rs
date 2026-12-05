@@ -4,29 +4,24 @@ use super::{
     ClientIdentity, ClientStatus, ClientView, ConnectionSessionState, Error, ErrorResponse,
     FrameReader, GatewayHost, GatewayNotification, HOST, Instant, JoinSet, Mutex, ORIGIN, Path,
     PendingSessionFileWrite, PrivateKeyDer, ProfileSnapshot, Rejection, Request, Response, Result,
-    SEC_WEBSOCKET_PROTOCOL, SelectedChat, ServerConfig, ServerFrame, ServerMessage, SharedFrame,
-    StatusCode, TcpStream, TlsAcceptor, TlsConfig, Utc, Uuid, WEBSOCKET_BRIDGE_BYTES,
-    WebSocketConfig, accept_hdr_async_with_config, broadcast, handle_message, read_frame,
-    read_frame_with_limit, selected_broadcast, validate_wire, websocket_error, write_frame,
-    write_rejection, write_server_error,
+    SEC_WEBSOCKET_PROTOCOL, SelectedChat, ServerFrame, ServerMessage, SharedFrame, StatusCode,
+    TcpStream, TlsConfig, Utc, Uuid, accept_hdr_async_with_config, broadcast, handle_message,
+    read_frame, read_frame_with_limit, selected_broadcast, validate_wire, websocket_error,
+    write_frame, write_rejection, write_server_error,
 };
 use crate::host::GatewayUpdate;
 use crate::wire::ProfileParts;
 use mobius::SessionId;
 
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Cursor;
-use std::pin::Pin;
+
 use std::sync::OnceLock;
-use std::task::{Context, Poll};
 
 use rustls::pki_types::pem::{self, PemObject as _};
 use serde::Deserialize;
-use tokio::io::{AsyncWriteExt as _, ReadBuf};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::protocol::Role;
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(super) use crate::wire::MAX_PRE_AUTH_FRAME_BYTES;
 
@@ -47,7 +42,7 @@ pub(super) struct ConnectionShared {
     pub(super) bots: Arc<BotStore>,
     pub(super) client_connections: Arc<ClientConnections>,
     pub(super) client_revocations: broadcast::Sender<String>,
-    pub(super) tls: Option<TlsAcceptor>,
+    pub(super) tls: Option<DirectTls>,
     /// True when the gateway serves an operator-configured HTTPS reverse-proxy ingress.
     pub(super) ingress_https: bool,
     /// The public hostname WebSocket upgrades must name; empty until the tunnel has one.
@@ -110,7 +105,7 @@ enum PreAuthClientMessage {
     },
     RepairPairing {
         code: String,
-        replacing_token_digest: [u8; 32],
+        replacement: crate::wire::ReplacementCredential,
         client_label: String,
         client: ClientCapabilities,
     },
@@ -122,127 +117,6 @@ enum PreAuthClientMessage {
     },
     #[serde(other)]
     Unsupported,
-}
-
-struct PreAuthWebSocket<S> {
-    stream: S,
-    pending: VecDeque<u8>,
-    handshake_match: usize,
-    handshake_complete: bool,
-    authentication_complete: bool,
-}
-
-impl<S> PreAuthWebSocket<S> {
-    const fn new(stream: S) -> Self {
-        Self {
-            stream,
-            pending: VecDeque::new(),
-            handshake_match: 0,
-            handshake_complete: false,
-            authentication_complete: false,
-        }
-    }
-
-    fn complete(&mut self) {
-        self.authentication_complete = true;
-    }
-
-    fn handshake_end(&mut self, bytes: &[u8]) -> Option<usize> {
-        const END: &[u8] = b"\r\n\r\n";
-        for (index, byte) in bytes.iter().enumerate() {
-            if END.get(self.handshake_match) == Some(byte) {
-                self.handshake_match += 1;
-                if self.handshake_match == END.len() {
-                    return Some(index + 1);
-                }
-            } else {
-                self.handshake_match = usize::from(END.first() == Some(byte));
-            }
-        }
-        None
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for PreAuthWebSocket<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        if buffer.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        if this.authentication_complete {
-            if !this.pending.is_empty() {
-                let bytes = this.pending.make_contiguous();
-                let read = bytes.len().min(buffer.remaining());
-                let (chunk, _) = bytes.split_at(read);
-                buffer.put_slice(chunk);
-                this.pending.drain(..read);
-                return Poll::Ready(Ok(()));
-            }
-            return Pin::new(&mut this.stream).poll_read(context, buffer);
-        }
-        if this.handshake_complete {
-            if let Some(byte) = this.pending.pop_front() {
-                buffer.put_slice(&[byte]);
-                return Poll::Ready(Ok(()));
-            }
-            // Buffer one socket read in `pending`, then feed a single byte at a time so
-            // post-authentication bytes never strand inside the pre-auth WebSocket decoder.
-            let mut chunk = [0_u8; 4096];
-            let mut staged = ReadBuf::new(&mut chunk);
-            return match Pin::new(&mut this.stream).poll_read(context, &mut staged) {
-                Poll::Ready(Ok(())) => {
-                    if let Some((&first, rest)) = staged.filled().split_first() {
-                        this.pending.extend(rest);
-                        buffer.put_slice(&[first]);
-                    }
-                    Poll::Ready(Ok(()))
-                }
-                result => result,
-            };
-        }
-
-        let mut bytes = [0_u8; 1024];
-        let bytes_to_read = bytes.len().min(buffer.remaining());
-        let (window, _) = bytes.split_at_mut(bytes_to_read);
-        let mut staged = ReadBuf::new(window);
-        match Pin::new(&mut this.stream).poll_read(context, &mut staged) {
-            Poll::Ready(Ok(())) => {
-                let bytes = staged.filled();
-                if let Some(end) = this.handshake_end(bytes) {
-                    this.handshake_complete = true;
-                    let (handshake, rest) = bytes.split_at(end);
-                    this.pending.extend(rest);
-                    buffer.put_slice(handshake);
-                } else {
-                    buffer.put_slice(bytes);
-                }
-                Poll::Ready(Ok(()))
-            }
-            result => result,
-        }
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for PreAuthWebSocket<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(context, buffer)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_flush(context)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_shutdown(context)
-    }
 }
 
 pub(super) struct WebSocketUpgradePolicy<'a> {
@@ -500,7 +374,7 @@ fn authentication_deadline(elapsed: &tokio::time::error::Elapsed) -> Error {
 }
 
 pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
+    stream: tokio_rustls::server::TlsStream<S>,
     connection: ConnectionContext,
     deadline: Instant,
 ) -> Result<()> {
@@ -512,7 +386,9 @@ pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     if matches!(first.first(), Some(b'P' | b'G')) {
         return super::watch_http::serve(stream, &connection, deadline, None).await;
     }
-    serve_connection(stream, connection, deadline, None).await
+    let exporter = crate::channel::tls::exporter(stream.get_ref().get_ref().1)
+        .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
+    serve_bound_connection(stream, connection, deadline, exporter).await
 }
 
 pub(super) async fn serve_ingress_connection(
@@ -570,11 +446,11 @@ pub(super) async fn serve_plaintext_connection(
     if read == 1 && first[0] == b'G' {
         serve_websocket(stream, connection, handshake).await
     } else {
-        serve_connection(stream, connection, auth_deadline, None).await
+        serve_connection(stream, connection, auth_deadline).await
     }
 }
 
-pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin>(
+pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     mut connection: ConnectionContext,
     handshake: PlaintextHandshake,
@@ -585,17 +461,11 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin>(
         verify_websocket_host,
         auth_deadline,
     } = handshake;
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(
-            MAX_PRE_AUTH_FRAME_BYTES + 4 + crate::channel::TAG_BYTES,
-        ))
-        .max_frame_size(Some(
-            MAX_PRE_AUTH_FRAME_BYTES + 4 + crate::channel::TAG_BYTES,
-        ));
-    let mut websocket = tokio::time::timeout_at(
+    let config = crate::channel::websocket_config();
+    let websocket = tokio::time::timeout_at(
         auth_deadline,
         accept_hdr_async_with_config(
-            PreAuthWebSocket::new(stream),
+            stream,
             WebSocketUpgradePolicy {
                 expected_host: connection
                     .shared
@@ -609,57 +479,62 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin>(
     .await
     .map_err(|elapsed| authentication_deadline(&elapsed))?
     .map_err(websocket_error)?;
-    let mut state = tokio::time::timeout_at(
+    let tls = tokio::time::timeout_at(
         auth_deadline,
-        crate::channel::server_handshake(
-            &mut websocket,
-            connection.shared.auth.channel_handshake()?,
-        ),
+        connection
+            .shared
+            .auth
+            .channel_acceptor()
+            .accept(crate::channel::byte_stream(websocket)),
     )
     .await
-    .map_err(|elapsed| authentication_deadline(&elapsed))??;
-    let payload = tokio::time::timeout_at(
-        auth_deadline,
-        crate::channel::read_authentication(&mut websocket, &mut state, MAX_PRE_AUTH_FRAME_BYTES),
-    )
-    .await
-    .map_err(|elapsed| authentication_deadline(&elapsed))??;
+    .map_err(|e| authentication_deadline(&e))??;
+    let exporter = crate::channel::tls::exporter(tls.get_ref().1)
+        .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
+    serve_bound_connection(tls, connection, auth_deadline, exporter).await
+}
 
-    let (gateway_stream, mut bridge_stream) = tokio::io::duplex(WEBSOCKET_BRIDGE_BYTES);
-    bridge_stream.write_all(&payload).await?;
-    let (authenticated_tx, authenticated_rx) = oneshot::channel();
-    let gateway = serve_connection(
-        gateway_stream,
-        connection,
-        auth_deadline,
-        Some(authenticated_tx),
-    );
-    tokio::pin!(gateway);
-    tokio::pin!(authenticated_rx);
-    let authentication_succeeded = tokio::select! {
-        result = &mut gateway => {
-            result?;
-            return crate::channel::bridge(websocket, state, bridge_stream).await;
+struct ChannelCredential {
+    digest: [u8; 32],
+    exporter: [u8; 32],
+}
+
+async fn serve_bound_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    connection: ConnectionContext,
+    deadline: Instant,
+    exporter: [u8; 32],
+) -> Result<()> {
+    use crate::channel::tls;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let digest = tokio::time::timeout_at(deadline, async {
+        let mut request = [0; 33];
+        stream.read_exact(&mut request).await?;
+        if request[0] != tls::PROOF_MARKER {
+            return Err(Error::Unauthorized);
         }
-        result = &mut authenticated_rx => result.is_ok(),
-    };
-    if !authentication_succeeded {
-        gateway.await?;
-        return crate::channel::bridge(websocket, state, bridge_stream).await;
-    }
-
-    let mut stream = websocket.into_inner();
-    stream.complete();
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(crate::channel::MAX_RECORD))
-        .max_frame_size(Some(crate::channel::MAX_RECORD));
-    let websocket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
-    let (served, bridged) = tokio::join!(
-        gateway,
-        crate::channel::bridge(websocket, state, bridge_stream)
-    );
-    served?;
-    bridged
+        let verified = connection
+            .shared
+            .auth
+            .verify_channel_credential(&exporter, &request[1..]);
+        let response = match &verified {
+            Ok(digest) => tls::proof(digest, b"server", &exporter),
+            Err(Error::Unauthorized) => [0; 32],
+            Err(_) => return verified,
+        };
+        stream.write_all(&response).await?;
+        stream.flush().await?;
+        verified
+    })
+    .await
+    .map_err(|e| authentication_deadline(&e))??;
+    serve_connection_inner(
+        stream,
+        connection,
+        deadline,
+        Some(ChannelCredential { digest, exporter }),
+    )
+    .await
 }
 
 async fn register_client_connection(
@@ -702,11 +577,19 @@ pub(super) async fn serve_connection<S>(
     stream: S,
     connection: ConnectionContext,
     auth_deadline: Instant,
-    authentication_complete: Option<oneshot::Sender<()>>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    serve_connection_inner(stream, connection, auth_deadline, None).await
+}
+
+async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    connection: ConnectionContext,
+    auth_deadline: Instant,
+    credential: Option<ChannelCredential>,
+) -> Result<()> {
     let ConnectionContext {
         local,
         desktop_transport,
@@ -728,8 +611,15 @@ where
     let revocations = client_revocations.subscribe();
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = FrameReader::new(reader);
-    let Some((client_id, client, _authenticated_admission, view)) =
-        authenticate_connection(&mut reader, &mut writer, auth, admission, auth_deadline).await?
+    let Some((client_id, client, _authenticated_admission, view)) = authenticate_connection(
+        &mut reader,
+        &mut writer,
+        auth,
+        admission,
+        auth_deadline,
+        credential.as_ref(),
+    )
+    .await?
     else {
         return Ok(());
     };
@@ -749,12 +639,6 @@ where
     else {
         return Ok(());
     };
-    if let Some(complete) = authentication_complete
-        && complete.send(()).is_err()
-    {
-        tracing::debug!("websocket bridge closed before authentication completed");
-    }
-
     write_frame(&mut writer, &ServerFrame::new(ServerMessage::Authenticated)).await?;
     serve_authenticated_connection(
         reader,
@@ -1016,6 +900,7 @@ async fn authenticate_connection(
     auth: &AuthStore,
     admission: PreAuthConnectionAdmission,
     auth_deadline: Instant,
+    credential: Option<&ChannelCredential>,
 ) -> Result<Option<(String, ClientCapabilities, OwnedSemaphorePermit, ClientView)>> {
     let mut first = tokio::time::timeout_at(
         auth_deadline,
@@ -1025,7 +910,19 @@ async fn authenticate_connection(
     .map_err(|elapsed| authentication_deadline(&elapsed))??
     .ok_or(Error::Unauthorized)?;
     if let Err(error) = validate_wire(first.wire) {
-        write_server_error(writer, "wire_mismatch", error.to_string(), true).await?;
+        // The previous client validates the envelope before it can display the refusal.
+        let mut refusal = ServerFrame::new(ServerMessage::Error {
+            code: "wire_mismatch".into(),
+            message: match error {
+                Error::Protocol(reason) => reason.into(),
+                other => other.to_string().into(),
+            },
+            fatal: true,
+        });
+        if first.wire == 2 {
+            refusal.wire = first.wire;
+        }
+        write_frame(writer, &refusal).await?;
         return Ok(None);
     }
     let Some(authenticated_admission) = admission.promote() else {
@@ -1042,7 +939,9 @@ async fn authenticate_connection(
         PreAuthClientMessage::Authenticate { catalog, .. } => std::mem::take(catalog),
         _ => CatalogHint::default(),
     });
-    let Some((client_id, client)) = authenticate_client(first.message, auth, writer).await? else {
+    let Some((client_id, client)) =
+        authenticate_client(first.message, auth, writer, credential).await?
+    else {
         return Ok(None);
     };
 
@@ -1053,24 +952,54 @@ async fn authenticate_client(
     message: PreAuthClientMessage,
     auth: &AuthStore,
     writer: &mut (impl AsyncWrite + Unpin),
+    credential: Option<&ChannelCredential>,
 ) -> Result<Option<(String, ClientCapabilities)>> {
+    let credential_digest = |field: &str| match credential {
+        Some(bound) if field.is_empty() => Ok(bound.digest),
+        Some(_) => Err(Error::Unauthorized),
+        None => crate::auth::credential_digest(field),
+    };
     let (issued, client) = match message {
         PreAuthClientMessage::Pair {
             code,
             client_label,
             client,
-        } => (auth.pair(&code, &client_label), client),
+        } => (
+            credential_digest(&code).and_then(|digest| {
+                auth.pair_digest(&digest, &client_label, Utc::now().timestamp())
+            }),
+            client,
+        ),
         PreAuthClientMessage::RepairPairing {
             code,
-            replacing_token_digest,
+            replacement,
             client_label,
             client,
         } => (
-            auth.repair_pairing(&code, &replacing_token_digest, &client_label),
+            credential_digest(&code).and_then(|digest| {
+                auth.repair_digest(&digest, &client_label, |stored| {
+                    match (credential, &replacement) {
+                        (Some(bound), crate::wire::ReplacementCredential::ChannelProof(proof)) => {
+                            crate::channel::tls::verify_proof(
+                                stored,
+                                b"replace",
+                                &bound.exporter,
+                                proof,
+                            )
+                        }
+                        (None, crate::wire::ReplacementCredential::LocalDigest(digest)) => {
+                            crate::auth::equal_digest(stored, digest)
+                        }
+                        _ => false,
+                    }
+                })
+            }),
             client,
         ),
         PreAuthClientMessage::Authenticate { token, client, .. } => {
-            return if let Ok(identity) = auth.authenticate(&token) {
+            return if let Ok(identity) =
+                credential_digest(&token).and_then(|digest| auth.authenticate_digest(&digest))
+            {
                 Ok(Some((identity.id, client)))
             } else {
                 write_server_error(writer, "unauthorized", "authentication failed", true).await?;
@@ -1266,20 +1195,121 @@ async fn write_request_result(
     }
 }
 
-pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<TlsAcceptor> {
+const MAX_TLS_PEM_BYTES: u64 = 1024 * 1024;
+
+pub(super) enum DirectTlsConnection {
+    Gateway(tokio_rustls::server::TlsStream<TcpStream>),
+    Webhook(tokio_rustls::server::TlsStream<TcpStream>),
+}
+
+pub(super) struct DirectTls {
+    gateway: Arc<rustls::ServerConfig>,
+    webhook: Arc<rustls::ServerConfig>,
+}
+
+impl DirectTls {
+    pub(super) async fn accept(&self, stream: TcpStream) -> std::io::Result<DirectTlsConnection> {
+        let hello =
+            tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
+                .await?;
+        let client = hello.client_hello();
+        let offers_pure = client
+            .named_groups()
+            .unwrap_or_default()
+            .contains(&rustls::NamedGroup::MLKEM768);
+        let http_only = !offers_pure
+            && client
+                .alpn()
+                .is_some_and(|mut alpn| alpn.any(|p| p == b"http/1.1"));
+        if http_only {
+            Ok(DirectTlsConnection::Webhook(
+                hello.into_stream(Arc::clone(&self.webhook)).await?,
+            ))
+        } else {
+            Ok(DirectTlsConnection::Gateway(
+                hello.into_stream(Arc::clone(&self.gateway)).await?,
+            ))
+        }
+    }
+}
+
+/// Reject incomplete, mixed-profile, or mismatched configured identities before accepting clients.
+pub(super) fn tls_acceptor(config: &TlsConfig) -> Result<DirectTls> {
+    use rustls::pki_types::UnixTime;
+    use rustls::sign::CertifiedKey;
+    let provider = Arc::clone(&mobius::protocol::tls::external::PROVIDER);
     let certificates = load_certificates(&config.certificate)?;
     let private_key = load_private_key(&config.private_key)?;
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certificates, private_key)
-        .map_err(|error| Error::Invalid(format!("invalid TLS certificate or key: {error}")))?;
-    Ok(TlsAcceptor::from(Arc::new(config)))
+    let (leaf, issuers) = certificates
+        .split_first()
+        .ok_or_else(|| Error::Invalid("missing direct TLS certificate".into()))?;
+    let (root, intermediates) = issuers.split_last().ok_or_else(|| {
+        Error::Invalid(
+            "direct TLS requires a complete certificate chain including its root CA".into(),
+        )
+    })?;
+    let invalid = |e| Error::Invalid(format!("invalid direct TLS certificate chain: {e}"));
+    let root_cert = webpki::EndEntityCert::try_from(root).map_err(invalid)?;
+    if root_cert.subject() != root_cert.issuer() {
+        return Err(Error::Invalid(
+            "direct TLS certificate chain must end with its root CA".into(),
+        ));
+    }
+    let anchors = [webpki::anchor_from_trusted_cert(root).map_err(invalid)?];
+    let leaf = webpki::EndEntityCert::try_from(leaf).map_err(invalid)?;
+    let verified = leaf
+        .verify_for_usage(
+            provider.signature_verification_algorithms.all,
+            &anchors,
+            intermediates,
+            UnixTime::now(),
+            webpki::KeyUsage::server_auth(),
+            None,
+            None,
+        )
+        .map_err(invalid)?;
+    if verified.intermediate_certificates().count() != intermediates.len() {
+        return Err(Error::Invalid(
+            "unused certificate in direct TLS chain".into(),
+        ));
+    }
+    let identity = CertifiedKey::from_der(certificates, private_key, &provider)
+        .map_err(|e| Error::Invalid(format!("invalid TLS certificate or key: {e}")))?;
+    if identity
+        .key
+        .choose_scheme(
+            &provider
+                .signature_verification_algorithms
+                .supported_schemes(),
+        )
+        .is_none()
+    {
+        return Err(Error::Invalid(
+            "direct TLS signing key does not match its allowed profile".into(),
+        ));
+    }
+    let resolver: Arc<dyn rustls::server::ResolvesServerCert> =
+        Arc::new(rustls::sign::SingleCertAndKey::from(identity));
+    let server = |provider| -> Result<_> {
+        let mut config = mobius::protocol::tls::server_builder_with_provider(provider)
+            .map_err(|e| Error::Invalid(format!("invalid TLS policy: {e}")))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::clone(&resolver));
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Arc::new(config))
+    };
+    Ok(DirectTls {
+        gateway: server(Arc::clone(&mobius::protocol::tls::PROVIDER))?,
+        webhook: server(provider)?,
+    })
 }
 
 pub(super) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
-    let certificates = CertificateDer::pem_reader_iter(File::open(path)?)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(pem_error)?;
+    let contents = mobius::read_within(File::open(path)?, MAX_TLS_PEM_BYTES)?
+        .ok_or_else(|| Error::Invalid("TLS certificate file exceeds 1 MiB".into()))?;
+    let certificates: std::result::Result<Vec<_>, _> =
+        CertificateDer::pem_slice_iter(&contents).collect();
+    let certificates = certificates.map_err(pem_error)?;
     if certificates.is_empty() {
         return Err(Error::Invalid("TLS certificate file is empty".into()));
     }
@@ -1287,7 +1317,9 @@ pub(super) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'stati
 }
 
 pub(super) fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
-    PrivateKeyDer::pem_reader_iter(File::open(path)?)
+    let contents = mobius::read_within(File::open(path)?, MAX_TLS_PEM_BYTES)?
+        .ok_or_else(|| Error::Invalid("TLS private-key file exceeds 1 MiB".into()))?;
+    PrivateKeyDer::pem_slice_iter(&contents)
         .next()
         .transpose()
         .map_err(pem_error)?
@@ -1307,6 +1339,42 @@ mod tests {
     use super::*;
     use crate::wire::{FrameReader, RunStats};
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn repair_evidence_must_match_the_transport() {
+        use crate::wire::ReplacementCredential::{ChannelProof, LocalDigest};
+        let dir = tempfile::tempdir().unwrap();
+        let (store, grant) =
+            AuthStore::initialize(dir.path().join("auth.json"), Default::default()).unwrap();
+        let old = store.pair(&grant.code, "device").unwrap();
+        let previous = crate::auth::digest(&old.token);
+        let code = store.create_pairing_code().unwrap();
+        let bound = ChannelCredential {
+            digest: crate::auth::digest(&code.code),
+            exporter: [42; 32],
+        };
+        let tag = crate::channel::tls::proof(&previous, b"replace", &bound.exporter);
+        for (credential, replacement, accepted) in [
+            (Some(&bound), LocalDigest(previous), false),
+            (None, ChannelProof(tag), false),
+            (Some(&bound), ChannelProof(tag), true),
+        ] {
+            let request = PreAuthClientMessage::RepairPairing {
+                code: if credential.is_some() {
+                    String::new()
+                } else {
+                    code.code.clone()
+                },
+                replacement,
+                client_label: "device".into(),
+                client: ClientCapabilities::default(),
+            };
+            let result = authenticate_client(request, &store, &mut tokio::io::sink(), credential)
+                .await
+                .unwrap();
+            assert_eq!(result.is_some(), accepted);
+        }
+    }
 
     fn profile() -> ProfileSnapshot {
         ProfileSnapshot {

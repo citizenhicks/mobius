@@ -49,20 +49,8 @@ impl TelemetryConfig {
             let url = url::Url::parse(&sink.url).map_err(|error| {
                 invalid("url", &format!("must be an absolute HTTP(S) URL: {error}"))
             })?;
-            let loopback = match url.host() {
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                Some(url::Host::Domain("localhost")) => true,
-                _ => false,
-            };
-            if url.host().is_none()
-                || !(url.scheme() == "https"
-                    || url.scheme() == "http" && (loopback || self.policy.allow_insecure_http))
-            {
-                return Err(invalid(
-                    "url",
-                    "requires HTTPS or an explicit operator HTTP policy",
-                ));
+            if !mobius::protocol::tls::external::permits_http_url(&url) {
+                return Err(invalid("url", "requires HTTPS or loopback HTTP"));
             }
             if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
                 return Err(invalid("url", "must not contain credentials or a fragment"));

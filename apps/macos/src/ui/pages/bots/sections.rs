@@ -35,7 +35,7 @@ impl Workspace {
         self.ensure_draft(&scope, window, cx);
         let subtitle = match &scope {
             AgentScope::Defaults => {
-                "The prompt, model, and capabilities new möbius Bots start from.".into()
+                "The prompt, model, and capabilities new möbius bots start from.".into()
             }
             AgentScope::Bot(id) => self
                 .client
@@ -75,7 +75,7 @@ impl Workspace {
             Some(&defaults.config)
         });
         let header = PageHeader::new("Agent defaults")
-            .subtitle("The prompt, model, and capabilities new möbius Bots start from.");
+            .subtitle("The prompt, model, and capabilities new möbius bots start from.");
         page("agent-defaults", header)
             .child(self.agent_cards(&scope, &AgentSection::DEFAULTS, defaults, cx))
             .children(self.capabilities_grid(&scope, cx))
@@ -134,7 +134,7 @@ impl Workspace {
         let detail = if !self.client.link.is_ready() {
             "Connect to a gateway first."
         } else if matches!(scope, AgentScope::Bot(_)) {
-            "This Bot is no longer available."
+            "This bot is no longer available."
         } else {
             "Configure a provider first."
         };
@@ -172,7 +172,7 @@ impl Workspace {
             .map_or_default(|bot| format!("@{}", bot.handle));
         let harness = self.scope_harness(scope).unwrap_or(HarnessKind::Mobius);
         let mut harness_row = Row::new("identity-harness", "Harness")
-            .subtitle("Chosen when the Bot was created; it can’t change.")
+            .subtitle("Chosen when the bot was created; it can’t change.")
             .value(crate::ui::pages::harness::name(harness));
         if !self.harness_available(harness) {
             harness_row = harness_row.status(self.palette.warning, "Not available on this gateway");
@@ -287,9 +287,9 @@ impl Workspace {
         };
         let detail = match scope.as_ref() {
             AgentScope::Defaults => {
-                "Sets the provider, model, and reasoning inherited by new Bots."
+                "Sets the provider, model, and reasoning inherited by new bots."
             }
-            AgentScope::Bot(_) => "Sets the provider, model, and reasoning used by this Bot.",
+            AgentScope::Bot(_) => "Sets the provider, model, and reasoning used by this bot.",
         };
         let picker = self.model_popover(surface, ModelTarget::Draft(Rc::clone(scope)), true, cx);
         let group = Group::new().child(

@@ -77,17 +77,16 @@ async fn transport(api: VoiceApi) -> (Arc<RealtimeTransport>, TcpListener) {
     let mut calls_url = Url::parse(&format!("{base}/calls")).unwrap();
     calls_url.set_query(Some("intent=quicksilver&architecture=avas"));
     (
-        Arc::new(RealtimeTransport {
-            api,
-            client: crate::backend::model::provider::http_client_builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap(),
-            auth: Arc::new(Auth::default()),
-            calls_url,
-            api_url: Url::parse(&base.replace("/realtime", "/live")).unwrap(),
-            settings: crate::backend::model::ModelTransportSettings::default(),
-        }),
+        Arc::new(
+            RealtimeTransport::with_endpoints(
+                api,
+                Arc::new(Auth::default()),
+                calls_url.as_str(),
+                &base.replace("/realtime", "/live"),
+                crate::backend::model::ModelTransportSettings::default(),
+            )
+            .unwrap(),
+        ),
         listener,
     )
 }
@@ -615,4 +614,29 @@ async fn sideband_event_backpressure_preserves_order_and_terminal_errors() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn voice_rejects_remote_plaintext_for_calls_and_sideband() {
+    for (calls, sideband) in [
+        (
+            "http://provider.example/calls",
+            "https://provider.example/live",
+        ),
+        (
+            "https://provider.example/calls",
+            "http://provider.example/live",
+        ),
+    ] {
+        assert!(
+            RealtimeTransport::with_endpoints(
+                VoiceApi::OpenAi,
+                Arc::new(Auth::default()),
+                calls,
+                sideband,
+                crate::backend::model::ModelTransportSettings::default(),
+            )
+            .is_err()
+        );
+    }
 }

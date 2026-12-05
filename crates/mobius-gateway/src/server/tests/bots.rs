@@ -57,7 +57,6 @@ async fn bot_catalog_broadcasts_do_not_reintroduce_a_deleted_bot() {
         },
         Instant::now()
             + Duration::from_secs(ConnectionPolicy::default().authentication_timeout_seconds),
-        None,
     ));
     let mut deleted = false;
     loop {

@@ -133,7 +133,7 @@ impl Workspace {
             return;
         }
         let Some(bot_id) = self.draft_bot().map(|bot| Arc::clone(&bot.id)) else {
-            self.report("Configure a Bot in the connected gateway first.");
+            self.report("Configure a bot in the connected gateway first.");
             cx.notify();
             return;
         };

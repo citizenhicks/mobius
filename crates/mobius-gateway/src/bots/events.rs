@@ -4,7 +4,6 @@ use mobius::SessionId;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use sha2::{Digest as _, Sha256};
 
 use super::StoredRoutine;
 use super::storage::{BotStorage, save_catalog_row};
@@ -927,6 +926,7 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 pub(crate) fn stable_id(prefix: &str, first: &str, second: &str) -> String {
+    use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
     hash.update((first.len() as u64).to_be_bytes());
     hash.update(first.as_bytes());

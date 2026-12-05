@@ -95,9 +95,18 @@ pub fn configure_text() {
 /// Obtains Cloud admission from Keychain only for the signed-in account's gateway.
 /// Self-hosted endpoints are returned without any Cloud credential.
 pub fn gateway_endpoint(
-    endpoint: mobius_gateway::client::Endpoint,
+    mut endpoint: mobius_gateway::client::Endpoint,
 ) -> mobius_gateway::Result<mobius_gateway::client::Endpoint> {
-    let address = CString::new(endpoint.to_string()).map_err(|error| {
+    let address = endpoint.to_string();
+    if endpoint.is_websocket() {
+        let url = reqwest::Url::parse(&address).map_err(|error| {
+            mobius_gateway::Error::Invalid(format!("Invalid relay URL: {error}"))
+        })?;
+        if super::cloud_http::bundled_origin(&url) {
+            endpoint = endpoint.with_hosted_relay()?;
+        }
+    }
+    let address = CString::new(address).map_err(|error| {
         tracing::warn!(%error, "Gateway endpoint contains a NUL byte");
         mobius_gateway::Error::Invalid("Invalid gateway endpoint.".into())
     })?;
@@ -377,6 +386,8 @@ pub struct CloudStatus {
     /// The provider of the saved sign-in, e.g. "apple".
     pub provider: Option<String>,
     pub stage: Option<CloudStage>,
+    /// Cloud could not revoke the sign-in; signing out on this Mac alone is offered.
+    pub sign_out_failed: bool,
     pub error_kind: Option<CloudErrorKind>,
     pub error: Option<String>,
 }
@@ -416,6 +427,8 @@ pub enum CloudAction {
     Connect,
     SignOut,
     ConfirmAge,
+    /// Forgets the sign-in on this Mac without asking Cloud to revoke it.
+    SignOutLocal,
 }
 
 impl CloudAction {
@@ -426,6 +439,7 @@ impl CloudAction {
             Self::Connect => 2,
             Self::SignOut => 3,
             Self::ConfirmAge => 4,
+            Self::SignOutLocal => 5,
             Self::SignIn(provider) => 16 + provider,
         }
     }
@@ -458,40 +472,6 @@ pub fn cloud_owns_gateway(endpoint: &str) -> bool {
     };
     // SAFETY: Swift reads the valid C string synchronously without retaining it.
     unsafe { mobius_native_cloud_owns_gateway(endpoint.as_ptr()) }
-}
-
-/// Sparkle's update state; Swift owns it and asks for a render after every change.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct UpdateStatus {
-    /// Sparkle can update this bundle; `reason` says why not otherwise.
-    pub supported: bool,
-    pub reason: Option<String>,
-    pub stage: UpdateStage,
-    pub version: Option<String>,
-    pub notes_url: Option<String>,
-    /// Download or extraction progress, 0 to 1.
-    pub progress: Option<f64>,
-    /// The last check found no newer version.
-    pub up_to_date: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateStage {
-    #[default]
-    Idle,
-    Checking,
-    Available,
-    Downloading,
-    Extracting,
-    Installing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateAction {
-    Check = 0,
-    Install = 1,
 }
 
 /// Reads and frees a Swift `strdup` result, or null.
@@ -660,6 +640,7 @@ impl Native {
     pub fn new(_cx: &gpui::App) -> Self {
         // SAFETY: The process-lifetime callback retains no GPUI pointer; it only wakes a channel.
         unsafe { mobius_native_set_wake(Some(native_wake)) };
+        super::cloud_http::install();
         Self {
             _main_thread: PhantomData,
         }
@@ -805,18 +786,6 @@ impl Native {
     pub fn cloud(&self, action: CloudAction) {
         // SAFETY: Invoked on the main thread; results arrive as native events.
         unsafe { mobius_native_cloud(action.code()) }
-    }
-
-    pub fn update_status(&self) -> UpdateStatus {
-        // SAFETY: Swift returns a strdup allocation, released using its paired free function.
-        owned_json(unsafe { mobius_native_update_status() })
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    }
-
-    pub fn update(&self, action: UpdateAction) {
-        // SAFETY: Invoked on the main thread; progress arrives as status changes.
-        unsafe { mobius_native_update(action as u8) }
     }
 
     pub fn start_voice(&self, session_id: &str, wait_for_session_started: bool) -> Result<()> {
@@ -1080,10 +1049,8 @@ unsafe extern "C" {
         capacity: usize,
     ) -> i32;
     fn mobius_native_foundation_status() -> u8;
-    fn mobius_native_update_status() -> *mut c_char;
     fn mobius_native_cloud_config() -> *mut c_char;
     fn mobius_native_cloud_owns_gateway(endpoint: *const c_char) -> bool;
-    fn mobius_native_update(action: u8);
     fn mobius_native_reduce_motion() -> bool;
     fn mobius_native_voice_start(session: *const c_char, wait_for_session_started: bool);
     fn mobius_native_voice_stop();

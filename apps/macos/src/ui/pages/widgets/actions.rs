@@ -30,7 +30,9 @@ impl Workspace {
                 .when_some(glyph, |button, glyph| {
                     button.icon(icon(glyph, &palette(cx)))
                 })
-                .text_color(self.palette.tone(action.tone))
+                .when(action.tone != FrontendTone::Neutral, |button| {
+                    button.text_color(self.palette.tone(action.tone))
+                })
         };
         #[cfg(feature = "snapshot")]
         let control = control.child(crate::ui::snapshot::probe(format!(

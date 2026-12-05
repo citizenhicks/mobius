@@ -308,6 +308,15 @@ pub(crate) fn lock(shared: &Mutex<GatewayConfig>) -> Result<MutexGuard<'_, Gatew
         .map_err(crate::poisoned("gateway configuration"))
 }
 
+fn validate_storage(storage: u32) -> Result<()> {
+    if storage != STORAGE {
+        return Err(Error::Invalid(format!(
+            "gateway config uses storage-{storage}; expected storage-{STORAGE}"
+        )));
+    }
+    Ok(())
+}
+
 impl GatewayConfig {
     /// Builds validated machine-wide settings and Bot-creation defaults.
     /// # Errors
@@ -648,12 +657,7 @@ impl GatewayConfig {
     ///
     /// Returns an error if the supplied value is invalid.
     pub fn validate(&self) -> Result<()> {
-        if self.storage != STORAGE {
-            return Err(Error::Invalid(format!(
-                "gateway config uses storage-{}; expected storage-{STORAGE}",
-                self.storage
-            )));
-        }
+        validate_storage(self.storage)?;
         self.telemetry.validate()?;
         self.runtime.validate()?;
         self.connections.validate()?;

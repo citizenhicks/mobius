@@ -26,7 +26,7 @@ impl Workspace {
         }
         let pins = self.shell.pinned_bots.clone(); // rules-allow: the preferences file being saved needs its own copy of the pinned map the shell keeps
         self.save_preferences(
-            "pinned Bot",
+            "pinned bot",
             |preferences| preferences.pinned_bots = pins,
             cx,
         );
@@ -70,7 +70,7 @@ impl Workspace {
                     menu,
                     &view,
                     &[MenuAction::new(
-                        if pinned { "Unpin Bot" } else { "Pin Bot" },
+                        if pinned { "Unpin bot" } else { "Pin bot" },
                         if pinned {
                             "hi.pushPinSlash"
                         } else {

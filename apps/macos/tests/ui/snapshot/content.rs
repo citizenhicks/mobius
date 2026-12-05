@@ -144,11 +144,26 @@ pub(super) fn verify_content_action(name: &str, this: &Workspace, cx: &App) {
             ),
             "Open file must activate a separate Files tab"
         );
-        let id = this
-            .content
-            .navigation
-            .file_id(&panel::TabOwner::of(&this.page_tabs), path.into());
-        assert!(this.content.tabs.contains_key(&id));
+        let tab = this.active_content();
+        assert_eq!(
+            tab.and_then(|tab| this.content.navigation.owner(&tab.id)),
+            Some(&panel::TabOwner::of(&this.page_tabs)),
+            "the changed file belongs to the current chat"
+        );
+        let selected = match tab.and_then(|tab| this.tab_mention(&tab.id, cx)) {
+            Some(crate::ui::chat::Mention::Local(file)) => Some(file),
+            Some(crate::ui::chat::Mention::Path(file)) => {
+                let workspace = this
+                    .client
+                    .state
+                    .session
+                    .as_ref()
+                    .and_then(|chat| chat.workspace.as_ref());
+                workspace.map(|workspace| workspace.path.join(file))
+            }
+            _ => None,
+        };
+        assert_eq!(selected, Some(repo("README.md")), "selected changed file");
     } else {
         assert!(
             this.composer.read(cx).value().contains(&format!("@{path}")),

@@ -692,9 +692,6 @@ async fn dispatch_message(
         ClientMessage::ListSshIdentities { request_id } => {
             return list_ssh_identities(writer, request_id).await;
         }
-        ClientMessage::GenerateSshIdentity { request_id } => {
-            return generate_ssh_identity(writer, request_id).await;
-        }
         ClientMessage::SwitchGitBranch {
             request_id,
             session_id,
@@ -1492,7 +1489,10 @@ async fn update_session_file_upload(
         match begin_upload_mutation(connection.selected.as_ref(), connection.bots, &key.0).await {
             Ok(mutation) => mutation,
             Err(rejection) => {
-                connection.uploads.remove(&key);
+                // No chunk or finish was applied while another mutation held the lock.
+                if rejection.code != "gateway_busy" {
+                    connection.uploads.remove(&key);
+                }
                 return write_rejection(writer, request_id, rejection).await;
             }
         };
@@ -2329,24 +2329,6 @@ async fn approve_git_credential(
             username: Some(username),
         }
     })
-    .await
-}
-
-async fn generate_ssh_identity(
-    writer: &mut (impl AsyncWrite + Unpin),
-    request_id: Arc<str>,
-) -> Result<()> {
-    let generated = crate::host::ssh::generate().await;
-    respond(
-        writer,
-        request_id,
-        generated,
-        |request_id, (identity, public_key)| ServerMessage::SshIdentityGenerated {
-            request_id,
-            identity,
-            public_key,
-        },
-    )
     .await
 }
 

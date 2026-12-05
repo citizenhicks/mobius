@@ -1,4 +1,4 @@
-//! Remote interface images use the same ring-backed reqwest as the framework.
+//! Remote images use the framework’s external TLS profiles.
 
 use std::io;
 use std::time::Duration;
@@ -9,6 +9,7 @@ use gpui::http_client::{
     AsyncBody, HttpClient, Inner, Method, RedirectPolicy, Request, RequestTimeout, Response, Url,
 };
 use hyper::header::HeaderValue;
+use mobius::protocol::tls::external::permits_http_url;
 use reqwest::Client;
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
@@ -22,12 +23,18 @@ pub(crate) struct ImageClient {
 impl ImageClient {
     pub(crate) fn new() -> anyhow::Result<Self> {
         let user_agent = HeaderValue::from_static(concat!("mobius/", env!("CARGO_PKG_VERSION")));
-        let client = mobius::backend::model::provider::http_client_builder()
+        let client = mobius::protocol::tls::external::http_client_builder(None)?
             .user_agent(&user_agent)
             .connect_timeout(Duration::from_secs(10))
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::limited(100))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if permits_http_url(attempt.url()) {
+                    reqwest::redirect::Policy::limited(100).redirect(attempt)
+                } else {
+                    attempt.error("remote images require HTTPS")
+                }
+            }))
             .build()?;
         let runtime = mobius_client::shared_runtime()?;
         Ok(Self {
@@ -64,10 +71,11 @@ impl HttpClient for ImageClient {
                 anyhow::bail!("the image client requires redirects to be enabled")
             });
         }
-        let mut request = self
-            .client
-            .get(parts.uri.to_string())
-            .headers(parts.headers);
+        let url = match Url::parse(&parts.uri.to_string()) {
+            Ok(url) if permits_http_url(&url) => url,
+            _ => return Box::pin(async { anyhow::bail!("remote images require HTTPS") }),
+        };
+        let mut request = self.client.get(url).headers(parts.headers);
         if let Some(timeout) = parts.extensions.get::<RequestTimeout>() {
             request = request.timeout(timeout.0);
         }

@@ -70,7 +70,7 @@ automatically. Library hosts select the same typed `ProcfsMode` through `LocalSa
 Capacity defaults are 32 authenticated connections, 8 pre-authentication connections,
 32 resident sessions, 8 pending uploads per connection and 32 paired clients including
 the local operator. Counts accept 1–4096. The authentication deadline defaults to
-5 seconds (1–3600) and covers TCP, TLS/Noise and the authentication frame together.
+5 seconds (1–3600) and covers TCP, TLS and the authentication frame together.
 A chat with no connected client and nothing happening in it for `idle_session_minutes`
 (default 30, 1–1440) is released from memory and reloads from its checkpoint on the next
 message, so resident memory follows the chats in use rather than the session limit. Set it
@@ -314,10 +314,20 @@ start_page = "about:blank"
 
 System Node, external Playwright and system Chromium can be combined without bundled
 Node/browsers. Mismatched workers fail with instructions to re-export current resources.
-Installer subprocesses inherit proxy, download mirror and CA settings, not provider
-credentials. Their executable search path contains the selected Node directory plus
-`/usr/bin` and `/bin`; it does not inherit the gateway's ambient `PATH`. PEM CA configuration also applies to Node archive downloads; `SSL_CERT_FILE`
-is mapped to Node's extra CA setting.
+Managed Node.js, browser downloads and custom npm registries require TLS 1.3, AES-256-GCM
+and either standalone ML-KEM-768 or X25519MLKEM768. Both key exchanges accept
+a hostname-verified ML-DSA-65, RSA or ECDSA certificate under a trusted root.
+Use `computer.ca_file` for a private HTTPS mirror’s trust root. The installers
+fetch through a short-lived loopback mirror. The gateway verifies each upstream
+HTTPS redirect and handles configured HTTP proxies. For the two lockfile-pinned
+Playwright tarballs at `https://registry.npmjs.org:443`, the gateway allows
+conventional TLS, trusts only public CAs, and refuses redirects. npm verifies
+the SHA-512 hash of each tarball before installation.
+Chromium uses its own network stack for browsing. [Tested endpoints](ENCRYPTION.md#provider-compatibility)
+
+The installer executable search path contains the selected Node directory,
+`/usr/bin` and `/bin`. The child processes receive the temporary mirror address.
+The gateway reads the proxy and certificate settings for upstream connections.
 
 Browser sandboxing defaults to enabled. A root container must explicitly choose
 `computer.browser.sandbox = false` if its environment requires that policy. Root with
@@ -330,7 +340,12 @@ and headed launch paths share the browser policy.
 
 `set-desktop --enabled true` enables the desktop. `[computer.desktop]` accepts
 `resolution` (default `[1365,768]`), `depth` (24), `display_start`/`display_end` (100–200)
-and `startup_timeout_seconds` (15). `[computer.desktop.tools]` selects `xauth`, `xvnc`,
+and `startup_timeout_seconds` (15). Set `socket_directory` to a dedicated absolute
+directory on a local filesystem that supports Unix sockets when desktop state is
+on a network or shared volume. Its parent must exist. The gateway creates the
+directory with mode 0700 and requires an existing directory to have the same mode
+and owner as the gateway user. The default socket is `desktop/rfb.sock` under the
+state directory. The browser profile is configured independently. `[computer.desktop.tools]` selects `xauth`, `xvnc`,
 `vncconfig` and `setpriv` by command/absolute path. Linux requires Bubblewrap, Chromium
 system libraries, TigerVNC, xauth and **setpriv (util-linux)**.
 
@@ -403,19 +418,17 @@ and delivery status; bearer sources, URL paths/queries and custom header values 
 omitted. `--upload-admission` enables one POST decision collector, and failures reject
 that upload with a retryable error. No collector means no remote allowance enforcement.
 
-HTTPS and loopback HTTP are accepted by default. Private HTTP requires local operator
-policy, changed while stopped:
+Remote collectors require HTTPS. A local collector can use HTTP on loopback. Set request and upload deadlines while the gateway is stopped:
 
 ```toml
 [telemetry.policy]
-allow_insecure_http = true
 request_timeout_seconds = 20
 upload_admission_timeout_seconds = 30
 ```
 
-After validation, an operator can add a private collector with `telemetry add`.
+After validation, an operator can add a collector with `telemetry add`.
 
-`[telemetry.policy]` contains `allow_insecure_http` (false), `request_timeout_seconds`
+`[telemetry.policy]` contains `request_timeout_seconds`
 and `upload_admission_timeout_seconds` (both 10, range 1–3600). Admission's deadline
 includes its fresh measurement. Each sink owns its interval, snapshot sections
 (`activity`, `usage`, `runs`, `storage`, `resources`, `context`), hook events and safe
@@ -516,12 +529,17 @@ detach, reset another holder's inhibitor, or depend on telemetry requests for cl
 
 ## Extension sources
 
-HTTPS Git URLs accept custom ports. Explicit SSH URLs such as
-`ssh://git@git.example.com:2222/team/tools.git` use native keys, host-key verification,
-operator SSH configuration and `SSH_AUTH_SOCK` in batch mode. Embedded passwords,
-HTTPS usernames, queries, fragments and unsafe refs are rejected. Git credential helpers
-and repository hooks remain disabled during installation. Extension hook execution
-retains its explicit authorization contract.
+Extension installs and updates use smart HTTPS Git. The Git operation at exactly
+`github.com:443` may use conventional TLS. Other Git origins must negotiate the
+external post-quantum profile, including redirect targets. Private repositories can use HTTPS Basic credentials in the
+install URL. The gateway sends them only to the original HTTPS origin and strips them
+from the stored source. To update a private repository, install the same URL, ref
+and subdirectory again with fresh credentials. The ordinary Update action fetches
+the stored URL anonymously. The gateway follows up to five HTTPS smart-discovery
+redirects, verifying TLS on each connection. Queries and fragments on the install
+URL are rejected. Git credential helpers and repository hooks stay disabled during
+checkout. A changed snapshot requires fresh authorization for its extension hooks.
+Legacy SSH source records require a fresh HTTPS installation for this release.
 
 ## Environment reference
 
@@ -536,11 +554,11 @@ retains its explicit authorization contract.
 | `MOBIUS_GATEWAY_ACCESS_EXPIRES_AT` | Explicit access expiry, Unix seconds |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Default-endpoint provider credentials |
 | `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` | Other default-endpoint provider credentials |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy policy; installer and extension Git also forward lowercase variants |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Trust settings; PEM file added to download trust |
-| `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `npm_config_cafile` | Node/npm installer CA settings |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | HTTP client and managed installer proxy policy, including lowercase variants. Extension Git connects directly to its HTTPS origin. |
+| `SSL_CERT_FILE` | PEM trust bundle for direct TLS, provider connections and managed downloads. |
+| `npm_config_cafile`, `NODE_EXTRA_CA_CERTS` | Additional PEM trust file for package and browser downloads. Explicit `computer.ca_file` takes precedence, then the npm-specific file for packages. |
 | `PLAYWRIGHT_DOWNLOAD_HOST`, `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST` | Browser distribution mirrors |
-| `SSH_AUTH_SOCK` | Native SSH agent for extension Git |
+| `npm_config_registry` | HTTPS package mirror for managed runtime installation. The lockfile supplies package integrity hashes. |
 | `HOME`, `USERPROFILE`, `PATH` | Native home/executable discovery |
 | `USER`, `USERNAME` | Optional local session display name |
 

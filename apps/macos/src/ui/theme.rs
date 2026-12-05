@@ -105,20 +105,26 @@ impl Accent {
     }
 }
 
+/// The White mark's folded face on a dark ground, a step under its ribbon
+/// (`MobiusPalette.artworkFold`).
+pub(crate) fn white_fold() -> Hsla {
+    color(0.663, 0.702, 0.769).into()
+}
+
 /// Which hues the eight tints take: the soft Nord ones, or brighter ones.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TintPalette {
-    Nord,
+    Vivid,
     #[default]
     #[serde(other)]
-    Vivid,
+    Nord,
 }
 
 thread_local! {
     // GPUI has one UI thread. Tints are read where there is no App context, as the font
     // set is; Preferences::palette owns it.
-    static TINT_PALETTE: std::cell::Cell<TintPalette> = const { std::cell::Cell::new(TintPalette::Vivid) };
+    static TINT_PALETTE: std::cell::Cell<TintPalette> = const { std::cell::Cell::new(TintPalette::Nord) };
 }
 
 impl TintPalette {
@@ -260,19 +266,30 @@ pub struct Palette {
     pub raised: Hsla,
     pub line: Hsla,
     pub accent: Hsla,
+    /// Fill of labelled filled buttons, dark enough for an `on_accent` label at 4.5:1.
     pub accent_fill: Hsla,
     pub accent_soft: Hsla,
     pub signal: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
+    /// Words in the signal, warning and danger colours (`readable`); the hues stay for
+    /// fills, dots and glyphs.
+    pub signal_text: Hsla,
+    pub warning_text: Hsla,
+    pub danger_text: Hsla,
+    /// A solid danger-coloured button: `danger`, darkened until its white label reads.
+    pub danger_fill: Hsla,
+    /// Text and glyphs on `danger_fill`.
+    pub on_danger_fill: Hsla,
     pub muted: Hsla,
     /// Interface text, a step softer than `ink` like macOS's label colour.
     pub text: Hsla,
     /// The full-strength foreground, kept for transcript prose and the colour editor.
     pub ink: Hsla,
     pub on_accent: Hsla,
-    /// Vivid fill of filled action buttons (send, dictation, primary actions). White
-    /// follows the foreground, so it inverts to near-black on a light page.
+    /// Vivid fill of glyph-only action buttons (send, dictation); labelled buttons take
+    /// `accent_fill`. White follows the foreground, so it inverts to near-black on a
+    /// light page.
     pub button_accent: Hsla,
     /// Titlebar and rail: one recessed L-frame.
     pub chrome: Hsla,
@@ -360,18 +377,15 @@ impl Palette {
         let float: Hsla = sidebar.into();
         let control: Hsla = raised.into();
         let inset = if is_dark { recessed.into() } else { line };
-        let label = soften_for_surfaces(
-            canvas,
-            text,
-            [
-                chrome,
-                float,
-                card,
-                control,
-                inset,
-                mix(control, muted, 0.20),
-            ],
-        );
+        let held = mix(control, muted, 0.20);
+        let surfaces = [canvas.into(), chrome, float, card, control, inset, held];
+        let label = soften_for_surfaces(canvas, text, surfaces);
+        // Where words rest: the canvas and every surface but a held control.
+        let resting = &surfaces[..6];
+        let danger: Hsla = danger.into();
+        // Softened first, so the dark red stays as quiet as it was.
+        let quiet = if is_dark { 0.5 } else { 0.15 };
+        let on_accent: Hsla = rgb(0xec_ef_f4).into();
         Self {
             chrome,
             sheet: canvas.into(),
@@ -391,15 +405,20 @@ impl Palette {
                 interface_accent
             },
             accent: interface_accent,
-            accent_fill,
+            accent_fill: readable(accent_fill, &[on_accent], gpui::black()),
             accent_soft,
             signal: signal.into(),
             warning: warning.into(),
-            danger: danger.into(),
+            danger,
+            signal_text: readable(signal.into(), resting, label),
+            warning_text: readable(warning.into(), resting, label),
+            danger_text: readable(mix(danger, label, quiet), resting, label),
+            danger_fill: readable(danger, &[gpui::white()], gpui::black()),
+            on_danger_fill: gpui::white(),
             muted,
             text: label,
             ink: text.into(),
-            on_accent: rgb(0xec_ef_f4).into(),
+            on_accent,
             button_accent: button_fill(tint, text),
             canvas: canvas.into(),
             is_dark,
@@ -479,8 +498,8 @@ impl Palette {
         }
     }
 
-    /// Glyph and label on `button_accent`: the foreground, or the page where the
-    /// foreground would not read on the fill.
+    /// Glyph on `button_accent` (3:1): the foreground, or the page where the foreground
+    /// would not read on the fill. Labels sit on `accent_fill` in `on_accent`.
     pub fn on_button_accent(&self) -> Hsla {
         if contrast(self.ink, self.button_accent) >= 3. {
             self.ink
@@ -491,10 +510,10 @@ impl Palette {
 
     pub fn tone(&self, tone: FrontendTone) -> Hsla {
         match tone {
-            FrontendTone::Neutral => self.text,
-            FrontendTone::Success => self.signal,
-            FrontendTone::Warning => self.warning,
-            FrontendTone::Error => self.danger,
+            FrontendTone::Neutral => self.muted,
+            FrontendTone::Success => self.signal_text,
+            FrontendTone::Warning => self.warning_text,
+            FrontendTone::Error => self.danger_text,
         }
     }
 
@@ -546,22 +565,27 @@ impl Palette {
         colors.button_hover = hover;
         colors.button_active = pressed;
         colors.button_foreground = self.text;
-        colors.button_primary = self.button_accent;
-        colors.button_primary_hover = mix(self.button_accent, self.on_button_accent(), 0.08);
-        colors.button_primary_active = mix(self.button_accent, black, 0.10);
-        colors.button_primary_foreground = self.on_button_accent();
+        colors.button_primary = self.accent_fill;
+        colors.button_primary_hover = mix(self.accent_fill, self.on_accent, 0.08);
+        colors.button_primary_active = mix(self.accent_fill, black, 0.10);
+        colors.button_primary_foreground = self.on_accent;
+        // The library's info button is the glyph-only one: send, stop and dictation.
+        colors.button_info = self.button_accent;
+        colors.button_info_hover = mix(self.button_accent, self.on_button_accent(), 0.08);
+        colors.button_info_active = mix(self.button_accent, black, 0.10);
+        colors.button_info_foreground = self.on_button_accent();
         colors.button_secondary = self.control;
         colors.button_secondary_hover = hover;
         colors.button_secondary_active = pressed;
         colors.button_secondary_foreground = self.text;
-        colors.button_danger = self.danger;
-        colors.button_danger_hover = mix(self.danger, white, 0.08);
-        colors.button_danger_active = mix(self.danger, black, 0.10);
-        colors.button_danger_foreground = white;
+        colors.button_danger = self.danger_fill;
+        colors.button_danger_hover = mix(self.danger_fill, white, 0.08);
+        colors.button_danger_active = mix(self.danger_fill, black, 0.10);
+        colors.button_danger_foreground = self.on_danger_fill;
         colors.danger = self.danger;
         colors.danger_hover = mix(self.danger, white, 0.08);
         colors.danger_active = mix(self.danger, black, 0.10);
-        colors.danger_foreground = white;
+        colors.danger_foreground = self.on_danger_fill;
         colors.secondary = self.control;
         colors.secondary_hover = hover;
         colors.secondary_active = pressed;
@@ -654,12 +678,16 @@ fn tinted_fills(hue: Rgba, tint: Accent, is_dark: bool, panel: Hsla) -> (Hsla, H
         hue.blend(rgb(0).alpha(shade)).into(),
         panel
             .to_rgb()
-            .blend(hue.alpha(if is_dark { 0.10 } else { 0.18 }))
+            .blend(hue.alpha(if is_dark || tint == Accent::White {
+                0.10
+            } else {
+                0.18
+            }))
             .into(),
     )
 }
 
-fn soften_for_surfaces(background: Rgba, ink: Rgba, surfaces: [Hsla; 6]) -> Hsla {
+fn soften_for_surfaces(background: Rgba, ink: Rgba, surfaces: [Hsla; 7]) -> Hsla {
     let label = soften(background, ink);
     let ink: Hsla = ink.into();
     if surfaces
@@ -670,6 +698,20 @@ fn soften_for_surfaces(background: Rgba, ink: Rgba, surfaces: [Hsla; 6]) -> Hsla
     } else {
         label
     }
+}
+
+/// A colour for words: `hue` where it reaches 4.5:1 on every one of `surfaces`, otherwise
+/// stepped toward `ink` until it does, ending at `ink`. Against a label and black it is
+/// also a fill darkened until that label reads.
+fn readable(hue: Hsla, surfaces: &[Hsla], ink: Hsla) -> Hsla {
+    (0..50_u8)
+        .map(|step| mix(hue, ink, f32::from(step) * 0.02))
+        .find(|text| {
+            surfaces
+                .iter()
+                .all(|surface| contrast(*text, *surface) >= 4.5)
+        })
+        .unwrap_or(ink)
 }
 
 fn color(r: f32, g: f32, b: f32) -> Rgba {
@@ -722,5 +764,48 @@ mod tests {
             let got = [n.canvas, n.frame, n.sidebar, n.muted, n.text, n.raised].map(hex);
             assert_eq!(got, expected, "dark: {is_dark}");
         }
+    }
+
+    #[test]
+    fn default_danger_text_stays_red_and_readable_and_its_fill_label_reads() {
+        for is_dark in [true, false] {
+            let p = Palette::new(is_dark, Accent::default(), Colors::default());
+            assert_ne!(p.danger_text, p.text, "dark: {is_dark}");
+            for surface in [p.canvas, p.card, p.control, p.inset] {
+                assert!(contrast(p.danger_text, surface) >= 4.5, "dark: {is_dark}");
+            }
+            assert!(
+                contrast(p.on_danger_fill, p.danger_fill) >= 4.5,
+                "dark: {is_dark}"
+            );
+            assert_eq!(p.tone(FrontendTone::Error), p.danger_text);
+            assert_eq!(p.tone(FrontendTone::Neutral), p.muted);
+        }
+    }
+
+    #[test]
+    fn words_and_button_labels_read_in_every_tint_and_palette() {
+        for palette in TintPalette::ALL {
+            palette.install();
+            for (tint, is_dark) in Accent::ALL
+                .into_iter()
+                .flat_map(|tint| [(tint, true), (tint, false)])
+            {
+                let p = Palette::new(is_dark, tint, Colors::default());
+                let at = format!("{palette:?} {tint:?} dark: {is_dark}");
+                assert!(contrast(p.on_accent, p.accent_fill) >= 4.5, "{at}");
+                assert!(contrast(p.on_danger_fill, p.danger_fill) >= 4.5, "{at}");
+                assert!(
+                    contrast(p.on_button_accent(), p.button_accent) >= 3.,
+                    "{at}"
+                );
+                for surface in [p.canvas, p.chrome, p.float, p.card, p.control, p.inset] {
+                    for text in [p.signal_text, p.warning_text, p.danger_text] {
+                        assert!(contrast(text, surface) >= 4.5, "{at}");
+                    }
+                }
+            }
+        }
+        TintPalette::Nord.install();
     }
 }

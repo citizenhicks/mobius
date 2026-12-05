@@ -39,7 +39,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::{ResizableState, Sizable, WindowExt};
+use gpui_component::{ResizableState, WindowExt};
 use mobius::SessionId;
 use primitives::{
     BotFace, BotFaceView, BotMood, Card, CardDetail, CardGrid, CardMark, CardZoom, EditKind,

@@ -214,7 +214,7 @@ impl Workspace {
                 .disabled(action.disabled)
                 .when(!action.disabled, |button| match action.tone {
                     ActionTone::Plain => button,
-                    ActionTone::Destructive => button.text_color(p.danger),
+                    ActionTone::Destructive => button.text_color(p.danger_text),
                     ActionTone::Primary => button.text_color(p.accent),
                 })
                 .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)));

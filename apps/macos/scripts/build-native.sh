@@ -19,9 +19,8 @@ bin_dir="$("${swift_build[@]}" --show-bin-path)"
 # cached signature stale, and the next launch is killed with "Code Signature Invalid".
 cp "$bin_dir/libMobiusNative.dylib" "$output_dir/.libMobiusNative.dylib.new"
 mv -f "$output_dir/.libMobiusNative.dylib.new" "$output_dir/libMobiusNative.dylib"
-for framework in LiveKitWebRTC Sparkle; do
-    rm -rf "$output_dir/.$framework.framework.new"
-    ditto "$bin_dir/$framework.framework" "$output_dir/.$framework.framework.new"
-    rm -rf "$output_dir/$framework.framework"
-    mv "$output_dir/.$framework.framework.new" "$output_dir/$framework.framework"
-done
+framework=LiveKitWebRTC
+rm -rf "$output_dir/.$framework.framework.new"
+ditto "$bin_dir/$framework.framework" "$output_dir/.$framework.framework.new"
+rm -rf "$output_dir/$framework.framework"
+mv "$output_dir/.$framework.framework.new" "$output_dir/$framework.framework"

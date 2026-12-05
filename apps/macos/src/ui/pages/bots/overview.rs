@@ -29,12 +29,12 @@ impl Workspace {
         if let Some(id) = first {
             return self.render_bot(&id, window, cx);
         }
-        let create = button("create-first-bot", "New Bot")
+        let create = button("create-first-bot", "New bot")
             .primary()
             .disabled(!self.client.link.is_ready())
             .on_click(cx.listener(|this, _, window, cx| this.create_bot_dialog(window, cx)));
         page("bots", PageHeader::new("Bots")).child(
-            EmptyState::new("bot.face", "No Bots yet")
+            EmptyState::new("bot.face", "No bots yet")
                 .detail("Durable agents and their routines.")
                 .action(create),
         )
@@ -52,7 +52,7 @@ impl Workspace {
         let Some(bot) = self.client.state.bot(id) else {
             return page("bot", PageHeader::new("Bot unavailable")).child(
                 EmptyState::new("bot.face", "Bot unavailable")
-                    .detail("This Bot is no longer available."),
+                    .detail("This bot is no longer available."),
             );
         };
         page(
@@ -148,7 +148,7 @@ impl Workspace {
         let mut actions = self.agent_status_actions(&AgentScope::Bot(Arc::clone(&bot.id)), cx);
         actions.extend([
             more,
-            toolbar_button("bot-edit", "Edit Bot", "hi.slidersHorizontal", cx)
+            toolbar_button("bot-edit", "Edit bot", "hi.slidersHorizontal", cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let page = PageTab::BotSettings(Arc::clone(&edit), AgentSection::Identity);
                     this.open_page(page, window, cx);

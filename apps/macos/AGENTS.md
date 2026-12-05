@@ -19,6 +19,10 @@ The gateway owns protocol and capability behavior; this client renders gateway r
 and never re-implements gateway rules. Platform views render presentation types rather
 than branching on middleware names.
 
+## Release channels
+
+The [repository contribution branches](../../AGENTS.md#contribution-branches) apply to macOS. A `dev` build uses gold DEV artwork and version `0.18.x-dev.N`. A `nightly` build uses violet NIGHTLY and `0.18.x-rc.N`. A `main` build uses the original icon and `0.18.x`. The packager selects artwork from the checkout.
+
 ## App-specific rules
 
 - The app is a member of the root Cargo workspace (excluded from `default-members`
@@ -26,9 +30,9 @@ than branching on middleware names.
   the repository root with `-p mobius-desktop -p mobius-browser-helper -p mobius-client`.
 - `unsafe` is allowed only for AppKit, CEF and Objective-C FFI, and every block carries
   a `SAFETY:` comment (`undocumented_unsafe_blocks` is denied).
-- The möbius Cloud sign-in lives here, in `platform/NativeCloud*.swift` and
-  `src/ui/pages/cloud.rs`. It is the one place hosted-service code is allowed; the
-  framework, gateway and CLI stay cloud-agnostic.
+- The möbius Cloud sign-in lives here, in `platform/NativeCloud*.swift`,
+  `src/host/cloud_http.rs` and `src/ui/pages/cloud.rs`. It is the one place
+  hosted-service code is allowed; the framework, gateway and CLI stay cloud-agnostic.
 - `platform/OnDeviceWriters.swift` is the source of a byte-identical copy in the iOS
   app; `scripts/check-native.py` fails when the two differ.
 - `platform/desktop/GatewayWire.swift` carries the gateway protocol version; run

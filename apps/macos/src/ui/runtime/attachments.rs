@@ -164,7 +164,7 @@ impl Workspace {
         } else if self.can_attach_files() {
             self.create_draft(DraftIntent::Attachments(paths), cx);
         } else {
-            self.report("Connect to a gateway and select a Bot to attach files.");
+            self.report("Connect to a gateway and select a bot to attach files.");
             cx.notify();
         }
     }

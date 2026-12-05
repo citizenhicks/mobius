@@ -633,7 +633,7 @@ impl Workspace {
             .flat_map(|sources| sources.files.iter())
             .map(|record| {
                 let origin = match record.origin {
-                    SessionFileOrigin::Agent => "Sent by the Bot",
+                    SessionFileOrigin::Agent => "Sent by the bot",
                     SessionFileOrigin::User => "Sent by you",
                 };
                 (&record.file, origin)

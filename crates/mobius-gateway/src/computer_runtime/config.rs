@@ -209,6 +209,8 @@ mobius::embedded_config! {
     /// Linux desktop geometry, tool discovery, optional components, and artwork.
     #[derive(Debug, PartialEq, Eq)]
     pub struct DesktopConfig {
+        /// Dedicated private directory for the RFB socket. Omitted uses desktop state.
+        pub socket_directory: Option<PathBuf>,
         /// Private virtual display width and height in pixels.
         pub resolution: [u32; 2],
         /// Virtual display colour depth: 16, 24, or 32.
@@ -376,6 +378,14 @@ impl BrowserConfig {
 
 impl DesktopConfig {
     fn validate(&self) -> Result<()> {
+        if let Some(path) = &self.socket_directory {
+            absolute_path(path)?;
+            if path.parent().is_none() {
+                return Err(Error::Invalid(
+                    "desktop socket requires a dedicated directory".into(),
+                ));
+            }
+        }
         dimensions(self.resolution)?;
         deadline(self.startup_timeout_seconds)?;
         if !matches!(self.depth, 16 | 24 | 32)

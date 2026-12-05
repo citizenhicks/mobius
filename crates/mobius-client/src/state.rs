@@ -47,7 +47,6 @@ pub struct GatewayState {
     pub profile: Option<mobius_gateway::wire::ProfileSnapshot>,
     pub git_credential: Option<(bool, Option<String>)>,
     pub ssh_identities: Option<Vec<mobius_gateway::wire::SshIdentityRecord>>,
-    pub ssh_public_key: Option<String>,
     pub clients: Option<(String, Vec<mobius_gateway::wire::ClientStatus>)>,
     /// Every harness's memories, as the last `memories` answer listed them.
     pub memories: Option<Vec<mobius_gateway::wire::MemoryRecord>>,
@@ -244,20 +243,6 @@ impl GatewayState {
             }
             ServerMessage::SshIdentities { identities, .. } => {
                 self.ssh_identities = Some(std::mem::take(identities));
-            }
-            ServerMessage::SshIdentityGenerated {
-                identity,
-                public_key,
-                ..
-            } => {
-                let identities = self.ssh_identities.get_or_insert_default();
-                if !identities
-                    .iter()
-                    .any(|current| current.fingerprint == identity.fingerprint)
-                {
-                    identities.push(identity.clone()); // rules-allow: the runtime dispatches the borrowed message after this, so the state stores a copy
-                }
-                self.ssh_public_key = Some(std::mem::take(public_key));
             }
             ServerMessage::Memories { memories, .. } => {
                 self.memories = Some(std::mem::take(memories));

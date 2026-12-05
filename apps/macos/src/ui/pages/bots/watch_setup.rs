@@ -762,8 +762,7 @@ fn events_filter_field(
             .when(selected, |button| {
                 let palette = cx.global::<crate::ui::theme::Palette>();
                 button.primary().icon(
-                    crate::ui::primitives::icon("hi.check", palette)
-                        .text_color(palette.on_button_accent()),
+                    crate::ui::primitives::icon("hi.check", palette).text_color(palette.on_accent),
                 )
             })
             .disabled(setup.configuring)
@@ -861,7 +860,7 @@ fn advanced_rules_row(
                         crate::ui::primitives::TextEdit::new("Receiver rules", settings.as_str())
                             .kind(crate::ui::primitives::EditKind::Multiline { min: 5, max: 12 })
                             .caption(
-                                "Set authentication, matching fields and the fields sent to the Bot.",
+                                "Set authentication, matching fields and the fields sent to the bot.",
                             ),
                         window,
                         cx,

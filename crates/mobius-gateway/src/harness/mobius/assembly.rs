@@ -320,7 +320,7 @@ pub(crate) async fn assemble(
     live_chats: Arc<dyn LiveChats>,
     host_access: crate::host::HostAccess,
 ) -> Result<BuiltAgent> {
-    let (workspace_path, execution, telemetry, tls, profile_directory) = {
+    let (workspace_path, execution, telemetry, tls, private_desktop_dirs) = {
         let config = crate::config::lock(&gateway)?;
         // The snapshot outlives the configuration lock.
         (
@@ -328,7 +328,10 @@ pub(crate) async fn assemble(
             config.execution.clone(), // rules-allow: snapshot taken under the configuration lock
             config.telemetry.clone(), // rules-allow: snapshot taken under the configuration lock
             config.tls.clone(),       // rules-allow: snapshot taken under the configuration lock
-            config.computer.browser.profile_directory.clone(), // rules-allow: snapshot taken under the configuration lock
+            [
+                config.computer.browser.profile_directory.clone(), // rules-allow: sandbox setup owns the paths after unlocking the config
+                config.computer.desktop.socket_directory.clone(), // rules-allow: sandbox setup owns the paths after unlocking the config
+            ],
         )
     };
     let models = Arc::clone(&prepared.models);
@@ -346,7 +349,7 @@ pub(crate) async fn assemble(
     let (gateway_sandbox, sandbox, mut entries) = run_discovery(discovery_gate, move || {
         let settings = &resources.composition.middleware;
         let computer_runtime = &resources.computer_runtime;
-        let tls_key = tls.as_ref().map(|tls| tls.private_key.as_path());
+        let tls_keys = tls.as_ref().map(|tls| tls.private_key.as_path());
         if let Some(hook) = &telemetry.activity_hook {
             hook.validate_roots(
                 [&state_dir, &workspace_path]
@@ -397,7 +400,7 @@ pub(crate) async fn assemble(
             GatewaySandbox::new_configured(
                 &workspace_path,
                 &state_dir,
-                tls_key,
+                tls_keys,
                 &execution,
                 output_bytes,
                 &credential_environment,
@@ -405,7 +408,10 @@ pub(crate) async fn assemble(
             .with_desktop(desktop)
             .with_remote_desktop(remote_desktop)
             .with_file_roots(
-                profile_directory.into_iter().chain(bearer_files),
+                private_desktop_dirs
+                    .into_iter()
+                    .flatten()
+                    .chain(bearer_files),
                 &attached_folders,
                 &read_roots,
             )?,

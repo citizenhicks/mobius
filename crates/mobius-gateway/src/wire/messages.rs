@@ -15,6 +15,16 @@ use super::{
 };
 use serde::de::Error as _;
 
+/// Identifies the credential being replaced using the evidence permitted on its transport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementCredential {
+    /// HMAC over this TLS session's exporter.
+    ChannelProof([u8; 32]),
+    /// Directly supplied credential digest on local plaintext TCP.
+    LocalDigest([u8; 32]),
+}
+
 const MAX_REQUEST_ID_BYTES: usize = 256;
 
 fn deserialize_envelope<'de, D>(deserializer: D) -> std::result::Result<(u16, Value), D::Error>
@@ -172,7 +182,7 @@ pub enum ClientMessage {
     },
     /// Selects the pair case.
     Pair {
-        /// The code.
+        /// Empty after TLS credential proof, or the one-time code on local TCP.
         code: String,
         /// The client label.
         client_label: String,
@@ -181,10 +191,10 @@ pub enum ClientMessage {
     },
     /// Selects the repair pairing case.
     RepairPairing {
-        /// The code.
+        /// Empty after TLS credential proof, or the one-time code on local TCP.
         code: String,
-        /// The digest of the client token being replaced.
-        replacing_token_digest: [u8; 32],
+        /// Exporter-bound replacement proof on TLS, or token digest on local TCP.
+        replacement: ReplacementCredential,
         /// The client label.
         client_label: String,
         /// What this connection does for the gateway.
@@ -192,7 +202,7 @@ pub enum ClientMessage {
     },
     /// Selects the authenticate case.
     Authenticate {
-        /// The token.
+        /// Empty after TLS credential proof, or the device credential on local TCP.
         token: String,
         /// What this connection does for the gateway.
         client: ClientCapabilities,
@@ -653,11 +663,6 @@ pub enum ClientMessage {
     },
     /// Selects the list ssh identities case.
     ListSshIdentities {
-        /// The request identifier.
-        request_id: Arc<str>,
-    },
-    /// Selects the generate ssh identity case.
-    GenerateSshIdentity {
         /// The request identifier.
         request_id: Arc<str>,
     },
@@ -1456,15 +1461,6 @@ pub enum ServerMessage {
         request_id: Arc<str>,
         /// The identities.
         identities: Vec<SshIdentityRecord>,
-    },
-    /// Selects the ssh identity generated case.
-    SshIdentityGenerated {
-        /// The request identifier.
-        request_id: Arc<str>,
-        /// The identity.
-        identity: SshIdentityRecord,
-        /// The public key.
-        public_key: String,
     },
     /// Selects the profile case.
     Profile {

@@ -26,6 +26,9 @@ struct CloudFailure: LocalizedError, Equatable {
         .session, "Your Cloud sign-in expired. Sign in again.")
     static let reauthenticationRequired = CloudFailure(
         "Sign in again to connect your gateway.")
+    static let accountMismatch = CloudFailure(
+        "That sign-in belongs to another Cloud account. To switch accounts, sign out first.")
+    static let subscriptionRequired = CloudFailure("An active Cloud subscription is required.")
     static let invalidAccount = CloudFailure("möbius Cloud returned invalid account information.")
     static let invalidGateway = CloudFailure("möbius Cloud returned an invalid gateway response.")
     static let invalidSignIn = CloudFailure("möbius Cloud returned an invalid sign-in response.")
@@ -55,27 +58,28 @@ struct CloudConfig: Codable, Equatable, Sendable {
         bundled: Bundle.main.object(forInfoDictionaryKey: "MobiusCloud") as? [String: Any])
 
     /// The bearer goes to `api` and gateways matching `gateway`, so both must be TLS
-    /// (plain HTTP only on loopback, for a local server) and every value must be URL-safe.
+    /// and every value must be URL-safe.
     var isValid: Bool {
-        func secure(_ url: URL?, _ tls: String, _ plain: String) -> Bool {
+        func secure(_ url: URL?, _ tls: String, localSite: Bool = false) -> Bool {
             guard let url, let host = url.host(), !host.isEmpty, url.user == nil,
-                url.password == nil, url.query == nil, url.fragment == nil
+                url.password == nil, url.query == nil, url.fragment == nil,
+                url.port.map({ (1...65535).contains($0) }) ?? true
             else {
                 return false
             }
             return url.scheme == tls
-                || url.scheme == plain && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+                || localSite && url.scheme == "http"
+                    && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
         }
         let gatewayURL = URL(string: gateway.replacing("{id}", with: "id"))
         let token = #"\A[a-z0-9-]{1,32}\z"#
-        return secure(api, "https", "http")
-            && secure(URL(string: site), "https", "http")
+        return secure(api, "https")
+            && secure(URL(string: site), "https", localSite: true)
             && gateway.components(separatedBy: "{id}").count == 2
             // Endpoint supports TLS WebSockets with only a host and optional nondefault port.
-            && secure(gatewayURL, "wss", "wss")
+            && secure(gatewayURL, "wss")
             && gatewayURL?.path == ""
             && gatewayURL?.port != 443
-            && gatewayURL?.port.map { (1...65535).contains($0) } ?? true
             && (1...4).contains(providers.count)
             && Set(providers).count == providers.count
             && providers.allSatisfy { $0.range(of: token, options: .regularExpression) != nil }
@@ -244,7 +248,7 @@ struct CloudCredential: Codable, Equatable {
 }
 
 /// Called on Rust's socket worker; reads Keychain afresh for pairing, reconnects and transfers.
-/// 0 means self-hosted, 1 means a credential was copied, -1 means Cloud sign-in is required.
+/// Returns 0 for a self-hosted endpoint, 1 after copying the credential, or -1 when sign-in is required.
 @_cdecl("mobius_native_cloud_gateway_token")
 public func nativeCloudGatewayToken(
     _ endpoint: UnsafePointer<CChar>, _ output: UnsafeMutablePointer<UInt8>, _ capacity: Int
@@ -364,7 +368,6 @@ final class CloudClient {
         let expiresAt: Date
     }
 
-    static let maximumResponseBytes = 64 * 1024
     private let config: CloudConfig
     private var base: URL { config.api }
     private let transport: Transport
@@ -372,7 +375,7 @@ final class CloudClient {
 
     init(config: CloudConfig, transport: Transport? = nil) {
         self.config = config
-        self.transport = transport ?? Self.liveTransport()
+        self.transport = transport ?? NativeCloudHTTP.shared.send
         decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
@@ -385,79 +388,6 @@ final class CloudClient {
                     .init(codingPath: decoder.codingPath, debugDescription: "Invalid date"))
             }
             return date
-        }
-    }
-
-    private static func liveTransport() -> Transport {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        return liveTransport(session: URLSession(configuration: configuration))
-    }
-
-    private final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        let limit: Int
-        private let lock = NSLock()
-        private var received = 0
-        private var overflowed = false
-
-        init(limit: Int) { self.limit = limit }
-
-        var didOverflow: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return overflowed
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            dataTask: URLSessionDataTask,
-            didReceive response: URLResponse,
-            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-        ) {
-            if response.expectedContentLength > Int64(limit) {
-                lock.lock()
-                overflowed = true
-                lock.unlock()
-                completionHandler(.cancel)
-                return
-            }
-            completionHandler(.allow)
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            lock.lock()
-            received += data.count
-            let exceeded = received > limit
-            if exceeded { overflowed = true }
-            lock.unlock()
-            if exceeded {
-                dataTask.cancel()
-            }
-        }
-    }
-
-    static func liveTransport(session: URLSession) -> Transport {
-        { request in
-            let delegate = BoundedDataDelegate(limit: Self.maximumResponseBytes)
-            let data: Data
-            let response: URLResponse
-            do {
-                (data, response) = try await session.data(for: request, delegate: delegate)
-            } catch {
-                if delegate.didOverflow {
-                    throw CloudFailure("möbius Cloud returned too much data.")
-                }
-                throw error
-            }
-            if delegate.didOverflow || data.count > Self.maximumResponseBytes {
-                throw CloudFailure("möbius Cloud returned too much data.")
-            }
-            guard let response = response as? HTTPURLResponse else {
-                throw CloudFailure.unavailable
-            }
-            return (data, response)
         }
     }
 
@@ -570,6 +500,17 @@ final class CloudClient {
             if error.status == 403, error.code == "reauthentication_required" {
                 throw CloudFailure.reauthenticationRequired
             }
+            if path == "api/mobile/gateway" {
+                switch (error.status, error.error) {
+                case (409, "An active entitlement is required"):
+                    throw CloudFailure.subscriptionRequired
+                // Cloud refuses before it issues a grant, so the request can simply be repeated.
+                case (409, "Gateway is not ready"): throw CloudRetryAfter(seconds: 5)
+                case (429, _), (503, _):
+                    if let seconds = error.retryAfter { throw CloudRetryAfter(seconds: seconds) }
+                default: break
+                }
+            }
             throw error.status == 401 ? CloudFailure.expired : CloudFailure.unavailable
         }
     }
@@ -601,19 +542,27 @@ final class CloudClient {
             guard let response = try await group.next() else { throw CloudFailure.unavailable }
             return response
         }
-        guard data.count <= Self.maximumResponseBytes else {
-            throw CloudFailure("möbius Cloud returned too much data.")
-        }
         guard (200..<300).contains(response.statusCode) else {
-            let code = try? JSONDecoder().decode(CloudErrorResponse.self, from: data).code
-            throw CloudHTTPError(status: response.statusCode, code: code)
+            let failure = try? JSONDecoder().decode(CloudErrorResponse.self, from: data)
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            throw CloudHTTPError(
+                status: response.statusCode, code: failure?.code, error: failure?.error,
+                retryAfter: retryAfter.flatMap { $0 > 0 ? $0 : nil })
         }
         return data
     }
 }
 
-private struct CloudErrorResponse: Decodable { let code: String? }
+private struct CloudErrorResponse: Decodable {
+    let code: String?
+    let error: String?
+}
 struct CloudHTTPError: Error {
     let status: Int
     var code: String? = nil
+    var error: String? = nil
+    var retryAfter: Int? = nil
 }
+
+/// Cloud asks for the same gateway request again after a wait: starting, busy or throttled.
+struct CloudRetryAfter: Error { let seconds: Int }

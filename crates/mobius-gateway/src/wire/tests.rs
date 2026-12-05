@@ -386,9 +386,15 @@ fn validate_wire_requires_the_exact_contract() {
         serde_json::from_value::<ServerFrame>(legacy).is_err(),
         "legacy envelope admitted"
     );
-    for version in [WIRE - 1, WIRE + 1] {
+    for (version, guidance) in [
+        (WIRE - 1, "update the client"),
+        (WIRE + 1, "update the gateway"),
+    ] {
         let error = validate_wire(version).expect_err("incompatible version must fail");
-        assert!(matches!(error, Error::Protocol(_)), "{error}");
+        assert!(
+            matches!(error, Error::Protocol(ref reason) if reason.contains(guidance)),
+            "{error}"
+        );
     }
 }
 

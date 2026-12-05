@@ -7,8 +7,6 @@ mobius::embedded_config! {
 /// HTTP policy for explicitly configured collectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryPolicy {
-    /// Permit cleartext HTTP beyond loopback for an operator-managed private network.
-    pub allow_insecure_http: bool,
     /// Deadline for each collector HTTP request.
     pub request_timeout_seconds: u64,
     /// Deadline for the full fresh measurement and upload admission operation.
