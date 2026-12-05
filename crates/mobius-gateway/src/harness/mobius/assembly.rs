@@ -329,9 +329,9 @@ pub(crate) async fn assemble(
             config.telemetry.clone(), // rules-allow: snapshot taken under the configuration lock
             config.tls.clone(),       // rules-allow: snapshot taken under the configuration lock
             [
-                config.computer.browser.profile_directory.clone(),
-                config.computer.desktop.socket_directory.clone(),
-            ], // rules-allow: snapshot taken under the configuration lock
+                config.computer.browser.profile_directory.clone(), // rules-allow: sandbox setup owns the paths after unlocking the config
+                config.computer.desktop.socket_directory.clone(), // rules-allow: sandbox setup owns the paths after unlocking the config
+            ],
         )
     };
     let models = Arc::clone(&prepared.models);
