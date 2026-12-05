@@ -2,13 +2,14 @@ name: Contribution branches
 on:
   pull_request:
     branches: [nightly, main]
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [nightly, main]
 
 permissions:
   contents: read
   pull-requests: read
+  checks: read
 
 concurrency:
   group: contribution-${{ github.event.pull_request.number || github.ref }}
@@ -62,11 +63,37 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Include new, renamed and deleted files. Unknown paths receive full coverage.
-          docs=(':(exclude)README.md' ':(exclude)AGENTS.md' ':(exclude)docs/*.md' ':(exclude)docs/*.png' ':(exclude)assets/channels/*.png')
+          common_excludes=(
+            ':(exclude)README.md'
+            ':(exclude)AGENTS.md'
+            ':(exclude)docs/**'
+            ':(exclude)assets/channels/**'
+            ':(exclude).github/release-notes/**'
+            ':(exclude).github/check-lane.py'
+            ':(exclude).github/test-lanes.py'
+            ':(exclude).github/prepare-contribution.sh'
+            ':(exclude).github/workflows/contribution.yml'
+            ':(exclude).github/workflows/prepare-contribution.yml'
+          )
+          ci_excludes=(
+            "${common_excludes[@]}"
+            ':(exclude)apps/macos/**'
+            ':(exclude).github/workflows/desktop-*.yml'
+          )
+          desktop_excludes=(
+            "${common_excludes[@]}"
+            ':(exclude)crates/mobius-cli/**'
+            ':(exclude).github/workflows/ci.yml'
+            ':(exclude).github/workflows/release.yml'
+            ':(exclude).github/rules.sh'
+          )
           changed() {
-            if git diff --quiet --no-renames "$BASE" "$GITHUB_SHA" -- . "${docs[@]}" "$@"; then
+            if git diff --quiet --no-renames "$BASE" "$GITHUB_SHA" -- . "$@"; then
               echo false
             else
               status=$?
@@ -74,9 +101,123 @@ jobs:
               echo true
             fi
           }
-          ci="$(changed ':(exclude)apps/macos/**')"
+          ci="$(changed "${ci_excludes[@]}")"
+          desktop_ci="$(changed "${desktop_excludes[@]}")"
+          if [[ "$ci" == true || "$desktop_ci" == true ]]; then
+            eval "$(CI_NEEDED="$ci" DESKTOP_NEEDED="$desktop_ci" python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          target_sha = os.environ["GITHUB_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          head_branch = os.environ.get("HEAD_BRANCH", "")
+
+          common = [
+              ":(exclude)README.md",
+              ":(exclude)AGENTS.md",
+              ":(exclude)docs/**",
+              ":(exclude)assets/channels/**",
+              ":(exclude).github/release-notes/**",
+              ":(exclude).github/check-lane.py",
+              ":(exclude).github/test-lanes.py",
+              ":(exclude).github/prepare-contribution.sh",
+              ":(exclude).github/workflows/contribution.yml",
+              ":(exclude).github/workflows/prepare-contribution.yml",
+          ]
+          suites = {
+              "ci": (
+                  os.environ["CI_NEEDED"] == "true",
+                  common + [":(exclude)apps/macos/**", ":(exclude).github/workflows/desktop-*.yml"],
+                  [
+                      {
+                          "ci_suite / Format, rules, and contracts",
+                          "ci_suite / Format, lint, and docs",
+                          "ci_suite / Test (ubuntu-22.04)",
+                          "ci_suite / Test (macos-latest)",
+                      },
+                      {
+                          "Format, rules, and contracts",
+                          "Format, lint, and docs",
+                          "Test (ubuntu-22.04)",
+                          "Test (macos-latest)",
+                      },
+                  ],
+              ),
+              "desktop_ci": (
+                  os.environ["DESKTOP_NEEDED"] == "true",
+                  common + [
+                      ":(exclude)crates/mobius-cli/**",
+                      ":(exclude).github/workflows/ci.yml",
+                      ":(exclude).github/workflows/release.yml",
+                      ":(exclude).github/rules.sh",
+                  ],
+                  [
+                      {"desktop_ci_suite / Desktop Rust and native checks"},
+                      {"Desktop Rust and native checks"},
+                  ],
+              ),
+          }
+
+          def git(*args):
+              return subprocess.run(["git", *args], capture_output=True, text=True)
+
+          candidates, seen = [], set()
+          def add(sha):
+              if sha and sha not in seen:
+                  seen.add(sha)
+                  candidates.append(sha)
+
+          add(head_sha)
+          rev = git("rev-list", "--max-count=25", head_sha)
+          if rev.returncode == 0:
+              for line in rev.stdout.splitlines():
+                  add(line.strip())
+          if head_branch.startswith("promote/nightly-to-main/"):
+              cand = head_branch.rsplit("/", 1)[-1]
+              pulls = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/commits/{cand}/pulls?per_page=10"], text=True
+              ))
+              for pr in pulls:
+                  if pr.get("merged_at") and pr.get("merge_commit_sha") == cand:
+                      pr_head = pr["head"]["sha"]
+                      if git("cat-file", "-e", f"{pr_head}^{{commit}}").returncode != 0:
+                          git("fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{pr['number']}/head")
+                      if git("cat-file", "-e", f"{pr_head}^{{commit}}").returncode == 0:
+                          add(pr_head)
+
+          check_cache = {}
+          def passed_checks(sha):
+              if sha not in check_cache:
+                  out = subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"], text=True
+                  )
+                  latest = {}
+                  for run in json.loads(out).get("check_runs", []):
+                      if (run.get("app") or {}).get("slug") != "github-actions":
+                          continue
+                      name = run.get("name")
+                      if name and (name not in latest or run["id"] > latest[name]["id"]):
+                          latest[name] = run
+                  check_cache[sha] = {
+                      name for name, run in latest.items()
+                      if run.get("status") == "completed" and run.get("conclusion") == "success"
+                  }
+              return check_cache[sha]
+
+          for key, (needed, excludes, groups) in suites.items():
+              if not needed:
+                  continue
+              for sha in candidates:
+                  if git("diff", "--quiet", "--no-renames", sha, target_sha, "--", ".", *excludes).returncode == 0:
+                      if any(group <= passed_checks(sha) for group in groups):
+                          print(f"Reusing passing {key} qualification from {sha}", file=sys.stderr)
+                          needed = False
+                          break
+              print(f"{key}={'true' if needed else 'false'}")
+          PY
+            )"
+          fi
           echo "ci=$ci" >> "$GITHUB_OUTPUT"
-          desktop_ci="$(changed)"
           echo "desktop_ci=$desktop_ci" >> "$GITHUB_OUTPUT"
 
   ci_suite:
