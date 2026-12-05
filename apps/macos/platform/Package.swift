@@ -24,7 +24,7 @@ let package = Package(
             exclude: ["tests", "resources", "Info.plist", "Mobius.entitlements"],
             sources: [
                 "NativeBridge.swift", "NativeBrowser.swift", "NativeDictation.swift", "RemoteDictation.swift", "DictationFrames.swift",
-                "NativePanel.swift",
+                "NativePanel.swift", "ChannelRing.swift",
                 "NativeTitles.swift", "NativeRecaps.swift", "OnDeviceWriters.swift", "NativeVoice.swift", "NativePaths.swift", "NativeCloud.swift",
                 "NativeThumbnails.swift",
                 "NativeCloudClient.swift", "NativeCloudHTTP.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",

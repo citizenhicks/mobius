@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   promote:
+    environment: prod
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 10

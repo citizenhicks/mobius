@@ -28,7 +28,16 @@ enum CloudHttpError {
     Oversized = -2,
 }
 
-async fn exchange(request: Request) -> Result<(i32, Vec<u8>), CloudHttpError> {
+/// A Cloud answer as Swift receives it.
+#[derive(Debug, PartialEq, Eq)]
+struct Reply {
+    status: i32,
+    /// `Retry-After` in whole seconds; 0 when the answer carries none.
+    retry_after: u32,
+    body: Vec<u8>,
+}
+
+async fn exchange(request: Request) -> Result<Reply, CloudHttpError> {
     let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
         tracing::debug!(%error, "invalid cloud HTTP method");
         CloudHttpError::Transport
@@ -62,7 +71,13 @@ async fn exchange(request: Request) -> Result<(i32, Vec<u8>), CloudHttpError> {
     read_response(response).await
 }
 
-async fn read_response(mut response: reqwest::Response) -> Result<(i32, Vec<u8>), CloudHttpError> {
+async fn read_response(mut response: reqwest::Response) -> Result<Reply, CloudHttpError> {
+    let retry_after: u32 = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .unwrap_or(0);
     if response
         .content_length()
         .is_some_and(|n| n > MAX_RESPONSE as u64)
@@ -79,7 +94,11 @@ async fn read_response(mut response: reqwest::Response) -> Result<(i32, Vec<u8>)
         }
         data.extend_from_slice(&chunk);
     }
-    Ok((i32::from(response.status().as_u16()), data))
+    Ok(Reply {
+        status: i32::from(response.status().as_u16()),
+        retry_after,
+        body: data,
+    })
 }
 
 /// The shipped account API and per-account relays authenticate with public CAs.
@@ -140,11 +159,21 @@ extern "C" fn start(id: u64, json: *const c_char) -> *mut c_void {
         return std::ptr::null_mut();
     };
     let task = runtime.spawn(async move {
-        let (status, bytes) = exchange(request)
-            .await
-            .unwrap_or_else(|error| (error as i32, Vec::new()));
+        let reply = exchange(request).await.unwrap_or_else(|error| Reply {
+            status: error as i32,
+            retry_after: 0,
+            body: Vec::new(),
+        });
         // SAFETY: Swift synchronously copies these response bytes before returning.
-        unsafe { mobius_native_cloud_response(id, status, bytes.as_ptr(), bytes.len()) }
+        unsafe {
+            mobius_native_cloud_response(
+                id,
+                reply.status,
+                reply.retry_after,
+                reply.body.as_ptr(),
+                reply.body.len(),
+            );
+        }
     });
     Box::into_raw(Box::new(task.abort_handle())).cast()
 }
@@ -168,7 +197,13 @@ unsafe extern "C" {
         start: extern "C" fn(u64, *const c_char) -> *mut c_void,
         finish: extern "C" fn(*mut c_void),
     );
-    fn mobius_native_cloud_response(id: u64, status: i32, bytes: *const u8, length: usize);
+    fn mobius_native_cloud_response(
+        id: u64,
+        status: i32,
+        retry_after: u32,
+        bytes: *const u8,
+        length: usize,
+    );
 }
 
 #[cfg(test)]
@@ -199,6 +234,17 @@ mod tests {
         ] {
             assert_eq!(bundled_origin(&Url::parse(url).unwrap()), hosted);
         }
+    }
+
+    #[tokio::test]
+    async fn carries_retry_after_seconds_to_swift() {
+        let throttled = hyper::Response::builder()
+            .status(429)
+            .header("retry-after", "17")
+            .body(reqwest::Body::from("{}"))
+            .unwrap();
+        let reply = read_response(throttled.into()).await.unwrap();
+        assert_eq!((reply.status, reply.retry_after), (429, 17));
     }
 
     #[tokio::test]

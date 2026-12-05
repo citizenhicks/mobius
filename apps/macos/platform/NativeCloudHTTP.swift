@@ -17,10 +17,12 @@ final class NativeCloudHTTP {
         let body: String?
         let timeout: UInt64
     }
+    /// `retryAfter` is the answer's `Retry-After` in seconds; 0 when it carries none.
+    fileprivate typealias Reply = (status: Int, retryAfter: UInt32, data: Data)
     private struct Pending {
         let handle: UnsafeMutableRawPointer
         let finish: Finish
-        let continuation: CheckedContinuation<(Int, Data), Error>
+        let continuation: CheckedContinuation<Reply, Error>
     }
     private var nextID: UInt64 = 0
     private var pending: [UInt64: Pending] = [:]
@@ -38,10 +40,10 @@ final class NativeCloudHTTP {
         let json = String(decoding: try JSONEncoder().encode(wire), as: UTF8.self)
         nextID += 1
         let id = nextID
-        let (status, data) = try await withTaskCancellationHandler {
+        let reply = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<(Int, Data), Error>) in
+                (continuation: CheckedContinuation<Reply, Error>) in
                 guard let handle = start(id, json) else {
                     continuation.resume(throwing: CloudFailure.unavailable)
                     return
@@ -53,12 +55,14 @@ final class NativeCloudHTTP {
         }
         guard
             let response = HTTPURLResponse(
-                url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+                url: url, statusCode: reply.status, httpVersion: nil,
+                headerFields: reply.retryAfter > 0
+                    ? ["Retry-After": String(reply.retryAfter)] : nil)
         else { throw CloudFailure.unavailable }
-        return (data, response)
+        return (reply.data, response)
     }
 
-    fileprivate func complete(_ id: UInt64, _ result: Result<(Int, Data), Error>) {
+    fileprivate func complete(_ id: UInt64, _ result: Result<Reply, Error>) {
         guard let request = pending.removeValue(forKey: id) else { return }
         request.finish(request.handle)
         request.continuation.resume(with: result)
@@ -78,13 +82,14 @@ public func nativeSetCloudHTTP(
 
 @_cdecl("mobius_native_cloud_response")
 public func nativeCloudResponse(
-    _ id: UInt64, _ status: Int32, _ bytes: UnsafePointer<UInt8>, _ count: Int
+    _ id: UInt64, _ status: Int32, _ retryAfter: UInt32, _ bytes: UnsafePointer<UInt8>,
+    _ count: Int
 ) {
-    let result: Result<(Int, Data), Error> =
+    let result: Result<NativeCloudHTTP.Reply, Error> =
         if status == -2 {
             .failure(CloudFailure("möbius Cloud returned too much data."))
         } else if status < 0 { .failure(CloudFailure.unavailable) } else {
-            .success((Int(status), Data(bytes: bytes, count: count)))
+            .success((Int(status), retryAfter, Data(bytes: bytes, count: count)))
         }
     Task { @MainActor in NativeCloudHTTP.shared.complete(id, result) }
 }

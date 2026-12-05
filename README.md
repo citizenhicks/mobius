@@ -1,7 +1,4 @@
-<p align="center">
-  <img src="assets/MobiusMark.svg" width="14%" align="middle" alt="möbius logo">&nbsp;
-  <img src="assets/screenshots/macos-dark.png" width="82%" align="middle" alt="The möbius macOS app: a chat beside its diff, with other chats in the sidebar">
-</p>
+![möbius Prod preview](assets/channels/prod.png)
 
 <h1 align="center">möbius</h1>
 
@@ -146,6 +143,8 @@ in the [API documentation](https://docs.rs/mobius/latest/mobius/). The gateway i
 shipped composition root and the largest worked example.
 
 ## Work on this repository
+
+Local development starts on `dev`. See the [contribution branches](AGENTS.md#contribution-branches) for promotions, urgent fixes and how to bring them back.
 
 ```sh
 cargo run --locked -p mobius-cli --bin mobius   # build and run the terminal client

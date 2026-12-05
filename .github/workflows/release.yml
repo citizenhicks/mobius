@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +22,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify production contribution and README
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/check-lane.py tip main "$GITHUB_SHA"
+          python3 .github/check-lane.py verify-readme main
+          python3 .github/check-lane.py version main "${GITHUB_REF_NAME##*-v}"
       - name: Verify release notes
         run: test -s ".github/release-notes/${GITHUB_REF_NAME}.md"
       - name: Require successful main CI for this exact commit
@@ -33,6 +43,7 @@ jobs:
             --jq 'any(.[]; .conclusion == "success")' | grep -Fxq true
 
   publish-framework:
+    environment: prod
     name: Publish mobius
     if: startsWith(github.ref_name, 'mobius-v')
     needs: verify
@@ -58,6 +69,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   publish-cli:
+    environment: prod
     name: Publish mobius-cli
     if: startsWith(github.ref_name, 'mobius-cli-v')
     needs: verify
@@ -92,6 +104,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   publish-gateway:
+    environment: prod
     name: Publish mobius-gateway
     if: startsWith(github.ref_name, 'mobius-gateway-v')
     needs: verify

@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: desktop-release
@@ -23,6 +24,16 @@ jobs:
     name: Require verified release source
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Verify production contribution and README
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/check-lane.py tip main "$GITHUB_SHA"
+          python3 .github/check-lane.py verify-readme main
+          python3 .github/check-lane.py version main "${GITHUB_REF_NAME#mobius-desktop-v}"
       - name: Require successful core and desktop CI for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,6 +45,7 @@ jobs:
               --jq 'any(.[]; .conclusion == "success")' | grep -Fxq true
           done
   release:
+    environment: prod
     needs: quality
     name: Build, notarize and publish
     runs-on: macos-26

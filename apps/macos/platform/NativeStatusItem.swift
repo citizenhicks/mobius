@@ -13,6 +13,7 @@ final class NativeStatusItem: NSObject {
     /// Installs the item once, drawing `icon` (SVG) as a template image.
     func install(icon: Data) {
         guard item == nil else { return }
+        ChannelWindows.shared.install()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let image = NSImage(data: icon) {
             image.isTemplate = true

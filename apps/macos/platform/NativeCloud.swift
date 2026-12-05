@@ -37,6 +37,8 @@ struct CloudStatus: Encodable, Equatable {
     /// The provider of the saved sign-in.
     var provider: String?
     var stage: Stage?
+    /// Cloud could not revoke the sign-in; signing out on this Mac alone is offered.
+    var signOutFailed = false
     var errorKind: CloudFailure.Kind?
     var error: String?
 }
@@ -54,6 +56,8 @@ final class NativeCloud: NSObject {
     private(set) var status = CloudStatus()
     /// Declined or failed for this sign-in; Apple's sheet is not shown again until a retry.
     private var ageAnswer: CloudStatus.Age?
+    /// Apple's answer for an account, kept until Cloud decides so a retry does not ask again.
+    private var pendingAgeRange: (userID: UUID, lowerBound: Int?, upperBound: Int?)?
     private var webSession: ASWebAuthenticationSession?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
@@ -148,19 +152,21 @@ final class NativeCloud: NSObject {
             $0.provider = credential.provider
             $0.gatewayEndpoint = credential.gatewayEndpoint
             $0.stage = .checking
+            $0.signOutFailed = false
             $0.error = nil
             $0.errorKind = nil
         }
         var account = try await verifiedAccount(credential)
         if let gate = config.ageGate, account.ageEligible == nil, ageAnswer == nil {
             update { $0.age = .checking }
-            ageAnswer = try await shareAgeRange(token: credential.token, gate: gate)
+            ageAnswer = try await shareAgeRange(credential, gate: gate)
             try Task.checkCancellation()
             if ageAnswer == nil {
                 account = try await verifiedAccount(credential)
                 if account.ageEligible == nil { ageAnswer = .failed }
             }
         }
+        if account.ageEligible != nil { pendingAgeRange = nil }
         update {
             $0.email = account.email
             $0.subscribed = account.subscribed
@@ -189,32 +195,49 @@ final class NativeCloud: NSObject {
     }
 
     /// Apple's age sheet, then Cloud records its decision from the range. Returns what this
-    /// Mac keeps when nothing was recorded; an expired sign-in still throws.
-    private func shareAgeRange(token: String, gate: Int) async throws -> CloudStatus.Age? {
-        let response: AgeRangeService.Response
-        do {
-            guard let window = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first
-            else { return .failed }
-            response = try await AgeRangeService.shared.requestAgeRange(ageGates: gate, in: window)
-        } catch {
-            // This case exists only in the SDK 27 module, and only on macOS 27 and later.
-            #if canImport(DeclaredAgeRange, _version: 28)
-                if #available(macOS 27.0, *),
-                    error as? AgeRangeService.Error == .declinedOnboarding
-                {
-                    return .declined
-                }
-            #endif
-            return .failed
+    /// Mac keeps when nothing was recorded; an expired sign-in still throws. A range Cloud has
+    /// not decided on is sent again without asking Apple twice.
+    private func shareAgeRange(_ credential: CloudCredential, gate: Int) async throws
+        -> CloudStatus.Age?
+    {
+        if pendingAgeRange?.userID != credential.userID {
+            let response: AgeRangeService.Response
+            do {
+                guard
+                    let window = NSApplication.shared.keyWindow
+                        ?? NSApplication.shared.windows.first
+                else { return .failed }
+                response = try await AgeRangeService.shared.requestAgeRange(
+                    ageGates: gate, in: window)
+            } catch {
+                // This case exists only in the SDK 27 module, and only on macOS 27 and later.
+                #if canImport(DeclaredAgeRange, _version: 28)
+                    if #available(macOS 27.0, *),
+                        error as? AgeRangeService.Error == .declinedOnboarding
+                    {
+                        return .declined
+                    }
+                #endif
+                return .failed
+            }
+            guard case .sharing(let range) = response else { return .declined }
+            pendingAgeRange = (credential.userID, range.lowerBound, range.upperBound)
         }
-        guard case .sharing(let range) = response else { return .declined }
         do {
             try await client.submitAgeRange(
-                token: token, lowerBound: range.lowerBound, upperBound: range.upperBound)
+                token: credential.token, lowerBound: pendingAgeRange?.lowerBound,
+                upperBound: pendingAgeRange?.upperBound)
             return nil
         } catch let failure as CloudFailure where failure.kind == .session {
             throw failure
+        } catch let cancelled as CancellationError {
+            throw cancelled
         } catch {
+            let failure = error as? CloudFailure ?? CloudFailure.unavailable
+            update {
+                $0.errorKind = failure.kind
+                $0.error = failure.message
+            }
             return .failed
         }
     }
@@ -222,41 +245,49 @@ final class NativeCloud: NSObject {
     private func checkGateway(_ credential: inout CloudCredential, connect: Bool) async throws {
         let deadline = ContinuousClock().now.advanced(by: .seconds(300))
         while true {
-            let gateway = try await client.gatewayStatus(
-                token: credential.token,
-                timeout: Self.gatewayRequestTimeout(until: deadline, maximum: 30))
-            try Task.checkCancellation()
-            _ = try Self.gatewayRequestTimeout(until: deadline, maximum: 30)
-            update { $0.gateway = gateway }
-            guard connect else { return }
-            switch gateway {
-            case "ready":
-                update { $0.stage = .connecting }
-                let grant = try await client.pairingGrant(
+            do {
+                let gateway = try await client.gatewayStatus(
                     token: credential.token,
-                    timeout: Self.gatewayRequestTimeout(until: deadline, maximum: 120))
-                _ = try Self.gatewayRequestTimeout(until: deadline, maximum: 120)
-                guard grant.endpoint == config.gatewayEndpoint(for: credential.userID) else {
-                    throw CloudFailure.invalidGateway
-                }
+                    timeout: Self.gatewayRequestTimeout(until: deadline, maximum: 30))
                 try Task.checkCancellation()
-                credential.gatewayEndpoint = grant.endpoint
-                try keychain.save(credential)
-                update { $0.gatewayEndpoint = grant.endpoint }
-                emit(
-                    .object([
-                        "type": .string("cloud_pairing"), "endpoint": .string(grant.endpoint),
-                        "code": .string(grant.code),
-                    ]))
-                return
-            case "waiting":
-                update { $0.stage = .provisioning }
+                _ = try Self.gatewayRequestTimeout(until: deadline, maximum: 30)
+                update { $0.gateway = gateway }
+                guard connect else { return }
+                switch gateway {
+                case "ready":
+                    update { $0.stage = .connecting }
+                    let grant = try await client.pairingGrant(
+                        token: credential.token,
+                        timeout: Self.gatewayRequestTimeout(until: deadline, maximum: 120))
+                    _ = try Self.gatewayRequestTimeout(until: deadline, maximum: 120)
+                    guard grant.endpoint == config.gatewayEndpoint(for: credential.userID)
+                    else { throw CloudFailure.invalidGateway }
+                    try Task.checkCancellation()
+                    credential.gatewayEndpoint = grant.endpoint
+                    try keychain.save(credential)
+                    update { $0.gatewayEndpoint = grant.endpoint }
+                    emit(
+                        .object([
+                            "type": .string("cloud_pairing"), "endpoint": .string(grant.endpoint),
+                            "code": .string(grant.code),
+                        ]))
+                    return
+                case "waiting":
+                    update { $0.stage = .provisioning }
+                    try await Task.sleep(
+                        for: .seconds(Self.gatewayRequestTimeout(until: deadline, maximum: 2)))
+                case "expired":
+                    throw CloudFailure.subscriptionRequired
+                default:
+                    throw CloudFailure("möbius Cloud could not provision your gateway.")
+                }
+            } catch let retry as CloudRetryAfter {
+                // A status read waits for nobody; connecting waits inside its deadline.
+                guard connect else { throw CloudFailure.unavailable }
                 try await Task.sleep(
-                    for: .seconds(Self.gatewayRequestTimeout(until: deadline, maximum: 2)))
-            case "expired":
-                throw CloudFailure("An active Cloud subscription is required.")
-            default:
-                throw CloudFailure("möbius Cloud could not provision your gateway.")
+                    for: .seconds(
+                        Self.gatewayRequestTimeout(
+                            until: deadline, maximum: TimeInterval(retry.seconds))))
             }
         }
     }
@@ -273,20 +304,34 @@ final class NativeCloud: NSObject {
         return min(maximum, Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
     }
 
-    /// Revokes the bearer before forgetting it; a failed request can be retried.
-    func signOut() {
+    /// Revokes the bearer before forgetting it; a failed request can be retried, or
+    /// `localOnly` forgets the sign-in on this Mac without Cloud.
+    func signOut(localOnly: Bool = false) {
         generation += 1
         webSession?.cancel()
         webSession = nil
         task?.cancel()
         ageAnswer = nil
+        pendingAgeRange = nil
         run { [self] in
             let credential = try keychain.load()
             let endpoint =
                 credential.map { config.gatewayEndpoint(for: $0.userID) } ?? status.gatewayEndpoint
-            if let credential, credential.expiresAt > .now {
-                update { $0.stage = .checking }
-                try await client.signOut(token: credential.token)
+            if !localOnly, let credential, credential.expiresAt > .now {
+                update {
+                    $0.stage = .checking
+                    $0.signOutFailed = false
+                }
+                do {
+                    try await client.signOut(token: credential.token)
+                } catch let failure as CloudFailure where failure.kind == .session {
+                    // Cloud no longer accepts this bearer, so nothing is left to revoke.
+                } catch let cancelled as CancellationError {
+                    throw cancelled
+                } catch {
+                    status.signOutFailed = true
+                    throw error
+                }
             }
             try Task.checkCancellation()
             try keychain.remove()
@@ -323,6 +368,13 @@ final class NativeCloud: NSObject {
     private func fail(_ error: Error) {
         let failure =
             error as? CloudFailure ?? CloudFailure("Couldn’t connect to möbius Cloud. Try again.")
+        let forgottenEndpoint: String? =
+            if failure.kind == .session {
+                (try? keychain.load()).map { config.gatewayEndpoint(for: $0.userID) }
+                    ?? status.gatewayEndpoint
+            } else {
+                nil
+            }
         if failure.kind == .session { try? keychain.remove() }
         update {
             if failure.kind == .session { $0 = CloudStatus() }
@@ -330,6 +382,9 @@ final class NativeCloud: NSObject {
             $0.stage = nil
             $0.errorKind = failure.kind
             $0.error = failure.message
+        }
+        if let forgottenEndpoint {
+            emit(.object(["type": .string("cloud_forget"), "endpoint": .string(forgottenEndpoint)]))
         }
     }
 
@@ -366,6 +421,14 @@ final class NativeCloud: NSObject {
                 let previous = try keychain.load()
                 var credential = try await client.authenticate(
                     code: code, codeVerifier: authorization.codeVerifier)
+                if let previous, status.signedIn, previous.userID != credential.userID {
+                    // The browser answered a re-authentication with another account: this
+                    // Mac's sign-in and gateway stay, and the bearer just issued is discarded.
+                    Task { [client, token = credential.token] in
+                        try? await client.signOut(token: token)
+                    }
+                    throw CloudFailure.accountMismatch
+                }
                 credential.provider = provider
                 if let previous, previous.userID == credential.userID {
                     credential.name = previous.name
@@ -437,6 +500,7 @@ public func nativeCloud(_ action: UInt8) {
         case 2: cloud.refresh(connect: true)
         case 3: cloud.signOut()
         case 4: cloud.retryAge()
+        case 5: cloud.signOut(localOnly: true)
         // 16 + n signs in with the configured provider n.
         case 16...: cloud.signIn(provider: Int(action) - 16)
         default: cloud.refresh()

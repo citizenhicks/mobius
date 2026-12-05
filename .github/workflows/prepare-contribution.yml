@@ -1,0 +1,31 @@
+name: Prepare contribution
+on:
+  workflow_dispatch:
+    inputs:
+      destination:
+        description: Destination branch for the promotion or backmerge
+        type: choice
+        options: [nightly, main, dev]
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  prepare:
+    if: >-
+      (github.ref_name == 'dev' && inputs.destination == 'nightly') ||
+      (github.ref_name == 'nightly' && (inputs.destination == 'dev' || inputs.destination == 'main')) ||
+      (github.ref_name == 'main' && inputs.destination == 'nightly')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Prepare destination artwork and open the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEST: ${{ inputs.destination }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash .github/prepare-contribution.sh "$DEST"
