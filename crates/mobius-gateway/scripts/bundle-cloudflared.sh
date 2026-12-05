@@ -3,22 +3,22 @@
 set -euo pipefail
 bin_dir=${1:?expected binary output directory}
 license_dir=${2:-$bin_dir}
-version=2026.11.2
+version=2026.12.0
 license_sha=58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd
 os=$(uname -s)
 case "$os-$(uname -m)" in
     Darwin-arm64)
         asset=cloudflared-darwin-arm64.tgz
-        sha=f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55 ;;
+        sha=898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60 ;;
     Darwin-x86_64)
         asset=cloudflared-darwin-amd64.tgz
-        sha=6153d9ec629174882a3adbff2f7dc5a24b4f3bdd7ccc38eaa84fba26eb890311 ;;
+        sha=09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7 ;;
     Linux-x86_64)
         asset=cloudflared-linux-amd64
-        sha=56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf ;;
+        sha=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef ;;
     Linux-aarch64)
         asset=cloudflared-linux-arm64
-        sha=04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281 ;;
+        sha=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373 ;;
     *) echo "Unsupported cloudflared host: $os $(uname -m)" >&2; exit 1 ;;
 esac
 
