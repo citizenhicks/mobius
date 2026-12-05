@@ -21,7 +21,7 @@ than branching on middleware names.
 
 ## Release channels
 
-A qualified `test` revision can ship as macOS Nightly with version `0.18.x-rc.N`. Use the violet edge ring and diagonal top-right NIGHTLY earmark. A promoted `main` revision ships as Production with version `0.18.x` and the original icon. The `dev` branch can produce `0.18.x-dev.N` development builds. The two distributed macOS channels are Nightly and Production.
+The [repository contribution branches](../../AGENTS.md#contribution-branches) apply to macOS. A `dev` build uses gold DEV artwork and version `0.18.x-dev.N`. A `nightly` build uses violet NIGHTLY and `0.18.x-rc.N`. A `main` build uses the original icon and `0.18.x`. The packager selects artwork from the checkout.
 
 ## App-specific rules
 

@@ -65,6 +65,8 @@ and icons, and runs without a source checkout. The build links to a signed bundl
 `~/Library/Caches`, outside Documents, so FileProvider cannot add metadata that breaks
 the signature.
 
+Packaged builds follow the same channels as iOS. The app icon and window edge use gold DEV on `dev` and violet NIGHTLY on `nightly`. A bundle from `main` uses the original icon. The packager generates both treatments from the same Icon Composer source.
+
 ## Browser and native control
 
 Browser tabs are Chromium through CEF: native views over the pane with the app's own

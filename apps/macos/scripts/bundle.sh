@@ -71,7 +71,9 @@ native_dir="$staging_dir/native"
 "$app_dir/scripts/build-native.sh" "$native_dir" "$core_dir"
 cp "$native_dir/libMobiusNative.dylib" "$app/Contents/Frameworks/"
 ditto "$native_dir/LiveKitWebRTC.framework" "$app/Contents/Frameworks/LiveKitWebRTC.framework"
-xcrun actool "$app_dir/platform/resources/AppIcon.icon" \
+bash "$app_dir/scripts/channel-art.sh" "$app_dir/platform/resources" "$native_dir/channel-art"
+cp "$native_dir/channel-art/ChannelAppearance.plist" "$app/Contents/Resources/"
+xcrun actool "$native_dir/channel-art/AppIcon.icon" \
     --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 \
     --target-device mac --app-icon AppIcon --output-partial-info-plist "$native_dir/icon-info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Merge '$native_dir/icon-info.plist'" "$app/Contents/Info.plist"

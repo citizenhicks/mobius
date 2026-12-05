@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [dev, test, main]
+    branches: [dev, nightly, main]
     paths:
       - crates/**
       - apps/macos/**
