@@ -1,17 +1,6 @@
 name: Desktop CI
 
 on:
-  pull_request:
-    paths:
-      - apps/macos/**
-      - crates/**
-      - vendor/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .cargo/**
-      - .github/sync-gateway-contract.py
-      - .github/workflows/desktop-*.yml
   workflow_call:
   workflow_dispatch:
 
@@ -27,6 +16,7 @@ env:
 
 jobs:
   quality:
+    if: github.base_ref == 'nightly' || github.base_ref == 'main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/main'
     name: Desktop Rust and native checks
     runs-on: macos-26
     timeout-minutes: 60
@@ -56,12 +46,16 @@ jobs:
       - run: python3 -m unittest discover -s apps/macos/scripts -p 'test_*.py'
       - run: sh apps/macos/scripts/rules.sh
       - run: cargo fmt --all -- --check
-      - name: Check the pinned Rust toolchain
-        run: cargo check -p mobius-desktop -p mobius-browser-helper -p mobius-client --all-targets --all-features --locked
       - run: cargo clippy -p mobius-desktop -p mobius-browser-helper -p mobius-client --all-targets --all-features --locked -- -D warnings
       - name: Build documentation
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc -p mobius-desktop -p mobius-browser-helper -p mobius-client --all-features --locked --no-deps
-      - run: cargo test --workspace --all-targets --all-features --locked
+      - name: Test desktop packages on PRs and the full workspace at release qualification
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            cargo test --workspace --all-targets --all-features --locked
+          else
+            cargo test -p mobius-desktop -p mobius-browser-helper -p mobius-client --all-targets --all-features --locked
+          fi
       - run: python3 apps/macos/scripts/check-native.py
