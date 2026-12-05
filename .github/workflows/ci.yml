@@ -1,27 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [dev, nightly, main]
-    paths:
-      - crates/**
-      - apps/macos/**
-      - vendor/**
-      - Cargo.*
-      - rust-toolchain.toml
-      - .cargo/**
-      - .github/rules.sh
-      - .github/sync-gateway-contract.py
-      - .github/workflows/**
-      - '!**/*.md'
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: rust-core-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -29,6 +16,7 @@ env:
 
 jobs:
   quick:
+    if: github.base_ref == 'nightly' || github.base_ref == 'main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/main'
     name: Format, rules, and contracts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,7 +30,7 @@ jobs:
       - run: python3 .github/sync-gateway-contract.py --check --swift apps/macos/platform/desktop/GatewayWire.swift
 
   quality:
-    if: github.event_name != 'push'
+    if: github.base_ref == 'nightly' || github.base_ref == 'main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/main'
     needs: quick
     name: Format, lint, and docs
     runs-on: ubuntu-latest
@@ -75,6 +63,7 @@ jobs:
             target/man --date "$(date -u +%F)"
           mandoc -T lint -W warning target/man/*.1
       - name: Upload manual pages
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobius-manpages
@@ -83,7 +72,7 @@ jobs:
           retention-days: 14
 
   test:
-    if: github.event_name != 'push'
+    if: github.base_ref == 'nightly' || github.base_ref == 'main' || github.ref == 'refs/heads/nightly' || github.ref == 'refs/heads/main'
     needs: quick
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

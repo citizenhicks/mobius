@@ -52,6 +52,12 @@ def check_pr(pr, repo):
     internal = head["repo"] and head["repo"]["full_name"] == repo
     if dest not in LANES:
         fail("Unknown destination branch")
+    # One-time installation on the two pre-policy revisions. No release or application files.
+    bootstrap = {'main': '52c0bf1192ac4234bac6a7484e53f610dd0da9f1', 'nightly': '062e0bb8027a883d5f11d2bfdb369a94e37f53fe'}
+    if internal and src == f"ci/install-gates-{dest}" and bootstrap.get(dest) == base["sha"]:
+        paths = set(output("git", "diff", "--name-only", base["sha"], head["sha"]).splitlines())
+        if in_history(base["sha"], head["sha"]) and paths and paths <= {'.github/check-lane.py', '.github/test-lanes.py', '.github/workflows/ci.yml', '.github/workflows/contribution.yml', '.github/workflows/desktop-ci.yml'}:
+            return
     if internal and src.startswith("promote/"):
         match = re.fullmatch(r"promote/(dev|nightly|main)-to-(dev|nightly|main)/([0-9a-f]{40})", src)
         if not match or match[2] != dest:

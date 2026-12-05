@@ -1,18 +1,25 @@
 name: Contribution branches
 on:
   pull_request:
-    branches: [dev, nightly, main]
+    branches: [nightly, main]
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
-    branches: [dev, nightly, main]
+    branches: [nightly, main]
 
 permissions:
   contents: read
   pull-requests: read
 
+concurrency:
+  group: contribution-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   route:
-    name: Verify contribution route
+    name: Check contribution and select suites
+    outputs:
+      ci: ${{ steps.scope.outputs.ci || 'false' }}
+      desktop_ci: ${{ steps.scope.outputs.desktop_ci || 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -25,25 +32,78 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_BRANCH: ${{ github.head_ref }}
           DESTINATION: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             if git cat-file -e "$BASE_SHA:.github/check-lane.py" 2>/dev/null; then
               git show "$BASE_SHA:.github/check-lane.py" > "$RUNNER_TEMP/check-lane.py"
-            elif [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" && ( "$HEAD_BRANCH:$DESTINATION" == dev:nightly || "$HEAD_BRANCH:$DESTINATION" == nightly:main || "$HEAD_BRANCH:$DESTINATION" == promote/dev-to-nightly/*:nightly || "$HEAD_BRANCH:$DESTINATION" == promote/nightly-to-main/*:main ) ]]; then
+            elif [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" && ( "$HEAD_BRANCH" == "ci/install-gates-$DESTINATION" || "$HEAD_BRANCH:$DESTINATION" == dev:nightly || "$HEAD_BRANCH:$DESTINATION" == nightly:main || "$HEAD_BRANCH:$DESTINATION" == promote/dev-to-nightly/*:nightly || "$HEAD_BRANCH:$DESTINATION" == promote/nightly-to-main/*:main ) ]]; then
               # Bootstrap a destination that predates this check from its own promotion source.
-              source=dev
-              [[ "$DESTINATION" != main ]] || source=nightly
-              git show "origin/$source:.github/check-lane.py" > "$RUNNER_TEMP/check-lane.py"
+              git show "origin/dev:.github/check-lane.py" > "$RUNNER_TEMP/check-lane.py"
             else
               echo 'Install the contribution check through a promotion first.' >&2
               exit 1
             fi
             python3 "$RUNNER_TEMP/check-lane.py" event
-            python3 "$RUNNER_TEMP/check-lane.py" verify-readme "$DESTINATION"
+            if [[ -d assets/channels ]] || git cat-file -e "$BASE_SHA:assets/channels" 2>/dev/null; then
+              python3 "$RUNNER_TEMP/check-lane.py" verify-readme "$DESTINATION"
+            fi
           else
             python3 .github/check-lane.py event
-            python3 .github/check-lane.py verify-readme "$GITHUB_REF_NAME"
+            if [[ -d assets/channels ]] || git cat-file -e "$BEFORE:assets/channels" 2>/dev/null; then
+              python3 .github/check-lane.py verify-readme "$GITHUB_REF_NAME"
+            fi
           fi
       - name: Check channel assets and version boundaries
         run: python3 .github/test-lanes.py
+      - name: Select checks for the proposed merge tree
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Include new, renamed and deleted files. Unknown paths receive full coverage.
+          docs=(':(exclude)README.md' ':(exclude)AGENTS.md' ':(exclude)docs/*.md' ':(exclude)docs/*.png' ':(exclude)assets/channels/*.png')
+          changed() {
+            if git diff --quiet --no-renames "$BASE" "$GITHUB_SHA" -- . "${docs[@]}" "$@"; then
+              echo false
+            else
+              status=$?
+              [[ "$status" == 1 ]] || exit "$status"
+              echo true
+            fi
+          }
+          ci="$(changed ':(exclude)apps/macos/**')"
+          echo "ci=$ci" >> "$GITHUB_OUTPUT"
+          desktop_ci="$(changed)"
+          echo "desktop_ci=$desktop_ci" >> "$GITHUB_OUTPUT"
+
+  ci_suite:
+    needs: route
+    if: needs.route.outputs.ci == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  desktop_ci_suite:
+    needs: route
+    if: needs.route.outputs.desktop_ci == 'true'
+    uses: ./.github/workflows/desktop-ci.yml
+
+  gate:
+    name: Verify contribution route
+    needs: [route, ci_suite, desktop_ci_suite]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all selected checks
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            jq -e '.route.outputs | length == 2 ' <<< "$JOBS" >/dev/null
+          fi
+          jq -e '.route.result == "success" and
+            (.route.outputs | to_entries | all(.value == "true" or .value == "false")) and
+            ( . as $jobs | [.route.outputs | to_entries[] |
+              $jobs[.key + "_suite"].result == (if .value == "true" then "success" else "skipped" end)] | all ) and
+            ([to_entries[] | .value.result] | all(. == "success" or . == "skipped"))' <<< "$JOBS" >/dev/null

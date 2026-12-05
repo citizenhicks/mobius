@@ -18,8 +18,6 @@ for branch, offered in product(versions, repeat=2):
         assert offered != branch
     else:
         assert offered == branch
-    header = policy["readme"](Path("README.md").read_text(), branch)
-    assert header == policy["readme"](header, branch)
 
 def route(src, dest, *, allowed, internal=True, labels=(), ancestry=True, outstanding=False):
     pr = {"base": {"ref": dest, "sha": "target"}, "head": {"ref": src, "sha": "candidate",
@@ -65,9 +63,13 @@ with tempfile.TemporaryDirectory() as path:
         git("config", "user.email", "test@example.invalid")
         git("config", "user.name", "Fixture")
         Path("assets/channels").mkdir(parents=True)
-        Path("assets/channels/nightly.png").touch()
+        for lane in policy["LANES"].values():
+            Path(f"assets/channels/{lane}.png").touch()
         doc = Path("README.md")
         doc.write_text("![möbius Dev preview](assets/channels/dev.png)\n\nFixture\n")
+        for branch in versions:
+            header = policy["readme"](doc.read_text(), branch)
+            assert header == policy["readme"](header, branch)
         git("add", ".")
         git("commit", "-qm", "candidate")
         candidate = git("rev-parse", "HEAD")
