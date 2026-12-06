@@ -9,7 +9,7 @@ import sys
 LANES = {"dev": "dev", "nightly": "nightly", "main": "prod"}
 PROMOTIONS = {("dev", "nightly"), ("nightly", "main")}
 BACKMERGES = {(b, a) for a, b in PROMOTIONS}
-HEADER = re.compile(r'(?m)^!\[möbius (?:Dev|Nightly|Prod) preview\]\(assets/channels/(?:dev|nightly|prod)\.png\)$')
+HEADER = re.compile(r'(?m)^!\[möbius (?:Dev|Nightly|Prod) preview\]\(assets/channels/(?:dev|nightly|prod)\.png\)(?=\r?$)')
 
 
 def fail(reason):
@@ -119,12 +119,11 @@ def check_tip(repo, branch, sha, before=None):
 def run(args):
     cmd, *rest = args
     if cmd == "preview":
-        sys.stdout.write(readme(sys.stdin.read(), rest[0]))
+        sys.stdout.buffer.write(readme(sys.stdin.buffer.read().decode(), rest[0]).encode())
         return
     if cmd == "verify-readme":
-        path = Path("README.md")
-        rendered = readme(path.read_text(), rest[0])
-        if path.read_text() != rendered:
+        text = Path("README.md").read_bytes().decode()
+        if readme(text, rest[0]) != text:
             fail("README preview belongs to another branch")
         return
     if cmd == "version":

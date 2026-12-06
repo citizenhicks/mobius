@@ -24,9 +24,7 @@ incompatible store. Pre-1.0 runtimes implement only the current pair.
 
 ## Checking consumers
 
-Run `python3 .github/sync-gateway-contract.py --check --swift apps/macos/platform/desktop/GatewayWire.swift` from the framework. Add `--ios <iOS checkout>` and `--cloud <Cloud ingress.ts>` to check the private consumers in the same pass. Omit `--check` to regenerate them. Each consumer qualifies against a pinned framework revision.
-
-The check covers the wire revision, pairing prefix and WebSocket subprotocol, WebSocket message ceiling, TLS policy snapshots and record sizes, application frame ceiling, desktop, dictation and file-read chunks, and the webhook body limit. The mobile bridge's 16-bit count is an ABI constraint. Release-specific storage transitions and negotiated upload chunk sizes come from release manifests and gateway responses, respectively.
+Each consumer qualifies against a pinned framework revision. Use the [contract synchronizer](../../.github/sync-gateway-contract.py) with `--check` to verify the selected consumers. The mobile bridge's 16-bit count is an ABI constraint. Release-specific storage transitions and negotiated upload chunk sizes come from release manifests and gateway responses, respectively.
 
 ## Historical upgrade from 0.17.23 to 0.17.24
 

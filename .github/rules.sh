@@ -1,7 +1,7 @@
 #!/bin/sh
-# AGENTS.md rules that Clippy cannot express. Prints each violation as file:line and
+# Repository checks outside Clippy. Prints each violation as file:line and
 # exits non-zero when any remain. Test code (`#[cfg(test)]` items, `tests.rs`,
-# `tests/`) is exempt, as AGENTS.md exempts it. A line may opt out with a trailing
+# `tests/`) is exempt from production source rules. A line may opt out with a trailing
 # `// rules-allow: <reason>` comment that says why the rule does not apply there.
 set -eu
 cd "$(dirname "$0")/.."
@@ -90,6 +90,15 @@ report "The terminal frontend renders the catalog and never branches on middlewa
 dependencies=$(cargo tree -p mobius -e normal --prefix none --locked)
 report "The mobius crate never depends on terminal UI crates." \
     "$(printf '%s\n' "$dependencies" | grep -E '^(ratatui|crossterm) ' || true)"
+
+for crate in mobius mobius-gateway mobius-cli; do
+    contents=$(cargo package --list --locked --allow-dirty -p "$crate")
+    for notice in LICENSE NOTICE; do
+        if ! printf '%s\n' "$contents" | grep -Fx "$notice" >/dev/null; then
+            report "Missing $notice from the published $crate package." "crates/$crate/Cargo.toml"
+        fi
+    done
+done
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures rule(s) failed"

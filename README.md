@@ -144,7 +144,7 @@ shipped composition root and the largest worked example.
 
 ## Work on this repository
 
-Local development starts on `dev`. See the [contribution branches](AGENTS.md#contribution-branches) for promotions, urgent fixes and how to bring them back.
+Develop on `dev`. Use [Prepare contribution](.github/workflows/prepare-contribution.yml) for promotions and backmerges. The [branch policy](.github/check-lane.py) checks the route, urgent-fix label and ancestry.
 
 ```sh
 cargo run --locked -p mobius-cli --bin mobius   # build and run the terminal client
@@ -187,9 +187,7 @@ and contributions are welcome.
 | [Rust API](https://docs.rs/mobius/latest/mobius/) | The `mobius` crate |
 | [Privacy](https://github.com/citizenhicks/mobius/blob/main/PRIVACY.md) | What leaves your machine |
 
-The four packages share one version number. The three crates are published to
-crates.io one at a time and the macOS app is released as a signed build; see
-[Releases in AGENTS.md](https://github.com/citizenhicks/mobius/blob/main/AGENTS.md#releases).
+The [crate release workflow](.github/workflows/release.yml) publishes the crates. The macOS app uses its own [signed release](.github/workflows/desktop-release.yml) and [stable promotion](.github/workflows/desktop-promote.yml) workflows.
 
 ## License
 
