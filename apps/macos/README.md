@@ -55,7 +55,7 @@ frontend from the repository root, using the shared `.cargo/config.toml` and
 ```sh
 cargo run --locked -p mobius-desktop
 MOBIUS_BUILD_PROFILE=dev apps/macos/scripts/bundle.sh
-open target/bundle/möbius.app
+open "target/bundle/möbius Nightly.app"  # RC versions
 ```
 
 `scripts/bundle.sh` builds a release bundle. Set `MOBIUS_SIGNING_IDENTITY` to a
@@ -64,6 +64,8 @@ bundle carries the gateway, the native bridge, WebRTC, Chromium with its helper 
 and icons, and runs without a source checkout. The build links to a signed bundle under
 `~/Library/Caches`, outside Documents, so FileProvider cannot add metadata that breaks
 the signature.
+
+The nightly RC installs as **möbius Nightly.app**. It uses `~/.mobius-nightly` for its gateway and pairing tokens, port 8742 for the local listener, and a separate Chromium profile. Stable uses port 8741.
 
 Packaged builds follow the same channels as iOS. The app icon and window edge use gold DEV on `dev` and violet NIGHTLY on `nightly`. A bundle from `main` uses the original icon. The packager generates both treatments from the same Icon Composer source.
 

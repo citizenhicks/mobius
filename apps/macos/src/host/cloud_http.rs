@@ -103,6 +103,18 @@ async fn read_response(mut response: reqwest::Response) -> Result<Reply, CloudHt
 
 /// The shipped account API and per-account relays authenticate with public CAs.
 pub(super) fn bundled_origin(url: &Url) -> bool {
+    service_origin(url, option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some())
+}
+
+fn service_origin(url: &Url, nightly: bool) -> bool {
+    let (api, relay_suffix) = if nightly {
+        (
+            "mobius-nightly.thinkingsand.dev",
+            "-gwnightly.thinkingsand.dev",
+        )
+    } else {
+        ("mobius.thinkingsand.dev", ".thinkingsand.dev")
+    };
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -111,10 +123,10 @@ pub(super) fn bundled_origin(url: &Url) -> bool {
         return false;
     }
     match url.scheme() {
-        "https" => host == "mobius.thinkingsand.dev",
+        "https" => host == api,
         "wss" => host
             .strip_prefix("mobius-")
-            .and_then(|s| s.strip_suffix(".thinkingsand.dev"))
+            .and_then(|s| s.strip_suffix(relay_suffix))
             .is_some_and(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())),
         _ => false,
     }
@@ -211,6 +223,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nightly_recognizes_only_its_own_hosted_endpoints() {
+        for (url, expected) in [
+            ("https://mobius-nightly.thinkingsand.dev", true),
+            (
+                "wss://mobius-0123456789abcdef01234567-gwnightly.thinkingsand.dev",
+                true,
+            ),
+            ("https://mobius.thinkingsand.dev", false),
+            (
+                "wss://mobius-0123456789abcdef01234567-gwdev.thinkingsand.dev",
+                false,
+            ),
+            ("https://mobius-nightly.thinkingsand.dev.example", false),
+        ] {
+            assert_eq!(service_origin(&Url::parse(url).unwrap(), true), expected);
+        }
+    }
+
+    #[test]
     fn selects_public_roots_for_the_bundled_origin() {
         for (url, hosted) in [
             ("https://mobius.thinkingsand.dev/path", true),
@@ -232,7 +263,7 @@ mod tests {
                 false,
             ),
         ] {
-            assert_eq!(bundled_origin(&Url::parse(url).unwrap()), hosted);
+            assert_eq!(service_origin(&Url::parse(url).unwrap(), false), hosted);
         }
     }
 

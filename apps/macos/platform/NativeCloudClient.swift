@@ -53,7 +53,8 @@ struct CloudConfig: Codable, Equatable, Sendable {
     var ageGate: Int?
 
     static let file = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: ".mobius/cloud.json")
+        .appending(path: Bundle.main.bundleIdentifier == "app.mobius.desktop.nightly"
+            ? ".mobius-nightly/cloud.json" : ".mobius/cloud.json")
     static let current = load(
         bundled: Bundle.main.object(forInfoDictionaryKey: "MobiusCloud") as? [String: Any])
 
@@ -141,7 +142,8 @@ struct CloudConfig: Codable, Equatable, Sendable {
     var keychainService: String {
         let digest = SHA256.hash(data: Data(api.absoluteString.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        return "app.mobius.desktop.cloud.\(digest)"
+        let bundle = Bundle.main.bundleIdentifier ?? "app.mobius.desktop"
+        return "\(bundle).cloud.\(digest)"
     }
 
     /// What Rust needs for copy, links and sign-in buttons.

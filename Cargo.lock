@@ -4894,7 +4894,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-desktop"
-version = "0.17.24"
+version = "0.18.0-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

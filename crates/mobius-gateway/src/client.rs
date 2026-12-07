@@ -26,8 +26,6 @@ use crate::wire::{
 };
 use crate::{Error, Result};
 
-const DEFAULT_ENDPOINT: &str = "tcp://127.0.0.1:8741";
-
 /// Maximum number of frames a focused client flow may temporarily defer.
 pub const MAX_PENDING_FRAMES: usize = 1024;
 
@@ -125,7 +123,7 @@ impl Endpoint {
     /// Returns an error if the input cannot be parsed or validated.
     pub fn from_env() -> Result<Self> {
         env::var("MOBIUS_GATEWAY_ENDPOINT")
-            .unwrap_or_else(|_| DEFAULT_ENDPOINT.into())
+            .unwrap_or_else(|_| format!("tcp://{}", crate::config::DEFAULT_LISTEN))
             .parse()
     }
 
