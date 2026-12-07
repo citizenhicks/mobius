@@ -56,7 +56,7 @@ jobs:
               python3 .github/check-lane.py verify-readme "$GITHUB_REF_NAME"
             fi
           fi
-      - name: Check channel assets and version boundaries
+      - name: Check public tree, channel assets and version boundaries
         run: python3 .github/test-lanes.py
       - name: Select checks for the proposed merge tree
         id: scope

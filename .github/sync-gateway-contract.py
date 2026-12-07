@@ -22,6 +22,7 @@ def replace(path, pattern, value, check):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ios", type=Path, help="iOS repository root (all iOS contract consumers)")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--swift", type=Path, action="append", default=[])
     parser.add_argument("--python-fixture", type=Path, action="append", default=[])
@@ -43,9 +44,34 @@ def main():
     dictation_input = (core / "crates/mobius/src/backend/model/dictation/input.rs").read_text()
     dictation_chunk = re.search(r"pub const MAX_CHUNK_BYTES: usize = ([^;]+);", dictation_input)[1]
     channel = core / "crates/mobius-gateway/src/channel.rs"
-    replace(channel, r'(const SUBPROTOCOL: &str = "mobius-wire-)\d+(-pq")', wire, args.check)
+    stream = (channel.with_name("channel") / "stream.rs").read_text()
+    message_bytes = re.search(r"const MAX_WEBSOCKET_MESSAGE_BYTES: usize = ([\d_]+);", stream)[1]
+    plaintext = re.search(r"const MAX_TLS_PLAINTEXT_BYTES: usize = ([\d_]+);", stream)[1]
+    record = re.search(r"const MAX_RECORD: usize = ([^;]+);", stream)[1]
+    desktop = re.search(r"pub const MAX_DESKTOP_CHUNK_BYTES: usize = ([^;]+);", wire_source)[1]
+    webhook = (core / "crates/mobius-gateway/src/server/watch_http/ingress.rs").read_text()
+    webhook_bytes = re.search(r"const RAW_LIMIT: usize = ([^;]+);", webhook)[1]
+    suffix = re.search(r'const SUBPROTOCOL: &str = "mobius-wire-\d+(-[a-z0-9-]+)";', channel.read_text())[1]
+    protocol = f"mobius-wire-{wire}{suffix}"
+    replace(channel, r'(const SUBPROTOCOL: &str = ")[^"]+(";)', protocol, args.check)
     pairing = core / "crates/mobius-gateway/src/command/connection.rs"
     replace(pairing, r'(mobius-pair:wire-)\d+(\|)', wire, args.check)
+    if args.ios:
+        gateway = args.ios / "apple/Sources/MobiusApp/Gateway/Wire/GatewayWire.swift"
+        args.tls_policy = args.ios / "apple/Channel/src/tls.rs"
+        args.python_fixture.append(args.ios / "screenshots/fixtures/gateway.py")
+        for name, value in (
+            ("gatewayWireVersion", wire), ("gatewayWebSocketProtocol", f'"{protocol}"'),
+            ("maximumGatewayWebSocketBytes", message_bytes), ("gatewayDesktopChunkBytes", desktop),
+            ("gatewayTLSPlaintextBytes", plaintext), ("gatewayTLSRecordBytes", record.replace("MAX_TLS_PLAINTEXT_BYTES", "gatewayTLSPlaintextBytes")),
+            ("gatewayDictationChunkBytes", dictation_chunk), ("maximumGatewayFrameBytes", frame_bytes),
+            ("gatewayReadChunkBytes", read_chunk),
+        ):
+            replace(gateway, rf"(?m)^(let {name} = )[^\n]+()$", value, args.check)
+        # The bridge ABI returns its byte count in the low 16 bits.
+        if int(message_bytes) > 0xffff:
+            raise SystemExit("WebSocket limit exceeds the iOS channel ABI; update the bridge first")
+        replace(args.ios / "apple/Channel/src/lib.rs", r"(const MAX_TLS_PLAINTEXT_BYTES: usize = )[\d_]+(;)", plaintext, args.check)
     if args.tls_policy:
         sources = [(channel.with_name("channel") / "tls.rs", args.tls_policy),
                    (core / "crates/mobius/src/protocol/tls/policy.rs", args.tls_policy.with_name("policy.rs"))]
@@ -58,9 +84,12 @@ def main():
                 dest.write_text(snapshot)
     if args.cloud:
         replace(args.cloud, r'(export const WIRE = )\d+(;)', wire, args.check)
+        replace(args.cloud, r'(export const GATEWAY_PROTOCOL = )[^;]+(;)', f'"{protocol}"', args.check)
+        replace(args.cloud, r'(export const MAX_WEBSOCKET_MESSAGE_BYTES = )[^;]+(;)', message_bytes, args.check)
+        replace(args.cloud, r'(export const MAX_WEBHOOK_BYTES = )[^;]+(;)', webhook_bytes, args.check)
     for swift in args.swift:
         replace(swift, r"(let gatewayWireVersion = )\d+()", wire, args.check)
-        if "gatewayDictationChunkBytes" in swift.read_text():
+        if swift.resolve() == core / "apps/macos/platform/desktop/GatewayWire.swift" or "gatewayDictationChunkBytes" in swift.read_text():
             replace(swift, r"(let gatewayDictationChunkBytes = )[^\n]+()", dictation_chunk, args.check)
         if "maximumGatewayFrameBytes" in swift.read_text():
             replace(swift, r"(let maximumGatewayFrameBytes = )[^\n]+()", frame_bytes, args.check)

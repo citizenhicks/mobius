@@ -22,6 +22,10 @@ A release can change either, both or neither. Check the previous released
 artifacts against the candidate, including refusal before writes for an
 incompatible store. Pre-1.0 runtimes implement only the current pair.
 
+## Checking consumers
+
+Each consumer qualifies against a pinned framework revision. Use the [contract synchronizer](../../.github/sync-gateway-contract.py) with `--check` to verify the selected consumers. The mobile bridge's 16-bit count is an ABI constraint. Release-specific storage transitions and negotiated upload chunk sizes come from release manifests and gateway responses, respectively.
+
 ## Historical upgrade from 0.17.23 to 0.17.24
 
 Version 0.17.24 requires wire-2 because a Bot catalog can contain the new

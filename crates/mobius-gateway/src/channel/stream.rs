@@ -20,14 +20,17 @@ use super::tls;
 use crate::wire::{WRITE_TIMEOUT, websocket_error};
 use crate::{Error, Result};
 
+const MAX_TLS_PLAINTEXT_BYTES: usize = 16_384;
 // One full-size TLS 1.3 ciphertext, including its five-byte record header.
-pub(super) const MAX_RECORD: usize = (1 << 14) + 256 + 5;
+pub(super) const MAX_RECORD: usize = MAX_TLS_PLAINTEXT_BYTES + 256 + 5;
+
+const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 65_535;
 
 pub(crate) fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(MAX_RECORD)
-        .max_message_size(Some(MAX_RECORD))
-        .max_frame_size(Some(MAX_RECORD))
+        .max_message_size(Some(MAX_WEBSOCKET_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WEBSOCKET_MESSAGE_BYTES))
 }
 
 pub(crate) struct Identity {

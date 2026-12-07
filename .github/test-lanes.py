@@ -1,9 +1,19 @@
 """Offline policy regression cases. No repository or GitHub writes."""
 import copy
+import subprocess
 from itertools import product
 from pathlib import Path
 import runpy
 from unittest.mock import patch
+
+# This suite also runs on documentation-only promotions.
+framework = Path(__file__).resolve().parents[1]
+private_roots = ["docs/", "apps/macos/docs/", "scripts/", ".mobius/", ".local/"]
+private_paths = subprocess.check_output(["git", "-C", framework, "ls-files", "--", *private_roots], text=True)
+if private_paths:
+    raise SystemExit(f"Private operator files in the public Git tree:\n{private_paths}")
+for directory in private_roots:
+    subprocess.run(["git", "-C", framework, "check-ignore", "--no-index", "-q", directory + "private-file"], check=True)
 
 policy = runpy.run_path(str(Path(__file__).with_name("check-lane.py")))
 run = policy["run"]
@@ -51,9 +61,10 @@ print("Verified branch routes, urgent fixes, release versions and README selecti
 # Exercise a prepared PR against a real Git tree. The header-only commit must pass
 # and the same candidate carrying a source change must fail.
 import os
-import subprocess
+import sys
 import tempfile
 with tempfile.TemporaryDirectory() as path:
+    checker = Path(__file__).with_name("check-lane.py").resolve()
     root = Path.cwd()
     os.chdir(path)
     def git(*args):
@@ -66,7 +77,8 @@ with tempfile.TemporaryDirectory() as path:
         for lane in policy["LANES"].values():
             Path(f"assets/channels/{lane}.png").touch()
         doc = Path("README.md")
-        doc.write_text("![möbius Dev preview](assets/channels/dev.png)\n\nFixture\n")
+        body = "\r\n\r\nMöbius\nFixture".encode()
+        doc.write_bytes("![möbius Dev preview](assets/channels/dev.png)".encode() + body)
         for branch in versions:
             header = policy["readme"](doc.read_text(), branch)
             assert header == policy["readme"](header, branch)
@@ -74,7 +86,10 @@ with tempfile.TemporaryDirectory() as path:
         git("commit", "-qm", "candidate")
         candidate = git("rev-parse", "HEAD")
         git("update-ref", "refs/remotes/origin/dev", candidate)
-        doc.write_text(policy["readme"](doc.read_text(), "nightly"))
+        preview = subprocess.check_output([sys.executable, checker, "preview", "nightly"], input=doc.read_bytes())
+        assert preview == "![möbius Nightly preview](assets/channels/nightly.png)".encode() + body
+        doc.write_bytes(preview)
+        subprocess.run([sys.executable, checker, "verify-readme", "nightly"], check=True)
         git("commit", "-qam", "header")
         pr = {"base":{"ref":"nightly","sha":candidate}, "head":{"ref":f"promote/dev-to-nightly/{candidate}",
               "sha":git("rev-parse","HEAD"), "repo":{"full_name":repo}}, "labels":[]}
