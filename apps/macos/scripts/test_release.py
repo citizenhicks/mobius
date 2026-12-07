@@ -35,6 +35,22 @@ class PromotionTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'differs'):
                 release.verify_version({**info, field:'different'}, '1.2.3', 71)
 
+    def test_nightly_requires_its_own_identity_callback_and_rc_number(self):
+        bundle = 'app.mobius.desktop.nightly'
+        version = '0.18.0-rc.1'
+        info = dict(CFBundleIdentifier=bundle, CFBundleDisplayName='möbius Nightly',
+                    CFBundleShortVersionString='0.18.0', CFBundleVersion='72',
+                    MobiusReleaseVersion=version, CFBundleURLTypes=[{'CFBundleURLSchemes': [bundle]}],
+                    MobiusCloud={'callbackScheme': bundle, 'api': 'https://mobius-nightly.thinkingsand.dev/',
+                                 'gateway': 'wss://mobius-{id}-gwnightly.thinkingsand.dev'})
+        release.verify_version(info, version, 72)
+        for changes in [{'CFBundleIdentifier': 'app.mobius.desktop'},
+                        {'MobiusReleaseVersion': '0.18.0-rc.2'},
+                        {'CFBundleURLTypes': [{'CFBundleURLSchemes': ['app.mobius.desktop']}]},
+                        {'MobiusCloud': {**info['MobiusCloud'], 'api': 'https://mobius.thinkingsand.dev'}}]:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'differs'):
+                release.verify_version({**info, **changes}, version, 72)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,7 +1,11 @@
 //! Manual installation from the promoted, notarized disk image.
 use super::*;
 
-const DESKTOP_DMG: &str = "https://github.com/citizenhicks/mobius/releases/download/mobius-desktop-appcast/mobius-desktop-macos.dmg";
+const DESKTOP_DMG: &str = if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+    "https://github.com/citizenhicks/mobius/releases?q=prerelease%3Atrue+%22Nightly+macOS%22"
+} else {
+    "https://github.com/citizenhicks/mobius/releases/download/mobius-desktop-appcast/mobius-desktop-macos.dmg"
+};
 
 actions!(
     mobius_desktop,

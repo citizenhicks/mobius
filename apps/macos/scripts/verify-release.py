@@ -11,13 +11,12 @@ import tomllib
 
 TEAM_ID = '3T68GZFAR6'
 BUNDLE_ID = 'app.mobius.desktop'
-DEVELOPER_ID = (f'anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}" '
-                'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+NIGHTLY_TEAM_ID = "C49WTF4DSV"
 
 
 def verify_checksum(directory, version):
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
-        raise ValueError('Expected a numeric X.Y.Z version')
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?', version):
+        raise ValueError('Expected X.Y.Z or X.Y.Z-rc.N')
     image = directory / f'mobius-desktop-{version}.dmg'
     with image.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
@@ -27,30 +26,50 @@ def verify_checksum(directory, version):
 
 
 def verify_version(info, version, build_number):
+    base, _, rc = version.partition('-rc.')
+    bundle_id = BUNDLE_ID + ('.nightly' if rc else '')
+    if rc:
+        cloud = info.get('MobiusCloud', {})
+        schemes = [scheme for entry in info.get('CFBundleURLTypes', [])
+                   for scheme in entry.get('CFBundleURLSchemes', [])]
+        if (info.get('MobiusReleaseVersion') != version or info.get('CFBundleDisplayName') != 'möbius Nightly'
+                or cloud.get('callbackScheme') != bundle_id or schemes != [bundle_id]
+                or cloud.get('gateway') != 'wss://mobius-{id}-gwnightly.thinkingsand.dev'
+                or cloud.get('api', '').rstrip('/') != 'https://mobius-nightly.thinkingsand.dev'):
+            raise ValueError('Nightly release version, identity or Cloud configuration differs')
     if (info.get('CFBundleIdentifier'), info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')) != (
-        BUNDLE_ID, version, str(build_number)
+        bundle_id, base, str(build_number)
     ):
         raise ValueError('Desktop bundle identifier, version or build number differs')
 
 
 def verify(directory, version, build_number):
     image = verify_checksum(directory, version)
+    nightly = '-rc.' in version
+    team = NIGHTLY_TEAM_ID if nightly else TEAM_ID
+    developer_id = (f'anchor apple generic and certificate leaf[subject.OU] = "{team}" '
+                    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     def run(*args):
         subprocess.run(args, check=True)
 
     # Historical release images were identified by the filename up to its first dot.
     image_id = 'mobius-desktop-' + version.split('.')[0]
-    run('codesign', '--verify', '--strict', '-R=' + DEVELOPER_ID + f' and identifier "{image_id}"', image)
+    run('codesign', '--verify', '--strict', '-R=' + developer_id + f' and identifier "{image_id}"', image)
     run('xcrun', 'stapler', 'validate', image)
     run('spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', image)
     with tempfile.TemporaryDirectory(prefix='mobius-verify-dmg-') as location:
         run('hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', location, image)
         try:
-            app = pathlib.Path(location) / 'möbius.app'
+            app = pathlib.Path(location) / ('möbius Nightly.app' if nightly else 'möbius.app')
+            bundle_id = BUNDLE_ID + ('.nightly' if nightly else '')
             if app.is_symlink() or not app.is_dir():
                 raise ValueError('Disk image is missing the desktop app')
+            if nightly:
+                appearance = plistlib.loads((app / 'Contents/Resources/ChannelAppearance.plist').read_bytes())
+                if appearance.get('label') != 'NIGHTLY':
+                    raise ValueError('Expected nightly channel artwork')
             run('codesign', '--verify', '--strict', '--deep', app)
-            run('codesign', '--verify', '--strict', '-R=' + DEVELOPER_ID + f' and identifier "{BUNDLE_ID}"', app)
+            run('codesign', '--verify', '--strict', '-R=' + developer_id + f' and identifier "{bundle_id}"', app)
             run('xcrun', 'stapler', 'validate', app)
             run('spctl', '--assess', '--type', 'execute', app)
             with (app / 'Contents/Info.plist').open('rb') as source:

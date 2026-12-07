@@ -524,7 +524,7 @@ pub fn state_dir() -> Result<PathBuf> {
     }
     env::home_dir()
         .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| path.join(".mobius").join("gateway"))
+        .map(|path| path.join(super::INSTANCE_DIRECTORY).join("gateway"))
         .ok_or_else(|| {
             Error::Invalid(
                 "cannot determine the home directory; set MOBIUS_GATEWAY_STATE_DIR".into(),

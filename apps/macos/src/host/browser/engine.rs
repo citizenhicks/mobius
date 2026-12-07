@@ -22,8 +22,6 @@ use super::mac;
 /// for a nested resource.
 const HELPER: &str = "Mobius Helper.app/Contents/MacOS/Mobius Helper";
 const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
-/// Cookies, storage and history, relative to the home folder.
-const PROFILE: &str = "Library/Application Support/Mobius Desktop/Browser";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Starting failed once; the browser stays unavailable for this run.
@@ -135,7 +133,9 @@ fn profile() -> Result<PathBuf> {
         return Ok(std::env::temp_dir().join("mobius-snapshot-browser"));
     }
     let home = std::env::var_os("HOME").context("no home folder")?;
-    Ok(PathBuf::from(home).join(PROFILE))
+    Ok(PathBuf::from(home)
+        .join(mobius_client::DESKTOP_SUPPORT)
+        .join("Browser"))
 }
 
 thread_local! {

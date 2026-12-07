@@ -6,16 +6,18 @@ output_dir="${1:-$core_dir/target/bundle}"
 profile="${MOBIUS_BUILD_PROFILE:-desktop-release}"
 identity="${MOBIUS_SIGNING_IDENTITY:--}"
 cd "$core_dir"
-if [[ -n "${MOBIUS_PROVISIONING_PROFILE:-}" ]]; then
-    [[ "$identity" != - ]] || { echo 'A provisioning profile requires Developer ID signing, not ad-hoc signing' >&2; exit 1; }
-    python3 "$app_dir/scripts/provision-profile.py" "$MOBIUS_PROVISIONING_PROFILE" "$app_dir/platform/Info.plist"
-fi
-# MOBIUS_FEATURES builds development variants, such as the snapshot harness.
-cargo build --locked --profile "$profile" -p mobius-desktop -p mobius-browser-helper ${MOBIUS_FEATURES:+--features "$MOBIUS_FEATURES"}
 { read -r target_dir; read -r version; read -r build_number; read -r cef_version; } < <(cargo metadata --locked --format-version 1 |
     python3 -c 'import json,sys; m=json.load(sys.stdin); p={p["name"]: p for p in m["packages"]}; app=p["mobius-desktop"]; print(m["target_directory"]); print(app["version"]); print(app["metadata"]["bundle"]["build-number"]); print(p["cef-dll-sys"]["version"].split("+")[1])')
-# Sparkle orders independent build numbers while users see Cargo.toml's version.
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Cargo.toml version $version is not X.Y.Z" >&2; exit 1; }
+unset MOBIUS_NIGHTLY_DESKTOP
+bundle_name="möbius"
+bundle_id="app.mobius.desktop"
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]; then
+    export MOBIUS_NIGHTLY_DESKTOP=1
+    bundle_name="möbius Nightly"
+    bundle_id+=".nightly"
+elif [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Unsupported desktop version: $version" >&2; exit 1
+fi
 [[ "$build_number" =~ ^[1-9][0-9]{0,3}$ ]] || { echo 'The bundle build number must be an integer from 1 to 9999' >&2; exit 1; }
 binary_dir="$target_dir/$profile"
 if [[ "$profile" == dev ]]; then binary_dir="$target_dir/debug"; fi
@@ -26,17 +28,31 @@ mkdir -p "$output_dir" "$bundle_dir"
 staging_dir="$(mktemp -d "$bundle_dir/.build.XXXXXX")"
 replaced_dir="$(mktemp -d "$output_dir/.previous.XXXXXX")"
 trap 'rm -rf "$staging_dir" "$replaced_dir"' EXIT
-app="$staging_dir/möbius.app"
+app="$staging_dir/$bundle_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources/icons"
 cp "$app_dir/platform/Info.plist" "$app/Contents/Info.plist"
 plist=(/usr/libexec/PlistBuddy "$app/Contents/Info.plist")
-"${plist[@]}" -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $build_number"
-if [[ -n "${MOBIUS_UPDATE_FEED:-}" ]]; then
+"${plist[@]}" -c "Set :CFBundleShortVersionString ${version%%-*}" -c "Set :CFBundleVersion $build_number"
+if [[ "$bundle_id" == *.nightly ]]; then
+    "${plist[@]}" -c "Set :CFBundleIdentifier $bundle_id" -c "Set :CFBundleDisplayName $bundle_name" \
+        -c "Set :CFBundleName $bundle_name" -c "Add :MobiusReleaseVersion string $version" \
+        -c "Set :CFBundleURLTypes:0:CFBundleURLName $bundle_id.auth" \
+        -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $bundle_id" \
+        -c "Set :MobiusCloud:callbackScheme $bundle_id" \
+        -c 'Set :MobiusCloud:api https://mobius-nightly.thinkingsand.dev/' \
+        -c 'Set :MobiusCloud:site https://mobius-nightly.thinkingsand.dev' \
+        -c 'Set :MobiusCloud:gateway wss://mobius-{id}-gwnightly.thinkingsand.dev'
+elif [[ -n "${MOBIUS_UPDATE_FEED:-}" ]]; then
     "${plist[@]}" -c "Set :SUFeedURL $MOBIUS_UPDATE_FEED"
-elif [[ "$profile" == dev ]]; then
-    # Development bundles never replace themselves with a release.
+elif [[ "$profile" == dev ]] && "${plist[@]}" -c "Print :SUFeedURL" >/dev/null 2>&1; then
     "${plist[@]}" -c "Delete :SUFeedURL"
 fi
+if [[ -n "${MOBIUS_PROVISIONING_PROFILE:-}" ]]; then
+    [[ "$identity" != - ]] || { echo 'A provisioning profile requires Developer ID signing, not ad-hoc signing' >&2; exit 1; }
+    python3 "$app_dir/scripts/provision-profile.py" "$MOBIUS_PROVISIONING_PROFILE" "$app/Contents/Info.plist"
+fi
+# MOBIUS_FEATURES builds development variants, such as the snapshot harness.
+cargo build --locked --profile "$profile" -p mobius-desktop -p mobius-browser-helper ${MOBIUS_FEATURES:+--features "$MOBIUS_FEATURES"}
 cp "$binary_dir/mobius-desktop" "$app/Contents/MacOS/"
 # The desktop executable also serves the local gateway.
 "$core_dir/crates/mobius-gateway/scripts/bundle-cloudflared.sh" "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -56,8 +72,8 @@ for kind in "${helper_kinds[@]}"; do
     cp "$app_dir/platform/resources/BrowserHelper.plist" "$helper/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Mobius Helper$kind" \
         -c "Set :CFBundleName Mobius Helper$kind" \
-        -c "Set :CFBundleIdentifier app.mobius.desktop.helper${suffix:+.$suffix}" \
-        -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $build_number" \
+        -c "Set :CFBundleIdentifier $bundle_id.helper${suffix:+.$suffix}" \
+        -c "Set :CFBundleShortVersionString ${version%%-*}" -c "Set :CFBundleVersion $build_number" \
         "$helper/Contents/Info.plist"
 done
 # Packaged launches must load their bundled bridge, never a developer's Cargo output.
@@ -122,16 +138,16 @@ fi
 codesign "${signing[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
 # Publish a complete fresh bundle, then keep the familiar build path as a link.
-cached_app="$bundle_dir/möbius.app"
+cached_app="$bundle_dir/$bundle_name.app"
 if [[ -d "$cached_app" ]]; then
     mv "$cached_app" "$staging_dir/previous.app"
 fi
 mv "$app" "$cached_app"
 codesign --verify --deep --strict "$cached_app"
-if [[ -e "$output_dir/möbius.app" || -L "$output_dir/möbius.app" ]]; then
+if [[ -e "$output_dir/$bundle_name.app" || -L "$output_dir/$bundle_name.app" ]]; then
     # A rename within the same FileProvider directory avoids hydrating the old bundle.
-    mv "$output_dir/möbius.app" "$replaced_dir/previous.app"
+    mv "$output_dir/$bundle_name.app" "$replaced_dir/previous.app"
 fi
-ln -s "$cached_app" "$output_dir/möbius.app"
-codesign --verify --deep --strict "$output_dir/möbius.app"
-printf 'Built %s -> %s\n' "$output_dir/möbius.app" "$cached_app"
+ln -s "$cached_app" "$output_dir/$bundle_name.app"
+codesign --verify --deep --strict "$output_dir/$bundle_name.app"
+printf 'Built %s -> %s\n' "$output_dir/$bundle_name.app" "$cached_app"

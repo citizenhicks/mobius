@@ -6,8 +6,7 @@ app_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$app_dir"
 identity="${MOBIUS_SIGNING_IDENTITY:?Set MOBIUS_SIGNING_IDENTITY to a Developer ID Application identity}"
 [[ "$identity" != - ]] || { echo 'A release needs a Developer ID identity, not ad-hoc signing' >&2; exit 1; }
-provisioning_profile="${MOBIUS_PROVISIONING_PROFILE:?Set MOBIUS_PROVISIONING_PROFILE to the desktop Developer ID provisioning profile}"
-python3 "$app_dir/scripts/provision-profile.py" "$provisioning_profile" "$app_dir/platform/Info.plist"
+: "${MOBIUS_PROVISIONING_PROFILE:?Set MOBIUS_PROVISIONING_PROFILE to the desktop Developer ID provisioning profile}"
 if [[ -n "${MOBIUS_NOTARY_KEY:-}" ]]; then
     notary=(--key "$MOBIUS_NOTARY_KEY" --key-id "${MOBIUS_NOTARY_KEY_ID:?}" --issuer "${MOBIUS_NOTARY_ISSUER:?}")
 elif [[ -n "${MOBIUS_NOTARY_PROFILE:-}" ]]; then
@@ -26,7 +25,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$dist"
 
 MOBIUS_BUILD_PROFILE=desktop-release "$app_dir/scripts/bundle.sh" "$work/bundle"
-app="$(readlink "$work/bundle/möbius.app")"
+bundle_name="möbius"
+if [[ "$version" == *-rc.* ]]; then bundle_name="möbius Nightly"; fi
+app="$(readlink "$work/bundle/$bundle_name.app")"
 codesign -dv "$app" 2>&1 | grep 'flags=.*runtime' >/dev/null || { echo 'The bundle lacks the hardened runtime' >&2; exit 1; }
 
 notarize() {
@@ -52,7 +53,7 @@ spctl --assess --type execute --verbose=2 "$app"
 image="mobius-desktop-$version.dmg"
 rm -f "$dist/$image"
 uvx --from dmgbuild==1.6.7 dmgbuild -s "$app_dir/platform/resources/dmg-settings.py" \
-    -D app="$app" möbius "$dist/$image"
+    -D app="$app" "$bundle_name" "$dist/$image"
 codesign --force --sign "$identity" --identifier "mobius-desktop-${version%%.*}" --timestamp "$dist/$image"
 notarize "$dist/$image"
 xcrun stapler staple "$dist/$image"

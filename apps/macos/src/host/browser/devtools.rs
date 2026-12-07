@@ -82,8 +82,12 @@ pub fn grant(page: PageEvents) -> Result<Grant> {
         server
     } else {
         let home = std::env::var_os("HOME").context("no home folder")?;
-        let server =
-            Server::listen(&PathBuf::from(home).join("Library/Caches/app.mobius.desktop"))?;
+        let cache = if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+            "Library/Caches/app.mobius.desktop.nightly"
+        } else {
+            "Library/Caches/app.mobius.desktop"
+        };
+        let server = Server::listen(&PathBuf::from(home).join(cache))?;
         SERVER.get_or_init(|| server)
     };
     Ok(server.grant(page))

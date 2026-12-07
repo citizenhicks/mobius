@@ -90,8 +90,20 @@ const SECONDS_PER_DAY: u64 = 86_400;
 const USAGE_HISTORY_DAYS: u64 = 52 * 7;
 
 /// Default loopback listener used by a local gateway.
-pub const DEFAULT_LISTEN: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8741);
+pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+    if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+        8742
+    } else {
+        8741
+    },
+);
+
+pub(crate) const INSTANCE_DIRECTORY: &str = if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+    ".mobius-nightly"
+} else {
+    ".mobius"
+};
 
 /// Default system prompt installed by `mobius-gateway init`.
 pub const DEFAULT_SYSTEM_PROMPT: &str = include_str!("config/default_prompt.md");
