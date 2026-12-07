@@ -6,9 +6,12 @@
 <p align="center">A Rust framework, a gateway that runs your agents, a terminal client, and a native macOS app.<br>Run it on your own machine and pick up the same conversation from your Mac or terminal.</p>
 
 <p align="center">
-  <a href="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml"><img src="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml/badge.svg?branch=main" alt="Rust CI"></a>
-  <a href="https://crates.io/crates/mobius"><img src="https://img.shields.io/crates/v/mobius" alt="mobius crate version"></a>
-  <a href="https://github.com/citizenhicks/mobius/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache 2.0 license"></a>
+  <a href="https://github.com/citizenhicks/mobius/blob/dev/crates/mobius/Cargo.toml"><img src="https://img.shields.io/badge/dev-mobius%20source-gold" alt="Dev · mobius framework source"></a>
+  <a href="https://github.com/citizenhicks/mobius/actions/workflows/contribution.yml?query=branch%3Anightly+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/citizenhicks/mobius/contribution.yml?branch=nightly&amp;event=push&amp;label=nightly%20checks" alt="Nightly branch checks"></a>
+  <a href="https://github.com/citizenhicks/mobius/releases?q=mobius-v+rc&amp;expanded=true"><img src="https://img.shields.io/badge/nightly-mobius%20RCs-blueviolet" alt="Nightly · mobius framework release candidates"></a>
+  <a href="https://github.com/citizenhicks/mobius/actions/workflows/ci.yml?query=branch%3Amain+event%3Aworkflow_dispatch"><img src="https://img.shields.io/github/actions/workflow/status/citizenhicks/mobius/ci.yml?branch=main&amp;event=workflow_dispatch&amp;label=production%20Rust%20CI" alt="Production Rust CI on main"></a>
+  <a href="https://crates.io/crates/mobius"><img src="https://img.shields.io/crates/v/mobius?label=stable%20mobius" alt="Stable mobius framework crate on crates.io"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache 2.0 license"></a>
 </p>
 
 <p align="center">
