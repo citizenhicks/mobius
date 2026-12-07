@@ -516,7 +516,15 @@ impl BotStore {
         if self.storage.load_catalog()?.is_some() {
             return Ok(None);
         }
-        let config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
+        let mut config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
+        let compaction = mobius::middleware::compaction::MANIFEST.id;
+        config.middleware.enabled.clear();
+        config.middleware.set_enabled(compaction, true);
+        config.middleware.set_setting(
+            compaction,
+            "allow_model_compaction",
+            Some(mobius::protocol::FrontendSettingValue::String("on".into())),
+        );
         let approval = ApprovalMode::Mobius(Arc::new(
             crate::harness::mobius::middleware_manifest::MobiusSettings::parse(&config.middleware)?,
         ));
