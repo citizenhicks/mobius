@@ -102,7 +102,7 @@ def main(root, binaries, clients):
                 task = workspace / "task.txt"
                 task.write_text(prompt)
                 with (workspace / "seed.log").open("w") as seed_log:
-                    subprocess.run([str(binaries / "mobius"), "run", "mobius", str(task)], env=env,
+                    subprocess.run([str(binaries / "mobius"), "run", str(task)], env=env,
                                    cwd=workspace, stdout=seed_log, stderr=seed_log, check=True, timeout=45)
                 marker = workspace / "command.pid"
                 deadline = time.monotonic() + 10

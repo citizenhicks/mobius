@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn bash_wait_bounds_and_hook_options_are_preserved() {
         for (input, expected) in [
-            (serde_json::json!({"command": "true"}), 120_000),
+            (serde_json::json!({"command": "true"}), 12_000),
             (serde_json::json!({"command": "true", "timeout_ms": 1}), 1),
             (
                 serde_json::json!({"command": "true", "timeout_ms": 900_000}),

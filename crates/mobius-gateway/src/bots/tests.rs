@@ -201,6 +201,21 @@ fn concurrent_bot_stores_refresh_the_catalog_before_reads_and_seed() {
         .seed_default(&defaults)
         .expect("seed default")
         .expect("first seed");
+    let config = mobius.config.config.mobius().expect("Mobius harness");
+    assert_eq!(
+        config.middleware.entries().collect::<Vec<_>>(),
+        ["compaction"]
+    );
+    assert_eq!(
+        config
+            .middleware
+            .setting("compaction", "allow_model_compaction"),
+        Some(&mobius::protocol::FrontendSettingValue::String("on".into()))
+    );
+    assert_eq!(
+        crate::config::validate_agent_composition(config).expect("approval policy"),
+        mobius::backend::sandbox::ApprovalPolicy::FullAccess
+    );
     assert!(
         second
             .seed_default(&defaults)

@@ -105,17 +105,19 @@ mobius resume <chat-id>
 Run one task file without the TUI:
 
 ```sh
-mobius run @builder path/to/task.md
+mobius run task.md
+mobius run @builder task.md
 # From a source checkout:
-cargo run -p mobius-cli --bin mobius -- run @builder path/to/task.md
+cargo run -p mobius-cli --bin mobius -- run task.md
 ```
 
-`mobius run` is noninteractive and never creates or configures a Bot. Run plain `mobius` in a
-terminal first when the gateway has no Bots.
+Register a chat provider once, either through `mobius` or `mobius-gateway register-provider`.
+The gateway creates one built-in Bot, `@mobius`, which `mobius run task.md` selects automatically.
+On a fresh setup it starts with shell and file tools, context compaction, and model-requested
+handoff. Its full-access policy allows host filesystem and network access without approval prompts.
 
-The selected conversation workspace—not the CLI process—is the command and file boundary. An
-approval prompt aborts a headless run, so a Bot routine that edits files or runs commands needs an
-appropriate Bot approval policy.
+Commands run in the selected local conversation workspace. An explicit Bot handle selects that
+Bot and its saved settings. If the selected Bot requires approval, the headless run stops.
 
 Manage the gateway extension catalog without creating or opening a chat:
 
