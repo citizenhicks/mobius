@@ -6,6 +6,7 @@ on:
   push:
     tags:
       - mobius-desktop-v*
+      - '!*-rc.*'
 
 permissions:
   contents: read
