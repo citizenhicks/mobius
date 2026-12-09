@@ -1,6 +1,7 @@
 //! The single linear command dispatch loop.
 
 use crate::SessionId;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -8,7 +9,9 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 
 use super::AgentConfig;
+use super::AssistantNotification;
 use super::EventRecorder;
+use super::NotificationReply;
 use super::ReceivedSubmission;
 use super::SubmissionInbox;
 use crate::Error;
@@ -50,6 +53,7 @@ pub(super) struct Runner {
     pub(super) turn_end_turn_id: Option<Arc<str>>,
     pub(super) idle: crate::middleware::IdleSchedule,
     pub(super) events: EventRecorder,
+    pub(super) deferred_notifications: VecDeque<(AssistantNotification, NotificationReply)>,
 }
 
 /// The actor mutates uniquely owned state; recorder snapshots share it until their ack.
@@ -73,6 +77,10 @@ impl Runner {
     pub(super) async fn run(&mut self, mut inbox: SubmissionInbox) -> Result<()> {
         self.restore_active_turn(&mut inbox).await?;
         loop {
+            while let Some((notification, reply)) = self.deferred_notifications.pop_front() {
+                self.append_assistant_notification(notification, reply)
+                    .await?;
+            }
             if let Some(message) = self
                 .config
                 .middleware
@@ -100,10 +108,20 @@ impl Runner {
                     continue;
                 }
             };
-            let ReceivedSubmission {
-                submission,
-                admission,
-            } = submission;
+            let (submission, admission) = match submission {
+                ReceivedSubmission::Submission {
+                    submission,
+                    admission,
+                } => (*submission, admission),
+                ReceivedSubmission::Notification {
+                    notification,
+                    reply,
+                } => {
+                    self.append_assistant_notification(notification, reply)
+                        .await?;
+                    continue;
+                }
+            };
             match submission.op {
                 Op::Message { message } => {
                     self.admit_idle_message(submission.id, message, admission)
@@ -411,6 +429,80 @@ impl Runner {
                 &item,
             ) {
                 self.push_context(item);
+            }
+        }
+    }
+
+    async fn append_assistant_notification(
+        &mut self,
+        notification: AssistantNotification,
+        reply: NotificationReply,
+    ) -> Result<()> {
+        let context_before = self.state.context.len();
+        let batch_before = self.transcript_delta.len();
+        let previous_sequence = self.state.sequence;
+        let checkpoint_sequence = match self.state.next_sequence() {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                drop(reply.send(Err(Error::Checkpoint(error.to_string()))));
+                return Err(error);
+            }
+        };
+        self.push_context(serde_json::json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": notification.text}],
+        }));
+        self.state.make_mut().sequence = checkpoint_sequence;
+        let event = Event {
+            submission_id: Some(Arc::clone(&notification.delivery_id)),
+            msg: EventMsg::AssistantMessage(crate::protocol::AssistantMessageEvent {
+                session_id: self.runtime.session_id.share(),
+                turn_id: Arc::clone(&notification.delivery_id),
+                model_step_id: Arc::clone(&notification.delivery_id),
+                content: vec![crate::protocol::ModelStepContent {
+                    output_index: 0,
+                    part_index: 0,
+                    phase: crate::protocol::ModelStepContentPhase::FinalAnswer,
+                    text: notification.text,
+                    annotations: Vec::new(),
+                }],
+                message_target: Some(crate::protocol::MessageTarget {
+                    checkpoint_sequence,
+                    batch_item_count: std::num::NonZeroUsize::MIN.saturating_add(batch_before),
+                }),
+            }),
+        };
+        let saved = self
+            .events
+            .save_notification(
+                Arc::clone(&self.state.0),
+                &self.transcript_delta,
+                notification.delivery_id,
+                event,
+            )
+            .await;
+        match saved {
+            Ok(receipt) if receipt.already_delivered => {
+                let state = self.state.make_mut();
+                Arc::make_mut(&mut state.context).truncate(context_before);
+                state.sequence = previous_sequence;
+                self.transcript_delta.truncate(batch_before);
+                drop(reply.send(Ok(receipt)));
+                Ok(())
+            }
+            Ok(receipt) => {
+                self.transcript_delta.clear();
+                drop(reply.send(Ok(receipt)));
+                Ok(())
+            }
+            Err(error) => {
+                let state = self.state.make_mut();
+                Arc::make_mut(&mut state.context).truncate(context_before);
+                state.sequence = previous_sequence;
+                self.transcript_delta.truncate(batch_before);
+                drop(reply.send(Err(Error::Checkpoint(error.to_string()))));
+                Err(error)
             }
         }
     }

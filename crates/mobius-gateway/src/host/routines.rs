@@ -311,9 +311,16 @@ impl GatewayHost {
                 })
                 .await;
         }
+        let persistent_id = SessionId::new(crate::bots::conversation_session_id(&routine.bot_id))
+            .map_err(internal)?;
+        let baseline_chat_sequence = state
+            .checkpoints
+            .latest_user_message_sequence(&persistent_id)
+            .await
+            .map_err(internal)?;
         let run = match state
             .bots
-            .begin_run_with_cause(routine_id, command_id, cause)
+            .begin_run_with_baseline(routine_id, command_id, cause, baseline_chat_sequence)
             .map_err(invalid_routine)?
         {
             BeginRun::Started(run) => run,

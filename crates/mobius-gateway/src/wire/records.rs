@@ -39,6 +39,44 @@ pub enum ComputerView {
     RemoteDesktop,
 }
 
+/// How a guided automation recipe schedules or receives work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AutomationRecipeTrigger {
+    /// Recurring private check separated by `every_seconds`.
+    Interval {
+        /// Seconds between private checks.
+        every_seconds: u64,
+    },
+    /// Signed external watch event matching one gateway receiver preset.
+    Watch {
+        /// Identifier of the gateway receiver preset.
+        preset_id: Arc<str>,
+        /// Default named event for the watch binding.
+        event_name: Arc<str>,
+    },
+}
+
+/// One gateway-advertised guided automation recipe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRecipe {
+    /// Stable recipe identifier (for example `proactive_agent` or `bot_email`).
+    pub id: Arc<str>,
+    /// Default human-readable recipe title.
+    pub label: Arc<str>,
+    /// Short summary of what the recipe does.
+    pub description: Arc<str>,
+    /// Example standing instruction shown during guided setup.
+    pub default_instruction: Arc<str>,
+    /// How this recipe wakes its private routine session.
+    pub trigger: AutomationRecipeTrigger,
+    /// Whether this gateway connection can enable the recipe now.
+    pub available: bool,
+    /// Why the recipe cannot be enabled on this connection, when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<Arc<str>>,
+}
+
 /// Gateway-wide frontend-safe state sent after authentication.
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyPayload {
@@ -51,6 +89,9 @@ pub struct ReadyPayload {
     /// Watch sources available on this authenticated connection.
     #[serde(default)]
     pub watch_presets: Arc<[super::ReceiverPreset]>,
+    /// Guided automation recipes advertised by this gateway connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation_recipes: Vec<AutomationRecipe>,
     /// The bots.
     pub bots: Vec<BotRecord>,
     /// The sessions.
@@ -1454,6 +1495,86 @@ pub enum RoutineDestination {
     },
 }
 
+/// How a private routine run (`answer_in = run`) may reach the user after succeeding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoutineCompletionPolicy {
+    /// Require the private run to conclude explicitly as `silent` or `notify_user`;
+    /// validated notifications append one Bot-authored message to the owning Bot's
+    /// persistent conversation without starting an extra model turn.
+    NotifyPersistentChat {
+        /// Optional guided recipe identifier bound to this routine (at most one instance per Bot).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipe: Option<Arc<str>>,
+    },
+}
+
+/// One recipient-visible source reference attached to a routine notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineEvidenceRef {
+    /// Short human-readable label for the source.
+    pub label: Arc<str>,
+    /// Source locator such as a URL, message identifier, or reference.
+    pub locator: Arc<str>,
+}
+
+/// Source-grounded identity and material version of one finding for deduplication across wakes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineFindingRef {
+    /// Stable source-grounded finding key.
+    pub key: Arc<str>,
+    /// Material version token; only a changed version warrants an update notification.
+    pub version: Arc<str>,
+}
+
+/// Validated typed outcome of a private routine run with conditional completion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoutineRunOutcome {
+    /// The check finished quietly and left user chat undisturbed.
+    Silent {
+        /// Explanation recorded in private run history.
+        reason: Arc<str>,
+    },
+    /// The check proposed a user-facing notification for the owning Bot's persistent chat.
+    NotifyUser {
+        /// Concise Bot-authored message selected for the user.
+        text: Arc<str>,
+        /// Source-grounded finding identity and version.
+        finding: RoutineFindingRef,
+        /// Recipient-visible source references.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        evidence: Vec<RoutineEvidenceRef>,
+        /// Whether the gateway suppressed delivery before admission.
+        #[serde(default)]
+        suppressed: bool,
+        /// Why the gateway suppressed delivery, when `suppressed` is true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suppressed_reason: Option<Arc<str>>,
+    },
+}
+
+/// Durable delivery state of one committed routine notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineNotificationDelivery {
+    /// Stable idempotent delivery identifier shared with the recipient session receipt.
+    pub delivery_id: Arc<str>,
+    /// Target persistent conversation session identifier.
+    pub session_id: SessionId,
+    /// Whether the notification is pending, delivered, or failed.
+    pub status: RoutineDeliveryStatus,
+    /// Unix seconds when delivery was queued or last updated.
+    pub at: i64,
+    /// Committed journal sequence in the recipient session once delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_sequence: Option<u64>,
+    /// Latest delivery error when `status` is failed or retrying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One Bot-owned routine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
@@ -1471,6 +1592,9 @@ pub struct Routine {
     pub instructions: String,
     /// User-authored event and timer bindings.
     pub bindings: Vec<RoutineBinding>,
+    /// Optional conditional completion policy for private routine runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<RoutineCompletionPolicy>,
     /// The enabled.
     pub enabled: bool,
     /// The finished.
@@ -1645,6 +1769,12 @@ pub struct RoutineRun {
     /// Why a model provider call failed the run, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<mobius::FailureClass>,
+    /// Validated typed outcome when this run used conditional completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Box<RoutineRunOutcome>>,
+    /// Delivery state of the notification queued by this run, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Box<RoutineNotificationDelivery>>,
 }
 
 /// Durable state of one routine invocation.
@@ -1675,6 +1805,9 @@ pub struct RoutineDefinition {
     pub instructions: String,
     /// Event and timer triggers with exact actions.
     pub bindings: Vec<RoutineBinding>,
+    /// Optional conditional completion policy for private routine runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<RoutineCompletionPolicy>,
 }
 
 /// One user-authored trigger on its containing routine.

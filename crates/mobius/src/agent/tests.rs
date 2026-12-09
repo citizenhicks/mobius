@@ -565,6 +565,7 @@ mod hosted_tools;
 mod input_validation;
 mod message_delivery;
 mod model_steps;
+mod notifications;
 mod peer_messages;
 mod recorder;
 mod resume_and_recovery;

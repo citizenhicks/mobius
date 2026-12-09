@@ -5,6 +5,7 @@ pub(crate) mod extensions;
 pub(crate) mod middleware_manifest;
 pub(crate) mod persistent_chat;
 pub(crate) mod provider_catalog;
+pub(crate) mod routine_completion;
 mod session;
 
 /// Framework records the gateway shares with every harness: submissions, admissions,

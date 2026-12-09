@@ -723,6 +723,7 @@ fn local_watch_definition(workspace: &Path, bot_id: &Arc<str>, name: &str) -> Ro
             },
             action: RoutineAction::Start,
         }],
+        completion_policy: None,
     }
 }
 
@@ -742,6 +743,10 @@ async fn local_only_watch_setup_omits_external_sources() {
     };
     assert_eq!(local.id, "local");
     assert!(local.config.is_none());
+    assert_eq!(ready.automation_recipes.len(), 2);
+    assert!(ready.automation_recipes[0].available);
+    assert_eq!(&*ready.automation_recipes[1].id, "bot_email");
+    assert!(!ready.automation_recipes[1].available);
     gateway.shutdown().await;
 }
 
@@ -821,4 +826,185 @@ async fn hybrid_webhook_port_never_accepts_a_valid_gateway_proof() {
     assert_eq!(&reply, b"HTTP/1.1 400");
     done.send(()).unwrap();
     task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn bot_email_recipe_advertises_on_https_watch_and_deduplicates_signed_agentmail_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ingress = reservation.local_addr().unwrap();
+    let (server, grant) = configured_test_server_with(root.path().join("state"), |config| {
+        config.runtime.ingress = Some(ingress);
+    })
+    .await;
+    drop(reservation);
+    let endpoint = format!("tcp://{}", server.listen_addr()).parse().unwrap();
+    let bots = Arc::clone(&server.bots);
+    let gateway = RunningGateway::start(server).await;
+    let (client, _) = GatewayClient::pair(&endpoint, grant.code, "email recipe", PRESENT_CLIENT)
+        .await
+        .unwrap();
+    let (sender, mut events) = client.into_parts();
+    let ready = wait_gateway_ready(&mut events).await;
+    assert_eq!(ready.automation_recipes.len(), 2);
+    assert!(
+        ready
+            .automation_recipes
+            .iter()
+            .all(|recipe| recipe.available),
+        "both pilot recipes must be available when HTTPS watch ingress is enabled"
+    );
+
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let (_session_id, bot_id) = create_bot_chat(&sender, &mut events, &workspace).await;
+
+    // Prepare + configure first AgentMail watch setup and create the bot_email routine.
+    sender
+        .send(ClientMessage::PrepareWatch {
+            request_id: "prep-1".into(),
+            bot_id: Arc::clone(&bot_id),
+            name: "message.received".into(),
+        })
+        .await
+        .unwrap();
+    let (setup_id, path) = loop {
+        if let ServerMessage::WatchPrepared { setup_id, path, .. } =
+            next_gateway_message(&mut events).await
+        {
+            break (setup_id, path);
+        }
+    };
+    let mut config = ready
+        .watch_presets
+        .iter()
+        .find(|preset| preset.id == "agentmail")
+        .expect("agentmail preset")
+        .config
+        .clone()
+        .expect("agentmail config");
+    config.events = vec!["message.received".into()];
+    let secret = "whsec_dGVzdC1zZWNyZXQ=".to_owned();
+    sender
+        .send(ClientMessage::ConfigureWatch {
+            request_id: "cfg-1".into(),
+            setup_id: Arc::clone(&setup_id),
+            config: Box::new(config.clone()),
+            secret: Some(secret.clone()),
+        })
+        .await
+        .unwrap();
+    loop {
+        if matches!(
+            next_gateway_message(&mut events).await,
+            ServerMessage::WatchConnected { .. }
+        ) {
+            break;
+        }
+    }
+
+    let definition = crate::wire::RoutineDefinition {
+        answer_in: crate::wire::RoutineDestination::Run,
+        workspace: workspace.clone(),
+        instructions: "Triage incoming email.".into(),
+        bindings: vec![crate::wire::RoutineBinding {
+            id: "watch-email".into(),
+            on: crate::wire::HookSelector::Event {
+                source: crate::wire::HookSource::Bot {
+                    bot_id: Arc::clone(&bot_id),
+                },
+                kind: crate::wire::HookKind::CustomReceived,
+                routine_outcome: None,
+                session_outcome: None,
+                custom_name: Some("message.received".into()),
+            },
+            action: crate::wire::RoutineAction::Start,
+        }],
+        completion_policy: Some(crate::wire::RoutineCompletionPolicy::NotifyPersistentChat {
+            recipe: Some("bot_email".into()),
+        }),
+    };
+
+    sender
+        .send(ClientMessage::CreateRoutine {
+            request_id: "create-email-1".into(),
+            bot_id: Arc::clone(&bot_id),
+            definition: definition.clone(),
+            watch_setup_id: Some(Arc::clone(&setup_id)),
+        })
+        .await
+        .unwrap();
+    let first_routine = loop {
+        if let ServerMessage::RoutineCreated { routine, .. } =
+            next_gateway_message(&mut events).await
+        {
+            break routine;
+        }
+    };
+
+    // Second creation for the same (bot_id, bot_email) with a fresh watch setup must converge
+    // to the existing routine and discard the unused second setup.
+    sender
+        .send(ClientMessage::PrepareWatch {
+            request_id: "prep-2".into(),
+            bot_id: Arc::clone(&bot_id),
+            name: "message.received".into(),
+        })
+        .await
+        .unwrap();
+    let (second_setup_id, _) = loop {
+        if let ServerMessage::WatchPrepared { setup_id, path, .. } =
+            next_gateway_message(&mut events).await
+        {
+            break (setup_id, path);
+        }
+    };
+    sender
+        .send(ClientMessage::CreateRoutine {
+            request_id: "create-email-2".into(),
+            bot_id: Arc::clone(&bot_id),
+            definition,
+            watch_setup_id: Some(Arc::clone(&second_setup_id)),
+        })
+        .await
+        .unwrap();
+    let second_routine = loop {
+        if let ServerMessage::RoutineCreated { routine, .. } =
+            next_gateway_message(&mut events).await
+        {
+            break routine;
+        }
+    };
+    assert_eq!(first_routine.id, second_routine.id);
+    assert!(
+        bots.storage
+            .watch_setup_status(&second_setup_id, Utc::now().timestamp())
+            .is_err(),
+        "unused watch setup must be discarded on single-instance convergence"
+    );
+
+    // Send signed AgentMail webhook twice with the same svix-id -> deduplicated at ingress.
+    let body = serde_json::json!({
+        "event_type": "message.received",
+        "message": { "id": "msg-1", "from": "alice@example.com", "subject": "Action required" }
+    })
+    .to_string();
+    let headers = watch_headers("agentmail", &secret, "message.received", &body);
+    for _ in 0..2 {
+        let reply = post_watch(ingress, &path, &headers, &body).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 200"),
+            "agentmail reply: {reply}"
+        );
+    }
+    let pending = bots
+        .storage
+        .pending_actions(Utc::now().timestamp(), 10)
+        .unwrap();
+    assert_eq!(
+        pending.len(),
+        1,
+        "duplicate signed Svix delivery must queue at most one routine start action"
+    );
+    gateway.shutdown().await;
 }

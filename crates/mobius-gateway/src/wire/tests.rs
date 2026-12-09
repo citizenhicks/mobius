@@ -22,6 +22,7 @@ impl RoutineDefinition {
                 on: HookSelector::Schedule { schedule, ends_at },
                 action: RoutineAction::Start,
             }],
+            completion_policy: None,
         }
     }
 }
@@ -478,4 +479,66 @@ fn a_paired_client_can_request_a_scoped_watch_credential() {
     });
     let request: ClientMessage = serde_json::from_value(message.clone()).expect("watch connection");
     assert_eq!(serde_json::to_value(request).unwrap(), message);
+}
+
+#[test]
+fn conditional_completion_fields_are_additive_on_wire_3() {
+    let legacy_definition = serde_json::json!({
+        "answer_in": {"type": "run"},
+        "workspace": "/tmp/work",
+        "instructions": "Check things.",
+        "bindings": []
+    });
+    let decoded: RoutineDefinition =
+        serde_json::from_value(legacy_definition).expect("decode legacy RoutineDefinition");
+    assert_eq!(decoded.completion_policy, None);
+    let encoded = serde_json::to_value(&decoded).expect("encode RoutineDefinition");
+    assert!(
+        encoded.get("completion_policy").is_none(),
+        "absent completion_policy must be omitted on wire"
+    );
+
+    let with_policy = RoutineDefinition {
+        completion_policy: Some(RoutineCompletionPolicy::NotifyPersistentChat {
+            recipe: Some("proactive_agent".into()),
+        }),
+        ..decoded
+    };
+    let encoded_with = serde_json::to_value(&with_policy).expect("encode with policy");
+    let roundtrip: RoutineDefinition =
+        serde_json::from_value(encoded_with).expect("roundtrip policy");
+    assert_eq!(roundtrip.completion_policy, with_policy.completion_policy);
+
+    let outcome = RoutineRunOutcome::NotifyUser {
+        text: "Heads up".into(),
+        finding: RoutineFindingRef {
+            key: "k1".into(),
+            version: "v1".into(),
+        },
+        evidence: vec![RoutineEvidenceRef {
+            label: "Doc".into(),
+            locator: "https://example.invalid/doc".into(),
+        }],
+        suppressed: false,
+        suppressed_reason: None,
+    };
+    let encoded_outcome = serde_json::to_value(&outcome).expect("encode outcome");
+    assert_eq!(encoded_outcome["suppressed"], false);
+    assert!(encoded_outcome.get("suppressed_reason").is_none());
+    assert_eq!(
+        serde_json::from_value::<RoutineRunOutcome>(encoded_outcome).expect("decode outcome"),
+        outcome
+    );
+
+    let recipes = crate::bots::automation_recipes(false);
+    assert_eq!(recipes.len(), 2);
+    assert_eq!(&*recipes[0].id, "proactive_agent");
+    assert!(recipes[0].available);
+    assert_eq!(&*recipes[1].id, "bot_email");
+    assert!(!recipes[1].available);
+    assert!(recipes[1].unavailable_reason.is_some());
+
+    let https_recipes = crate::bots::automation_recipes(true);
+    assert!(https_recipes[1].available);
+    assert!(https_recipes[1].unavailable_reason.is_none());
 }

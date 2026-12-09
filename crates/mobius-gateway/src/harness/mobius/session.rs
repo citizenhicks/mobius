@@ -22,7 +22,8 @@ use super::assembly::{BuiltAgent, PreparedBot, assemble, prepare_bot};
 use crate::Result;
 use crate::config::ChatSpec;
 use crate::harness::{
-    Admission, Harness, HarnessContext, HarnessSession, RealtimeCall, adopt_checkpoint_owner,
+    Admission, Harness, HarnessContext, HarnessSession, NotificationCommitFuture, RealtimeCall,
+    adopt_checkpoint_owner,
 };
 use crate::host::{Rejection, RenderEvents, SessionRuntimeState};
 use crate::sandbox::GatewaySandbox;
@@ -111,6 +112,18 @@ impl HarnessSession for MobiusSession {
                 .as_ref()?
                 .send_validated_with_admission(submission)
                 .map(|admission| -> Admission { Box::pin(admission.wait()) }),
+        )
+    }
+
+    fn append_notification(
+        &self,
+        notification: ::mobius::agent::AssistantNotification,
+    ) -> Option<::mobius::Result<NotificationCommitFuture>> {
+        Some(
+            self.sender
+                .as_ref()?
+                .append_assistant_notification(notification)
+                .map(|admission| -> NotificationCommitFuture { Box::pin(admission.wait()) }),
         )
     }
 
@@ -249,6 +262,7 @@ async fn start(
         Arc::clone(&prepared),
         Arc::clone(&context.live_chats),
         Arc::clone(&context.host_access),
+        Arc::clone(&context.bots),
     )
     .await?;
     let frontend_sink = agent.frontend_sink();

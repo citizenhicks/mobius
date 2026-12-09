@@ -327,6 +327,8 @@ fn running() -> RoutineRun {
         session_id: Some(SessionId::generate()),
         message: None,
         failure: None,
+        outcome: None,
+        delivery: None,
     }
 }
 
@@ -349,7 +351,7 @@ fn run_terminal_state_and_command_receipt_commit_with_hooks_or_roll_back_togethe
     let run = running();
     let cause = started("start-cause");
     storage
-        .insert_run_with_cause(&run, "start-command", Some(&cause))
+        .insert_run_with_cause(&run, "start-command", Some(&cause), 0)
         .expect("reserve and receipt");
     assert_eq!(
         storage

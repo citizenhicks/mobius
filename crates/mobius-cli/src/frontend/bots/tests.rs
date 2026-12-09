@@ -22,6 +22,7 @@ fn routine(id: &str) -> Routine {
             },
             action: mobius_gateway::wire::RoutineAction::Start,
         }],
+        completion_policy: None,
         enabled: true,
         finished: false,
         next_run_at: Some(1),
@@ -161,6 +162,8 @@ fn run_requests_are_correlated_and_unrelated_history_is_deferred() {
         session_id: Some(mobius::SessionId::new("session-a").expect("session")),
         message: None,
         failure: None,
+        outcome: None,
+        delivery: None,
     };
     let deferred = handle_frame(
         ServerMessage::RoutineHistory {

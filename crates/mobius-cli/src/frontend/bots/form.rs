@@ -86,6 +86,7 @@ pub(super) struct RoutineForm {
     pub(super) schedule_enabled: bool,
     pub(super) answer_in: TextForm,
     bindings: Vec<RoutineBinding>,
+    completion_policy: Option<mobius_gateway::wire::RoutineCompletionPolicy>,
     timer_binding_id: Arc<str>,
     pub(super) row: usize,
     pub(super) error: Option<String>,
@@ -108,6 +109,7 @@ impl RoutineForm {
             schedule_enabled: true,
             answer_in: TextForm::new("bot", MAX_MESSAGE_BYTES),
             bindings: Vec::new(),
+            completion_policy: None,
             timer_binding_id: crate::fresh_id(),
             row: 0,
             error: None,
@@ -161,6 +163,7 @@ impl RoutineForm {
                 MAX_MESSAGE_BYTES,
             ),
             bindings: routine.bindings.clone(), // rules-allow: owned copy from the borrowed routine
+            completion_policy: routine.completion_policy.clone(), // rules-allow: owned copy from the borrowed routine
             timer_binding_id: timer.map_or_else(crate::fresh_id, |binding| Arc::clone(&binding.id)),
             row: 0,
             error: None,
@@ -411,21 +414,26 @@ impl RoutineForm {
                 bindings.push(binding);
             }
         }
-        let definition = RoutineDefinition {
-            answer_in: match self.answer_in.value.trim() {
-                "bot" => mobius_gateway::wire::RoutineDestination::Bot,
-                "run" => mobius_gateway::wire::RoutineDestination::Run,
-                value => mobius_gateway::wire::RoutineDestination::Chat {
-                    session_id: value
-                        .strip_prefix("chat ")
-                        .ok_or("Choose bot, run, or chat followed by a session ID.")?
-                        .parse()
-                        .map_err(|error: mobius::Error| error.to_string())?,
-                },
+        let answer_in = match self.answer_in.value.trim() {
+            "bot" => mobius_gateway::wire::RoutineDestination::Bot,
+            "run" => mobius_gateway::wire::RoutineDestination::Run,
+            value => mobius_gateway::wire::RoutineDestination::Chat {
+                session_id: value
+                    .strip_prefix("chat ")
+                    .ok_or("Choose bot, run, or chat followed by a session ID.")?
+                    .parse()
+                    .map_err(|error: mobius::Error| error.to_string())?,
             },
+        };
+        let completion_policy = (answer_in == mobius_gateway::wire::RoutineDestination::Run)
+            .then(|| self.completion_policy.clone()) // rules-allow: the form stays open until the gateway answers, so it keeps its policy
+            .flatten();
+        let definition = RoutineDefinition {
+            answer_in,
             workspace: PathBuf::from(workspace),
             instructions: self.instructions.value.clone(), // rules-allow: the form stays open until the gateway answers, so it keeps its edits
             bindings,
+            completion_policy,
         };
         match &self.mode {
             RoutineFormMode::Create(bot_id) => {

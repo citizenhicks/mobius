@@ -93,7 +93,19 @@ impl HostState {
             let (message, class) = failure.map_or((None, None), |failure| {
                 (Some(failure.message), failure.class)
             });
-            self.bots.finish_run(active.run, status, message, class)?;
+            let persistent_id =
+                mobius::SessionId::new(crate::bots::conversation_session_id(&self.spec.bot_id))?;
+            let latest_user_sequence = self
+                .checkpoints
+                .latest_user_message_sequence(&persistent_id)
+                .await?;
+            self.bots.finish_run_with_chat_sequence(
+                active.run,
+                status,
+                message,
+                class,
+                latest_user_sequence,
+            )?;
         }
         if let Some(activity) = next_activity {
             self.set_activity(activity).await?;
@@ -417,6 +429,12 @@ impl HostState {
                 self.turn_error = Some(super::TurnFailure::of(error));
                 None
             }
+            EventMsg::AssistantMessage(message)
+                if self.activity.state == SessionActivityState::Idle
+                    && self.idle_turn.is_none() =>
+            {
+                Some(completed_activity(None, assistant_text(message).as_deref()))
+            }
             EventMsg::Error(error) if self.activity.state == SessionActivityState::Idle => {
                 self.turn_error = None;
                 Some(SessionActivity {
@@ -550,6 +568,7 @@ impl HostState {
     pub(super) fn is_idle(&self) -> bool {
         self.pending_turns == 0
             && self.admissions.is_empty()
+            && self.notification_admissions.is_empty()
             && !self.approval_active
             && self.active_routine.is_none()
     }

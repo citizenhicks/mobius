@@ -68,6 +68,47 @@ impl MessageAdmission {
 
 pub(super) type AdmissionReply = oneshot::Sender<Result<MessageAcceptance>>;
 
+/// A Bot-authored notification appended directly to a session without starting a model turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantNotification {
+    /// Stable idempotent delivery identifier persisted in `message_receipts`.
+    pub delivery_id: Arc<str>,
+    /// Visible assistant message appended to conversation context and journal.
+    pub text: String,
+}
+
+/// Durable outcome of appending one Bot-authored notification to a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationReceipt {
+    /// Journal sequence of the appended (or previously delivered) notification.
+    pub sequence: u64,
+    /// True when the delivery identifier had already been recorded before this attempt.
+    pub already_delivered: bool,
+}
+
+/// Completion handle for an idempotent assistant notification append.
+#[derive(Debug)]
+#[must_use = "wait for durable notification delivery before acknowledging the source store"]
+pub struct NotificationAdmission {
+    receiver: oneshot::Receiver<Result<NotificationReceipt>>,
+}
+
+impl NotificationAdmission {
+    /// Waits until the notification is committed, deduplicated, rejected, or the runtime stops.
+    /// # Errors
+    ///
+    /// Returns an error when delivery fails or the runtime stops before acknowledging it.
+    pub async fn wait(self) -> Result<NotificationReceipt> {
+        self.receiver.await.map_err(|error| {
+            Error::Stopped(format!(
+                "agent stopped before notification delivery: {error}"
+            ))
+        })?
+    }
+}
+
+pub(super) type NotificationReply = oneshot::Sender<Result<NotificationReceipt>>;
+
 /// Non-owning command handle for middleware that must address its current agent.
 #[derive(Clone)]
 pub struct WeakAgentSender {
@@ -169,12 +210,47 @@ impl AgentSender {
         Ok(MessageAdmission { receiver })
     }
 
+    /// Appends a Bot-authored assistant notification idempotently without starting a model turn.
+    ///
+    /// If a user turn is active, the runtime defers appending until that turn completes so active
+    /// turn order is preserved.
+    /// # Errors
+    ///
+    /// Returns an error if the notification identifier/text is invalid or the queue is unavailable.
+    pub fn append_assistant_notification(
+        &self,
+        notification: AssistantNotification,
+    ) -> Result<NotificationAdmission> {
+        crate::validate_identifier(
+            "delivery ID",
+            &notification.delivery_id,
+            crate::MAX_IDENTIFIER_BYTES,
+        )?;
+        if notification.text.trim().is_empty() {
+            return Err(Error::Invalid(
+                "assistant notification text cannot be empty".into(),
+            ));
+        }
+        let (reply, receiver) = oneshot::channel();
+        self.enqueue_item(InboxPayload::Notification {
+            notification,
+            reply,
+        })?;
+        Ok(NotificationAdmission { receiver })
+    }
+
     fn enqueue(
         &self,
         submission: ValidatedSubmission,
         admission: Option<AdmissionReply>,
     ) -> Result<()> {
-        let submission = submission.0;
+        self.enqueue_item(InboxPayload::Submission {
+            submission: Box::new(submission.0),
+            admission,
+        })
+    }
+
+    fn enqueue_item(&self, payload: InboxPayload) -> Result<()> {
         let mut last_sequence =
             self.ingress.last_sequence.lock().map_err(|error| {
                 Error::Stopped(format!("agent submission queue poisoned: {error}"))
@@ -184,11 +260,7 @@ impl AgentSender {
             .ok_or_else(|| Error::Busy("agent submission sequence exhausted".into()))?;
         self.ingress
             .sender
-            .try_send(SequencedSubmission {
-                sequence,
-                submission,
-                admission,
-            })
+            .try_send(SequencedSubmission { sequence, payload })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => {
                     Error::Busy("agent submission queue is full".into())
@@ -231,15 +303,31 @@ pub(super) struct SubmissionIngress {
     last_sequence: Arc<Mutex<u64>>,
 }
 
-struct SequencedSubmission {
-    sequence: u64,
-    submission: Submission,
-    admission: Option<AdmissionReply>,
+enum InboxPayload {
+    Submission {
+        submission: Box<Submission>,
+        admission: Option<AdmissionReply>,
+    },
+    Notification {
+        notification: AssistantNotification,
+        reply: NotificationReply,
+    },
 }
 
-pub(super) struct ReceivedSubmission {
-    pub(super) submission: Submission,
-    pub(super) admission: Option<AdmissionReply>,
+struct SequencedSubmission {
+    sequence: u64,
+    payload: InboxPayload,
+}
+
+pub(super) enum ReceivedSubmission {
+    Submission {
+        submission: Box<Submission>,
+        admission: Option<AdmissionReply>,
+    },
+    Notification {
+        notification: AssistantNotification,
+        reply: NotificationReply,
+    },
 }
 
 pub(super) struct SubmissionInbox {
@@ -252,9 +340,21 @@ impl SubmissionInbox {
     pub(super) async fn recv(&mut self) -> Option<ReceivedSubmission> {
         let queued = self.receiver.recv().await?;
         self.last_sequence = queued.sequence;
-        Some(ReceivedSubmission {
-            submission: queued.submission,
-            admission: queued.admission,
+        Some(match queued.payload {
+            InboxPayload::Submission {
+                submission,
+                admission,
+            } => ReceivedSubmission::Submission {
+                submission,
+                admission,
+            },
+            InboxPayload::Notification {
+                notification,
+                reply,
+            } => ReceivedSubmission::Notification {
+                notification,
+                reply,
+            },
         })
     }
 

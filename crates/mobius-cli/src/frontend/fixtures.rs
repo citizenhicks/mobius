@@ -16,6 +16,7 @@ pub(super) fn ready(bots: Vec<BotRecord>) -> ReadyPayload {
         machine_name: "test".into(),
         computer_view: ComputerView::Unavailable,
         watch_presets: Arc::default(),
+        automation_recipes: Vec::new(),
         bots,
         sessions: Vec::new(),
         background_approvals: Vec::new(),

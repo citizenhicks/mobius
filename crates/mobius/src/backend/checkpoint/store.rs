@@ -312,6 +312,19 @@ impl std::ops::Deref for ValidatedCheckpoint {
 /// catalog, transcript, execution-history, and fork methods return explicit
 /// unsupported errors unless implemented; compacted context is not a transcript
 /// journal.
+/// Durable outcome of appending one Bot-authored assistant notification.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotificationCommit {
+    /// The notification was newly appended to context, transcript, and event journal.
+    Committed(Box<JournalEvent>),
+    /// The delivery identifier was already committed earlier for this session.
+    AlreadyDelivered {
+        /// Journal sequence of the previously committed notification event, when retained.
+        sequence: u64,
+    },
+}
+
+/// Durable session-checkpoint store.
 pub trait CheckpointStore: Send + Sync {
     /// Loads the latest checkpoint for a session.
     fn load<'a>(&'a self, session_id: &'a SessionId) -> BoxFuture<'a, Result<Option<Checkpoint>>>;
@@ -392,6 +405,29 @@ pub trait CheckpointStore: Send + Sync {
         recorded_at_ms: i64,
         event: Event,
     ) -> BoxFuture<'a, Result<JournalEvent>>;
+
+    /// Atomically appends an idempotent Bot-authored notification without starting a turn.
+    fn save_assistant_notification(
+        &self,
+        _checkpoint: ValidatedCheckpoint,
+        _transcript_delta: Vec<std::sync::Arc<Value>>,
+        _delivery_id: std::sync::Arc<str>,
+        _event: TimestampedEvent,
+    ) -> BoxFuture<'_, Result<NotificationCommit>> {
+        Box::pin(async {
+            Err(Error::Checkpoint(
+                "this checkpoint backend cannot append assistant notifications".into(),
+            ))
+        })
+    }
+
+    /// Returns the latest journal sequence of a human user message in `session_id`, or `0`.
+    fn latest_user_message_sequence<'a>(
+        &'a self,
+        _session_id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<u64>> {
+        Box::pin(async { Ok(0) })
+    }
 
     /// Loads one newest-first page of normalized session events.
     fn event_page<'a>(

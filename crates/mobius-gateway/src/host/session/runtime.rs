@@ -1,8 +1,8 @@
 use super::super::OpenReplay;
 use super::super::replay::{fork_origin, inherited_cursor};
 use super::{
-    ActiveRoutine, HostCommand, HostState, ProviderCutoverStatus, SourceAdmission,
-    fail_active_routine, try_begin_session_mutation,
+    ActiveRoutine, HostCommand, HostState, NotificationAdmissionResult, ProviderCutoverStatus,
+    SourceAdmission, fail_active_routine, try_begin_session_mutation,
 };
 use crate::bots::{ActiveRoutineRun, BotStore};
 use crate::config::ChatSpec;
@@ -110,6 +110,18 @@ impl HostState {
                         self.pending_turns = self.pending_turns.saturating_sub(1);
                     }
                     respond(admission.reply, admission.result.map(|_| ()).map_err(|error| source_rejection(&error)), "source admission");
+                    self.last_active = std::time::Instant::now();
+                    self.settle_idle().await;
+                }
+                Some(notification) = self.notification_admissions.next(), if !self.notification_admissions.is_empty() => {
+                    respond(
+                        notification.reply,
+                        notification
+                            .result
+                            .map(|receipt| receipt.sequence)
+                            .map_err(|error| source_rejection(&error)),
+                        "notification admission",
+                    );
                     self.last_active = std::time::Instant::now();
                     self.settle_idle().await;
                 }
@@ -300,6 +312,12 @@ impl HostState {
                 bot_id,
                 reply,
             } => self.accept_source(submission, bot_id, reply).await,
+            HostCommand::AppendNotification {
+                bot_id,
+                delivery_id,
+                text,
+                reply,
+            } => self.accept_notification(&bot_id, delivery_id, text, reply),
             HostCommand::ReassignBot { bot_id, reply } => {
                 let result = async {
                     let _mutation = self.begin_session_mutation()?;
@@ -501,6 +519,47 @@ impl HostState {
             }
             Err(error) => {
                 respond(reply, Err(error), "source delivery");
+            }
+        }
+    }
+
+    fn accept_notification(
+        &self,
+        bot_id: &str,
+        delivery_id: Arc<str>,
+        text: String,
+        reply: oneshot::Sender<std::result::Result<u64, Rejection>>,
+    ) {
+        let result = (|| {
+            let _mutation = self.begin_session_mutation()?;
+            if *self.spec.bot_id != *bot_id {
+                return Err(Rejection::new(
+                    "invalid_submission",
+                    "the chat now belongs to another Bot",
+                ));
+            }
+            if !crate::bots::is_persistent(self.running.session_id(), &self.spec.bot_id) {
+                return Err(invalid_config(
+                    "routine notifications can only append to the owning Bot's persistent chat",
+                ));
+            }
+            self.running
+                .append_notification(mobius::agent::AssistantNotification { delivery_id, text })
+                .ok_or_else(stopped)?
+                .map_err(internal)
+        })();
+        match result {
+            Ok(commit_future) => {
+                self.work_activity.mark();
+                self.notification_admissions.push(Box::pin(async move {
+                    NotificationAdmissionResult {
+                        result: commit_future.await,
+                        reply,
+                    }
+                }));
+            }
+            Err(error) => {
+                respond(reply, Err(error), "notification delivery");
             }
         }
     }

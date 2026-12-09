@@ -118,6 +118,7 @@ fn editing_the_answer_destination_cancels_the_unadmitted_trigger() {
         workspace: record.workspace,
         instructions: record.instructions,
         bindings: record.bindings,
+        completion_policy: None,
     };
     store
         .update_routine(

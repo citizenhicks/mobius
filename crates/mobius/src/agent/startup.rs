@@ -331,6 +331,7 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
             turn_end_turn_id: None,
             idle: crate::middleware::IdleSchedule::default(),
             events: event_tx,
+            deferred_notifications: std::collections::VecDeque::new(),
         },
         move |runner| {
             drop(finished.send(RunnerCleanup {
