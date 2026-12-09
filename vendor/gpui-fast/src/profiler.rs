@@ -1,5 +1,7 @@
+// Modified by Longbridge for gpui-fast.
 //! Profiling utilities for task, frame, and thread performance tracking.
 
+use gpui_util::collections::FxHashMap;
 #[cfg(feature = "profiler")]
 use hdrhistogram::Histogram;
 use itertools::Itertools;
@@ -8,7 +10,7 @@ use scheduler::{Instant, SpawnTime};
 use smallvec::SmallVec;
 use std::{
     cell::LazyCell,
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         Arc,
@@ -340,14 +342,14 @@ pub struct ThreadTimingsDelta {
 #[doc(hidden)]
 pub struct ProfilingCollector {
     startup_time: Instant,
-    cursors: HashMap<ThreadId, u64>,
+    cursors: FxHashMap<ThreadId, u64>,
 }
 
 impl ProfilingCollector {
     pub fn new(startup_time: Instant) -> Self {
         Self {
             startup_time,
-            cursors: HashMap::default(),
+            cursors: FxHashMap::default(),
         }
     }
 
@@ -583,6 +585,7 @@ impl ThreadTimings {
         location: &'static std::panic::Location<'_>,
     ) {
         let start = Instant::now();
+        crate::fast::misc::nested_task_timing::interrupt(self.running);
         self.running = Some(ActiveTiming {
             spawned,
             location,
@@ -602,6 +605,7 @@ impl ThreadTimings {
             .running
             .take()
             .expect("this function is only ever called after register_task_start");
+        self.running = crate::fast::misc::nested_task_timing::resume();
 
         let timing = TaskTiming {
             location,

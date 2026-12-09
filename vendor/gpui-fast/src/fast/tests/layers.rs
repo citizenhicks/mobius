@@ -536,6 +536,44 @@ impl crate::Render for EmptyView {
 }
 
 #[crate::test]
+fn ordinary_child_paint_keeps_a_small_stack_with_layers_present(cx: &mut crate::TestAppContext) {
+    use crate::fast::layers::paint::{layer_mut, paint_children};
+    use std::hint::black_box;
+
+    #[inline(never)]
+    fn nested_paint(window: &mut crate::Window, cx: &mut crate::App, depth: usize) -> usize {
+        let stack_byte = 0u8;
+        let address = black_box(&stack_byte) as *const u8 as usize;
+        if depth == 0 {
+            return address;
+        }
+
+        let mut deepest = address;
+        // An opaque id, as a div passes: a constant `None` lets the
+        // optimiser drop the layer branches from this instance.
+        paint_children(window, cx, black_box(None), |window, cx| {
+            deepest = nested_paint(window, cx, depth - 1);
+        });
+        black_box(&stack_byte);
+        deepest
+    }
+
+    let window = cx.add_window(|_, _| EmptyView);
+    cx.update_window(window.into(), |_, window, cx| {
+        layer_mut(window, &crate::GlobalElementId::new(&[]));
+        let stack_byte = 0u8;
+        let outer = black_box(&stack_byte) as *const u8 as usize;
+        let inner = nested_paint(window, cx, 16);
+        let stack_bytes = outer.abs_diff(inner);
+        assert!(
+            stack_bytes < 32 * 1024,
+            "16 ordinary child paint levels used {stack_bytes} stack bytes"
+        );
+    })
+    .unwrap();
+}
+
+#[crate::test]
 fn scroll_layers_are_on_where_compiled_and_can_be_turned_off(cx: &mut crate::TestAppContext) {
     let window = cx.add_window(|_, _| EmptyView);
     cx.update_window(window.into(), |_, window, cx| {
@@ -2837,6 +2875,43 @@ mod policies {
         with_extra(cx, handle, || div().into_any_element());
         let composited = (0..12).any(|_| scroll(cx, window, -20.) == Some(Decision::Composite));
         assert!(composited, "the layer is composited again");
+    }
+
+    #[crate::test]
+    fn a_native_view_placement_noted_inside_keeps_it_off_its_layer(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let handle = page(cx, false);
+        let window = handle.into();
+        // A web view hosted in a child window (gpui-webview on Windows):
+        // moved from its element's prepaint, which a composited frame skips,
+        // leaving it where the content was (gpui-kit#4326).
+        let placed = Rc::new(RefCell::new(Vec::new()));
+        let noted = placed.clone();
+        with_extra(cx, handle, move || {
+            let noted = noted.clone();
+            canvas(
+                move |bounds, window, _| {
+                    window.note_native_view_placement();
+                    noted.borrow_mut().push(bounds.origin.y);
+                },
+                |_, _, _, _| {},
+            )
+            .size(px(50.))
+            .into_any_element()
+        });
+        for step in 0..40 {
+            let delta = if step % 20 < 10 { -20. } else { 20. };
+            placed.borrow_mut().clear();
+            let decision = scroll(cx, window, delta);
+            assert_eq!(decision, Some(Decision::Bypass), "step {step}");
+            assert!(!has_record(cx, window), "step {step}");
+            assert!(
+                !placed.borrow().is_empty(),
+                "step {step}: the view is placed"
+            );
+        }
     }
 
     /// A web view appearing in content held in a layer is prepainted once

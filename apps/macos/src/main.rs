@@ -43,8 +43,9 @@ fn main() -> anyhow::Result<()> {
         platform::restore();
         if cx.windows().is_empty() {
             open_workspace(cx);
+        } else {
+            cx.activate(true);
         }
-        cx.activate(true);
     });
     app.run(|cx| {
         gpui_component::init(cx);
@@ -66,18 +67,25 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
         open_workspace(cx);
-        cx.activate(true);
     });
     Ok(())
 }
+
+struct OpeningWorkspace;
+impl gpui::Global for OpeningWorkspace {}
 
 #[expect(
     clippy::print_stderr,
     reason = "the app installs no log subscriber outside `__serve`; stderr is where a failed window is seen"
 )]
 fn open_workspace(cx: &mut App) {
+    // A Dock reopen can arrive while GPUI is still creating the first window.
+    if cx.has_global::<OpeningWorkspace>() {
+        return;
+    }
+    cx.set_global(OpeningWorkspace);
     let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);
-    if let Err(error) = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(860.), px(600.))),
@@ -96,8 +104,19 @@ fn open_workspace(cx: &mut App) {
             // The workspace paints its own frame, so a window background can show through.
             cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
         },
-    ) {
-        eprintln!("Could not open möbius: {error}");
-        cx.quit();
-    }
+    );
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            cx.remove_global::<OpeningWorkspace>();
+            match result {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    eprintln!("Could not open möbius: {error}");
+                    cx.quit();
+                }
+            }
+        });
+    })
+    .detach();
 }

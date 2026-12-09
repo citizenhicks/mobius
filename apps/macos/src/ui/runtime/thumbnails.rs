@@ -249,15 +249,12 @@ impl Workspace {
         });
     }
 
-    pub(super) fn reap_thumbnails(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reap_thumbnails(&mut self, cx: &mut Context<Self>) {
         let discarded = std::mem::take(&mut self.runtime.thumbnails.discarded);
-        // GPUI keeps every image it decodes, by path, until told otherwise; a discarded
-        // thumbnail's path never returns, so its pixels and atlas tile go with it.
+        // Releasing the decoded image lets GPUI reclaim its tile after the last painted frame.
         for path in &discarded {
             let resource = Resource::Path(Arc::clone(path));
-            if let Some(Ok(image)) = cx.take_asset::<ImgResourceLoader>(&resource) {
-                cx.drop_image(image, Some(window));
-            }
+            cx.remove_asset::<ImgResourceLoader>(&resource);
         }
         if !discarded.is_empty() {
             cx.background_executor()

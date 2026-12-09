@@ -34,7 +34,7 @@ use crate::{
     AnyView, App, Bounds, ContentMask, ElementId, EntityId, FocusId, GlobalElementId, HitboxId,
     LayoutId, Pixels, Point, StyleRefinement, View, ViewElement, Window,
 };
-use collections::FxHashSet;
+use gpui_util::collections::FxHashSet;
 use smallvec::SmallVec;
 use std::{any::TypeId, mem, ops::Range, rc::Rc};
 
@@ -259,6 +259,7 @@ struct Inherited {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     element_opacity: f32,
     composition_surface: crate::fast::composition::GapSurface,
+    popup_band: crate::fast::beyond_window::bands::GapBand,
 }
 
 impl Window {
@@ -271,10 +272,12 @@ impl Window {
         content_mask: ContentMask<Pixels>,
         opacity: f32,
         composition_surface: Option<crate::fast::composition::CompositionSurfaceId>,
+        popup_band: u32,
     ) -> Inherited {
         let parent_ids = &id.ids[..id.ids.len() - 1];
         Inherited {
             composition_surface: crate::fast::composition::enter_gap(self, composition_surface),
+            popup_band: crate::fast::beyond_window::bands::enter_gap(self, popup_band),
             element_id_stack: mem::replace(&mut self.element_id_stack, {
                 let mut stack = crate::window::ElementIdStack::default();
                 for id in parent_ids {
@@ -307,6 +310,7 @@ impl Window {
         self.rem_size_override_stack = inherited.rem_size_override_stack;
         self.element_opacity = inherited.element_opacity;
         crate::fast::composition::leave_gap(self, inherited.composition_surface);
+        crate::fast::beyond_window::bands::leave_gap(self, inherited.popup_band);
     }
 
     /// Lays out the view `id`, dirty only because views nested in it are, as
@@ -317,6 +321,7 @@ impl Window {
         if self.refreshing
             || cx.has_active_drag()
             || crate::fast::a11y::stale(&self.a11y)
+            || self.fonts_stale()
             || self.is_inspector_picking(cx)
             || self.retained_state.dirty_subtrees.contains(id)
             || self.next_frame.retained.by_id.contains_key(id)
@@ -439,7 +444,7 @@ impl Window {
                 }
             }
         }
-        if !same_roots {
+        if !same_roots || self.fonts_stale() {
             // The view around them is built after all; the views built so
             // far are taken over by their elements there, not built twice.
             self.layout_engine.as_mut().unwrap().release_kept(&kept);
@@ -505,6 +510,7 @@ impl Window {
         if self.refreshing
             || cx.has_active_drag()
             || crate::fast::a11y::stale(&self.a11y)
+            || self.fonts_stale()
             || self.is_inspector_picking(cx)
             || self.retained_state.dirty_subtrees.contains(id)
             || self.next_frame.retained.by_id.contains_key(id)
@@ -622,10 +628,12 @@ impl Window {
     /// still stands. Checked once layout is computed, when a gap was laid out
     /// differently.
     pub(crate) fn splice_layout_holds(&self, splice: &Splice) -> bool {
-        self.layout_engine
-            .as_ref()
-            .unwrap()
-            .layouts_unchanged(&splice.held)
+        !self.fonts_stale()
+            && self
+                .layout_engine
+                .as_ref()
+                .unwrap()
+                .layouts_unchanged(&splice.held)
     }
 
     /// Builds the view last frame's record `record` stands for again, where
@@ -654,6 +662,7 @@ impl Window {
             context.content_mask,
             context.opacity,
             context.composition_surface,
+            context.popup_band,
         );
         // Named for the view's type, as where it was first drawn (see [`rebuildable`]),
         // so the profiler's view timings do not call every view built again on its own
@@ -849,6 +858,7 @@ impl Window {
                 context.content_mask,
                 context.opacity,
                 context.composition_surface,
+                context.popup_band,
             );
             // What its element's prepaint does, inside the view around it.
             let bounds = gap
@@ -949,6 +959,7 @@ impl Window {
         dispatch: &mut OpenDispatchCopy,
     ) -> Vec<usize> {
         crate::fast::a11y::reuse_prepaint(self, &range);
+        crate::fast::beyond_window::bands::reuse_prepaint(self, &range);
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -995,6 +1006,8 @@ impl Window {
                 paint_range: deferred_draw.paint_range.clone(),
                 accessed_entities: deferred_draw.accessed_entities.clone(),
                 enclosing_retained: EnclosingRetained::default(),
+                retained_records: deferred_draw.retained_records.clone(),
+                fast_beyond_window: deferred_draw.fast_beyond_window,
             });
         }
         removed_states
@@ -1082,6 +1095,7 @@ impl Window {
                 context.content_mask,
                 context.opacity,
                 context.composition_surface,
+                context.popup_band,
             );
             // What its element's paint does, inside the view around it.
             let element_id = gap.element_id();
