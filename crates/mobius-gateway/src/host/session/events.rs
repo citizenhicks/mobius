@@ -55,7 +55,7 @@ impl HostState {
                 bot_id = %self.spec.bot_id,
                 turn_id = %turn.turn_id,
                 submission_id = ?event.submission_id,
-                reason = cancellation_reason(&turn.reason, self.turn_error.is_some()),
+                reason = cancellation_reason(turn.end_reason, self.turn_error.is_some()),
                 "turn aborted"
             ),
             // Compaction middleware counts a compaction once its turn ends.

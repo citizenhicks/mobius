@@ -270,6 +270,7 @@ fn approval_history_keeps_request_details_with_or_without_a_decision() {
         chat.send(
             None,
             EventMsg::TurnAborted(TurnAbortedEvent {
+                end_reason: None,
                 idle: false,
                 turn_id: "turn".into(),
                 reason: "Stopped".into(),
@@ -454,6 +455,7 @@ fn error(message: &str) -> EventMsg {
 
 fn aborted(turn: &str, reason: &str) -> EventMsg {
     EventMsg::TurnAborted(TurnAbortedEvent {
+        end_reason: None,
         idle: false,
         turn_id: turn.into(),
         reason: reason.into(),

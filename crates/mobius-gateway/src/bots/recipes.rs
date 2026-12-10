@@ -80,6 +80,41 @@ pub(super) fn validate_policy(
     }
 }
 
+/// What a run's transcript shows in place of a check's `SILENT` answer.
+const NO_RESPONSE: &str = "Turn ended with no user-facing response";
+
+/// Shows a silent check's final answer as a notice: the sentinel is not a bot message.
+pub(crate) fn show_silence(page: &mut crate::wire::TranscriptPage) {
+    use crate::wire::{TranscriptItemContent, TranscriptRowKind};
+    let Some(item) = page.items.iter_mut().rev().find(|item| {
+        matches!(
+            item.content,
+            TranscriptItemContent::Assistant {
+                phase: mobius::protocol::ModelStepContentPhase::FinalAnswer,
+                ..
+            }
+        )
+    }) else {
+        return;
+    };
+    if !matches!(&item.content, TranscriptItemContent::Assistant { text, .. } if notice(Some(text)).is_none())
+    {
+        return;
+    }
+    Arc::make_mut(item).content = TranscriptItemContent::Notice {
+        tone: mobius::protocol::FrontendTone::Neutral,
+        text: NO_RESPONSE.into(),
+        failure: None,
+        reply_retry: None,
+    };
+    let id = Arc::clone(&item.id);
+    for row in &mut page.rows {
+        if row.items.iter().any(|child| child.item() == Some(&id)) {
+            Arc::make_mut(row).kind = TranscriptRowKind::Notice;
+        }
+    }
+}
+
 /// The message a check's final answer reports, or `None` when it stayed silent.
 // ponytail: a text sentinel; a model that forgets it reports instead of staying quiet. Move to
 // a tool call if checks prove chatty.
@@ -98,6 +133,28 @@ pub(super) fn notice(answer: Option<&str>) -> Option<Arc<str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_answer_shows_as_a_notice_and_a_message_stays() {
+        let page = |text: &str| -> crate::wire::TranscriptPage {
+            serde_json::from_value(serde_json::json!({
+                "items": [{"id": "a", "turn_id": "t", "recorded_at_ms": 0, "state": "complete",
+                    "target": null, "kind": "assistant", "phase": "final_answer", "text": text}],
+                "rows": [{"id": "r", "position": {"depth": 0, "sequence": 1, "index": 0},
+                    "items": [{"item": "a"}], "kind": "entry"}],
+            }))
+            .unwrap()
+        };
+        let mut silent = page("SILENT");
+        show_silence(&mut silent);
+        let shown = serde_json::to_value(&silent).unwrap();
+        assert_eq!(shown["items"][0]["kind"], "notice");
+        assert_eq!(shown["items"][0]["text"], NO_RESPONSE);
+        assert_eq!(shown["rows"][0]["kind"], "notice");
+        let mut told = page("Rent is due Friday.");
+        show_silence(&mut told);
+        assert_eq!(told, page("Rent is due Friday."));
+    }
 
     #[test]
     fn a_check_reports_only_what_it_did_not_keep_silent() {

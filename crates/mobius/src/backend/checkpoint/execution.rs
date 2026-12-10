@@ -101,6 +101,85 @@ pub enum ExecutionOutcome {
     Failed,
 }
 
+/// Why a turn ended before its agent finished answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    /// The user stopped the turn.
+    Interrupted,
+    /// The user chose to abort at an approval prompt.
+    ApprovalAborted,
+    /// A hook refused the submitted message.
+    Rejected,
+    /// A session-start hook stopped a turn that was being resumed.
+    StoppedOnResume,
+    /// The runtime restarted while the turn was running.
+    Restarted,
+    /// The agent runner stopped unexpectedly.
+    RunnerFailed,
+    /// The frontend that submitted the turn went away.
+    FrontendDisconnected,
+    /// The turn used its whole budget of model steps.
+    StepLimit,
+    /// A model provider call failed.
+    ProviderError,
+    /// Any other failure.
+    Error,
+}
+
+impl TurnEndReason {
+    /// The outcome a turn ending this way is recorded with.
+    #[must_use]
+    pub const fn outcome(self) -> ExecutionOutcome {
+        match self {
+            Self::Interrupted
+            | Self::ApprovalAborted
+            | Self::Rejected
+            | Self::StoppedOnResume
+            | Self::Restarted => ExecutionOutcome::Aborted,
+            Self::RunnerFailed
+            | Self::FrontendDisconnected
+            | Self::StepLimit
+            | Self::ProviderError
+            | Self::Error => ExecutionOutcome::Failed,
+        }
+    }
+
+    /// Display text for a reason that carries no detail of its own.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Interrupted => "interrupted",
+            Self::ApprovalAborted => "approval aborted",
+            Self::Rejected => "rejected",
+            Self::StoppedOnResume => "stopped on resume",
+            Self::Restarted => "interrupted by restart",
+            Self::RunnerFailed => "agent runner failed",
+            Self::FrontendDisconnected => "frontend disconnected",
+            Self::StepLimit => "model step limit reached",
+            Self::ProviderError => "provider error",
+            Self::Error => "error",
+        }
+    }
+
+    /// The reason a turn failing with `error` ends for.
+    #[must_use]
+    pub fn of(error: &crate::Error) -> Self {
+        match error {
+            crate::Error::FrontendDisconnected => Self::FrontendDisconnected,
+            crate::Error::StepLimit(_) => Self::StepLimit,
+            error if error.failure().is_some() => Self::ProviderError,
+            _ => Self::Error,
+        }
+    }
+}
+
+/// The outcome of a turn that ended for `end`, or completed when there is none.
+#[must_use]
+pub fn outcome_of(end: Option<TurnEndReason>) -> ExecutionOutcome {
+    end.map_or(ExecutionOutcome::Completed, TurnEndReason::outcome)
+}
+
 /// Durable observability record for one completed user turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionRecord {
@@ -120,6 +199,9 @@ pub struct ExecutionRecord {
     pub elapsed_ms: u64,
     /// The outcome.
     pub outcome: ExecutionOutcome,
+    /// Why the turn ended early; absent when it completed and on records older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<TurnEndReason>,
     /// The model calls.
     pub model_calls: u64,
     /// The tool calls.
@@ -273,5 +355,44 @@ impl PendingApproval {
                 .collect(),
             reason: self.reason.clone(), // rules-allow: the pending approval stays durable while the event is emitted
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_end_reason_has_its_outcome_and_errors_map_to_one() {
+        assert_eq!(outcome_of(None), ExecutionOutcome::Completed);
+        for aborted in [
+            TurnEndReason::Interrupted,
+            TurnEndReason::ApprovalAborted,
+            TurnEndReason::Rejected,
+            TurnEndReason::StoppedOnResume,
+            TurnEndReason::Restarted,
+        ] {
+            assert_eq!(outcome_of(Some(aborted)), ExecutionOutcome::Aborted);
+        }
+        for (error, reason) in [
+            (
+                crate::Error::FrontendDisconnected,
+                TurnEndReason::FrontendDisconnected,
+            ),
+            (crate::Error::StepLimit(8), TurnEndReason::StepLimit),
+            (
+                crate::Error::Auth("expired".into()),
+                TurnEndReason::ProviderError,
+            ),
+            (crate::Error::Tool("broke".into()), TurnEndReason::Error),
+        ] {
+            assert_eq!(TurnEndReason::of(&error), reason);
+            assert_eq!(reason.outcome(), ExecutionOutcome::Failed);
+            assert!(!reason.label().is_empty());
+        }
+        assert_eq!(
+            serde_json::to_value(TurnEndReason::StoppedOnResume).unwrap(),
+            "stopped_on_resume"
+        );
     }
 }

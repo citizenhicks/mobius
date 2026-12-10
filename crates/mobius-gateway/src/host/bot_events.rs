@@ -729,6 +729,11 @@ async fn lifecycle_event(
                     session_id: session_id.share(),
                     turn_id: Arc::clone(turn_id),
                     outcome: execution.outcome,
+                    end_reason: execution.end_reason,
+                    silent: !checkpoints
+                        .session_summary(session_id)
+                        .await?
+                        .is_some_and(|summary| summary.catalog_visible),
                 },
                 turn_id,
             )

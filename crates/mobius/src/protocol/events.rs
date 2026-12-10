@@ -77,9 +77,10 @@ impl ErrorEvent {
             crate::Error::Tool(_) => (ErrorKind::Tool, false, None, None),
             crate::Error::Checkpoint(_) => (ErrorKind::Checkpoint, false, None, None),
             crate::Error::Busy(_) => (ErrorKind::Busy, false, None, None),
-            crate::Error::Stopped(_) | crate::Error::Poisoned(_) => {
-                (ErrorKind::Stopped, false, None, None)
-            }
+            crate::Error::Stopped(_)
+            | crate::Error::Poisoned(_)
+            | crate::Error::FrontendDisconnected
+            | crate::Error::StepLimit(_) => (ErrorKind::Stopped, false, None, None),
             crate::Error::Rollback { .. } => (ErrorKind::Rollback, false, None, None),
             crate::Error::Io(_) | crate::Error::PublicationDurability(_) => {
                 (ErrorKind::Io, false, None, None)
@@ -195,7 +196,10 @@ pub struct TurnAbortedEvent {
     pub idle: bool,
     /// The turn identifier.
     pub turn_id: Arc<str>,
-    /// The reason.
+    /// Why the turn ended; absent only on events recorded before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<crate::backend::checkpoint::TurnEndReason>,
+    /// Display detail for the reason. Nothing may branch on this text.
     pub reason: Arc<str>,
 }
 

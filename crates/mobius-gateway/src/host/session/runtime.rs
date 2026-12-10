@@ -815,13 +815,13 @@ pub(in crate::host) fn fail_queued_routine_commands(
 fn agent_rejection(error: &mobius::Error) -> Rejection {
     let code = match error {
         mobius::Error::Busy(_) => "agent_busy",
-        mobius::Error::Stopped(_) => "agent_stopped",
+        error if error.is_stopped() => "agent_stopped",
         mobius::Error::Checkpoint(_) | mobius::Error::Sqlite(_) | mobius::Error::Internal(_) => {
             "gateway_error"
         }
         _ => "invalid_submission",
     };
-    let fatal = matches!(error, mobius::Error::Stopped(_));
+    let fatal = error.is_stopped();
     Rejection {
         code,
         message: error.to_string().into(),

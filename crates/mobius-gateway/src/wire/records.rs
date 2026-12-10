@@ -2025,6 +2025,12 @@ pub enum HookData {
         turn_id: Arc<str>,
         /// Core execution outcome.
         outcome: mobius::backend::checkpoint::ExecutionOutcome,
+        /// Why the turn ended early; absent when it completed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_reason: Option<mobius::backend::checkpoint::TurnEndReason>,
+        /// The turn ran in a chat the user does not see; consumers must not notify for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
     },
     /// A session awaits an execution decision.
     SessionApproval {

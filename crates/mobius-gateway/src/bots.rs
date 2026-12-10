@@ -11,7 +11,7 @@ pub(crate) use events::{
     MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, report_transcript_text,
     stable_id, subscription_source,
 };
-pub(crate) use recipes::automation_recipes;
+pub(crate) use recipes::{automation_recipes, show_silence};
 
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};

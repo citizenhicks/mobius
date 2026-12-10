@@ -480,3 +480,26 @@ fn a_paired_client_can_request_a_scoped_watch_credential() {
     let request: ClientMessage = serde_json::from_value(message.clone()).expect("watch connection");
     assert_eq!(serde_json::to_value(request).unwrap(), message);
 }
+
+#[test]
+fn a_turn_end_carries_silent_only_when_set() {
+    let finished = |silent| super::HookData::SessionTurnFinished {
+        session_id: mobius::SessionId::new("chat".to_owned()).unwrap(),
+        turn_id: "turn".into(),
+        outcome: mobius::backend::checkpoint::ExecutionOutcome::Completed,
+        end_reason: None,
+        silent,
+    };
+    let loud = serde_json::to_value(finished(false)).unwrap();
+    assert!(loud.get("silent").is_none());
+    assert_eq!(
+        serde_json::from_value::<super::HookData>(loud).unwrap(),
+        finished(false)
+    );
+    let quiet = serde_json::to_value(finished(true)).unwrap();
+    assert_eq!(quiet["silent"], true);
+    assert_eq!(
+        serde_json::from_value::<super::HookData>(quiet).unwrap(),
+        finished(true)
+    );
+}

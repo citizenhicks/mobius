@@ -386,7 +386,10 @@ async fn a_steered_idle_turn_publishes_normal_activity_and_hooks_without_an_extr
                 HookData::SessionTurnStarted { turn_id, .. } if turn_id == &idle_turn => {
                     hooks.push("started");
                 }
-                HookData::SessionTurnFinished { turn_id, .. } if turn_id == &idle_turn => {
+                HookData::SessionTurnFinished {
+                    turn_id, silent, ..
+                } if turn_id == &idle_turn => {
+                    assert!(!silent, "a visible chat's turn end may notify");
                     hooks.push("finished");
                 }
                 _ => {}

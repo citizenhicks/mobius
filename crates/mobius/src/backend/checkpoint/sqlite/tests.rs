@@ -127,6 +127,7 @@ fn execution(session_id: &str, turn: u64) -> ExecutionRecord {
         finished_at_ms: started_at_ms + 25,
         elapsed_ms: 25,
         outcome: ExecutionOutcome::Completed,
+        end_reason: None,
         model_calls: 1,
         tool_calls: turn,
         failed_tool_calls: 0,

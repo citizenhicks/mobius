@@ -14,8 +14,8 @@ use super::SubmissionInbox;
 use crate::Error;
 use crate::Result;
 use crate::backend::checkpoint::Checkpoint;
-use crate::backend::checkpoint::ExecutionOutcome;
 use crate::backend::checkpoint::ExecutionRecord;
+use crate::backend::checkpoint::TurnEndReason;
 use crate::middleware::MiddlewareCommandContext;
 use crate::middleware::RuntimeContext;
 use crate::middleware::tools::Catalog;
@@ -25,13 +25,6 @@ use crate::protocol::Op;
 use crate::protocol::SessionResumeRequestedEvent;
 use crate::protocol::TokenUsage;
 use crate::protocol::WarningEvent;
-
-/// Journal reason for an explicit turn interruption.
-pub const TURN_INTERRUPTED_REASON: &str = "interrupted";
-/// Journal reason for an unfinished turn recovered after a runtime restart.
-pub const TURN_RESTARTED_REASON: &str = "interrupted by restart";
-/// Journal reason for a closed frontend submission channel.
-pub const FRONTEND_DISCONNECTED_REASON: &str = "frontend disconnected";
 
 pub(super) struct Runner {
     pub(super) config: AgentConfig,
@@ -373,21 +366,21 @@ impl Runner {
         Ok(())
     }
 
-    fn finish_execution(&mut self, outcome: ExecutionOutcome) -> Result<ExecutionRecord> {
+    fn finish_execution(&mut self, end_reason: Option<TurnEndReason>) -> Result<ExecutionRecord> {
         self.state
             .make_mut()
-            .finish_execution(outcome, unix_timestamp_ms()?)
+            .finish_execution(end_reason, unix_timestamp_ms()?)
     }
 
     pub(super) async fn finish_and_persist_execution(
         &mut self,
-        outcome: ExecutionOutcome,
+        end_reason: Option<TurnEndReason>,
         events: Vec<Event>,
     ) -> Result<u64> {
         // Restore the active execution if its completed record cannot be persisted.
         let active_execution = self.state.active_execution.clone(); // rules-allow: restored if the completed record cannot be persisted
         let execution_stats = self.state.execution_stats;
-        let execution = self.finish_execution(outcome)?;
+        let execution = self.finish_execution(end_reason)?;
         match self.persist_with_events(events, Some(execution)).await {
             Ok(sequence) => Ok(sequence),
             Err(error) => {

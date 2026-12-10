@@ -10,8 +10,8 @@ use super::input::Wait;
 use super::tool_step::{ToolCompletion, order_results};
 use crate::Error;
 use crate::Result;
-use crate::backend::checkpoint::ExecutionOutcome;
 use crate::backend::checkpoint::PendingApproval;
+use crate::backend::checkpoint::TurnEndReason;
 use crate::backend::sandbox::SandboxApprovalRequest;
 use crate::backend::sandbox::SandboxPermissions;
 use crate::middleware::PermissionRequestContext;
@@ -230,8 +230,7 @@ impl Runner {
                 self.abort(
                     abort_submission_id,
                     &pending.turn_id,
-                    "approval aborted",
-                    ExecutionOutcome::Aborted,
+                    TurnEndReason::ApprovalAborted,
                 )
                 .await?;
                 Ok(None)
