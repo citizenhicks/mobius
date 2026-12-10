@@ -14,6 +14,14 @@ use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerSta
 use gpui_component::text::TextView;
 use std::sync::LazyLock;
 
+/// thinkingsand's sand, the one colour of its mark.
+const SAND: Rgba = Rgba {
+    r: 0.839,
+    g: 0.722,
+    b: 0.455,
+    a: 1.,
+};
+
 /// Cloud's `site`: marketing and legal pages.
 pub(super) fn site() -> Option<&'static str> {
     crate::host::platform::cloud_config().map(|cloud| cloud.site.as_str())
@@ -1102,7 +1110,46 @@ impl Workspace {
             }
             grid = grid.card(card);
         }
-        page("settings", PageHeader::new("Settings").subtitle(version)).child(grid)
+        page("settings", PageHeader::new("Settings").subtitle(version))
+            .child(grid)
+            .child(self.signature())
+    }
+
+    /// Who makes the app, at the foot of Settings; it opens thinkingsand's site.
+    fn signature(&self) -> Div {
+        let p = self.palette;
+        let layer = |name: &str, tint: Hsla| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(icon(name, &p).text_color(tint).size_full())
+        };
+        let signature = div()
+            .id("settings-signature")
+            .flex()
+            .items_center()
+            .gap(space::S)
+            .cursor_pointer()
+            .typography(Type::Caption)
+            .text_color(p.muted)
+            .role(gpui::Role::Link)
+            .aria_label("möbius by thinkingsand")
+            .child(
+                div()
+                    .relative()
+                    .size(glyph::INLINE)
+                    .child(layer("MobiusLogoRibbon", p.accent))
+                    .child(layer("MobiusLogoFold", p.ink)),
+            )
+            .child("möbius by")
+            .child(
+                icon("thinkingsand.mark", &p)
+                    .size(glyph::INLINE)
+                    .text_color(SAND),
+            )
+            .child("thinkingsand si")
+            .on_click(|_, _, cx| cx.open_url("https://thinkingsand.dev"));
+        div().flex().justify_center().pt(space::L).child(signature)
     }
 
     /// The one quick fact a section's card carries, where it has one.

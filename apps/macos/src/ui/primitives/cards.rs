@@ -5,14 +5,14 @@ use super::controls::{palette, toggle};
 use super::motion::{SMOOTH_FPS, now, sampled};
 use super::tokens::{alpha, glyph, height, inset, space};
 use super::{
-    Handler, Leading, Shape, SidebarRow, Spinner, Type, Typography, breathing, heading, icon,
-    text_tooltip,
+    Handler, Leading, Shape, SidebarRow, Skeleton, Spinner, Type, Typography, breathing, heading,
+    icon, text_tooltip,
 };
 use crate::ui::theme::Palette;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Div, Hsla, Motion, MotionExt as _, MotionFrame, Pixels, Role,
-    SharedString, Stateful, Window, div, ease_in_out, size,
+    SharedString, Stateful, Window, div, ease_in_out, px, relative, size,
 };
 use gpui_component::Disableable as _;
 use gpui_component::switch::Switch;
@@ -114,8 +114,6 @@ pub enum CardDetail {
     Subtext(SharedString),
     /// The card's own on/off setting.
     Switch(CardSwitch),
-    /// Read-only selection indicator. The whole card is the single activation target.
-    Selection(bool),
 }
 
 impl CardDetail {
@@ -130,22 +128,6 @@ impl CardDetail {
                 .line_clamp(2)
                 .child(text)
                 .into_any_element(),
-            Self::Selection(selected) => div()
-                .size(glyph::LEAD)
-                .cell_corners()
-                .border_1()
-                .border_color(if selected { p.accent } else { p.muted })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(selected, |b| {
-                    b.bg(p.button_accent).child(
-                        icon("hi.check", p)
-                            .size(glyph::INLINE)
-                            .text_color(p.on_button_accent()),
-                    )
-                })
-                .into_any_element(),
             Self::Switch(switch) => switch
                 .render(id, label.into(), disabled, cx)
                 .into_any_element(),
@@ -155,17 +137,8 @@ impl CardDetail {
 
 /// A card's bottom row, tall enough for either detail so every card is the same height:
 /// its mark under the glyph, and its subtext or switch at the trailing edge.
-fn footer(
-    status: Option<Stateful<Div>>,
-    detail: Option<AnyElement>,
-    switch: bool,
-    selection: bool,
-) -> Div {
-    let row = if selection {
-        height::MINI
-    } else {
-        (Type::Caption.line_height() * 2.).max(height::MINI)
-    };
+fn footer(status: Option<Stateful<Div>>, detail: Option<AnyElement>, switch: bool) -> Div {
+    let row = (Type::Caption.line_height() * 2.).max(height::MINI);
     // The mark centres on the switch, or on the subtext's last line.
     let beside = if switch {
         height::MINI
@@ -211,6 +184,7 @@ pub struct Card {
     status: Option<CardStatus>,
     detail: Option<CardDetail>,
     disabled: bool,
+    accent: bool,
     motion: Option<Motion>,
     on_click: Option<Handler<ClickEvent>>,
 }
@@ -228,6 +202,7 @@ impl Card {
             status: None,
             detail: None,
             disabled: false,
+            accent: false,
             motion: None,
             on_click: None,
         }
@@ -254,6 +229,29 @@ impl Card {
         self
     }
 
+    /// Filled and bordered in the accent, for the one card that starts something new.
+    /// Its title and glyph take the accent's label colour; a mark or subtext keeps its own.
+    #[cfg_attr(
+        not(feature = "snapshot"),
+        expect(
+            dead_code,
+            reason = "a variant kept for pages; only the card-variants scenario shows it now"
+        )
+    )]
+    pub fn accent(mut self) -> Self {
+        self.accent = true;
+        self
+    }
+
+    /// The fill, and the colour of the glyph on it.
+    fn colors(&self, p: &Palette) -> (gpui::Hsla, gpui::Hsla) {
+        if self.accent {
+            (p.accent_fill, p.on_accent)
+        } else {
+            (p.card, p.accent)
+        }
+    }
+
     /// Give the selected tile a little depth as its grid opens or returns.
     pub fn zoom(mut self, flight: &CardZoom) -> Self {
         self.motion = Some(flight.tile_motion());
@@ -272,6 +270,7 @@ impl Card {
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
+        let (fill, ink) = self.colors(&p);
         let mut label = self.title.to_string();
         if let Some(CardDetail::Subtext(subtext)) = &self.detail {
             label = format!("{label} · {subtext}");
@@ -282,55 +281,36 @@ impl RenderOnce for Card {
             }
             status.render(&self.id, &p)
         });
-        let selection = match self.detail {
-            Some(CardDetail::Selection(selected)) => Some(selected),
-            _ => None,
-        };
         let switch = matches!(self.detail, Some(CardDetail::Switch(_)));
         let detail = self
             .detail
             .map(|detail| detail.render(&self.id, &label, self.disabled, &p, cx));
         #[cfg(feature = "snapshot")]
         let id = SharedString::clone(&self.id);
-        let card = crate::ui::backdrop::surface(div().id(self.id).relative(), p.card, cx)
+        let card = crate::ui::backdrop::surface(div().id(self.id).relative(), fill, cx)
             .size_full()
             .flex()
             .flex_col()
             .gap(space::S)
-            .p(if selection.is_some() {
-                space::S
-            } else {
-                inset::CARD
-            })
+            .p(inset::CARD)
             .border_1()
-            .border_color(if selection == Some(true) {
-                p.accent
-            } else {
-                p.separator
-            })
+            .border_color(if self.accent { p.accent } else { p.separator })
             .child(
                 // Room for a two-line title, so every card is the same height.
                 div()
-                    .h(if selection.is_some() {
-                        height::MINI
-                    } else {
-                        Type::Headline.line_height() * 2.
-                    })
+                    .h(Type::Headline.line_height() * 2.)
                     .flex()
                     .items_center()
                     .gap(space::S)
                     .child(
                         icon(&self.glyph, &p)
-                            .size(if selection.is_some() {
-                                glyph::ICON
-                            } else {
-                                glyph::HERO
-                            })
+                            .size(glyph::HERO)
                             .flex_shrink_0()
-                            .text_color(p.accent),
+                            .text_color(ink),
                     )
                     .child(
                         heading(self.title)
+                            .when(self.accent, |title| title.text_color(p.on_accent))
                             .flex_1()
                             .min_w_0()
                             .text_right()
@@ -338,7 +318,7 @@ impl RenderOnce for Card {
                             .line_clamp(2),
                     ),
             )
-            .child(footer(status, detail, switch, selection.is_some()));
+            .child(footer(status, detail, switch));
         #[cfg(feature = "snapshot")]
         let card = card.child(crate::ui::snapshot::probe(format!("card:{id}")));
         if self.disabled {
@@ -349,24 +329,13 @@ impl RenderOnce for Card {
                 .into_any_element();
         }
         let card = card.when_some(self.on_click, |card, handler| {
-            card.role(if selection.is_some() {
-                Role::RadioButton
-            } else {
-                Role::Button
-            })
-            .when_some(selection, |card, selected| {
-                card.aria_toggled(if selected {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-            })
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .hover(|style| style.bg(p.hover))
-            .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
-            .on_click(move |event, window, cx| handler(event, window, cx))
+            card.role(Role::Button)
+                .aria_label(label)
+                .focusable()
+                .tab_stop(true)
+                .hover(|style| style.bg(p.hover))
+                .focus_visible(|style| style.bg(p.accent_soft).border_color(p.accent))
+                .on_click(move |event, window, cx| handler(event, window, cx))
         });
         match self.motion {
             Some(motion) => card.with_motion(motion).into_any_element(),
@@ -380,6 +349,7 @@ impl RenderOnce for Card {
 pub struct CardGrid {
     columns: usize,
     cards: Vec<Card>,
+    loading: usize,
 }
 
 impl CardGrid {
@@ -387,6 +357,7 @@ impl CardGrid {
         Self {
             columns: COLUMNS,
             cards: Vec::new(),
+            loading: 0,
         }
     }
 
@@ -395,7 +366,15 @@ impl CardGrid {
         Self {
             columns: 2,
             cards: cards.into_iter().collect(),
+            loading: 0,
         }
+    }
+
+    /// While its cards load, `count` breathing placeholders of a card's size stand in for
+    /// them, so nothing moves when they arrive.
+    pub fn loading(mut self, count: usize) -> Self {
+        self.loading = count;
+        self
     }
 
     pub fn extend(&mut self, other: Self) {
@@ -430,10 +409,42 @@ impl CardGrid {
     }
 }
 
+/// A card's outline with bars where its glyph and title will be.
+fn placeholder(p: &Palette, cx: &App) -> AnyElement {
+    crate::ui::backdrop::surface(div().relative(), p.card, cx)
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(space::S)
+        .p(inset::CARD)
+        .border_1()
+        .border_color(p.separator)
+        .child(
+            div()
+                .h(Type::Headline.line_height() * 2.)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(Skeleton::new().size(glyph::HERO).tile_corners())
+                .child(Skeleton::new().h(px(12.)).w(relative(0.5)).pill_corners()),
+        )
+        .child(footer(None, None, false))
+        .into_any_element()
+}
+
 impl RenderOnce for CardGrid {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut grid = div().flex().flex_col().gap(space::S);
-        let mut cards = self.cards.into_iter();
+        let cards: Vec<AnyElement> = if self.loading > 0 {
+            let p = palette(cx);
+            (0..self.loading).map(|_| placeholder(&p, cx)).collect()
+        } else {
+            self.cards
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect()
+        };
+        let mut cards = cards.into_iter();
         while cards.len() > 0 {
             let mut row = div().flex().gap(space::S);
             for _ in 0..self.columns {

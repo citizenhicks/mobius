@@ -1,20 +1,17 @@
 //! Gateway-owned Bot profiles, routines, run history, and schedule matching.
 
 use mobius::SessionId;
-mod completion;
 mod events;
+mod recipes;
 mod storage;
 pub(crate) mod watches;
-pub(crate) use completion::{
-    PendingRoutineNotification, RoutineRunPolicySnapshot, automation_recipes,
-    format_notification_text,
-};
 #[cfg(test)]
 pub(crate) use events::event_selector;
 pub(crate) use events::{
     MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, report_transcript_text,
     stable_id, subscription_source,
 };
+pub(crate) use recipes::automation_recipes;
 
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
@@ -107,6 +104,8 @@ pub(crate) struct StoredRoutine {
     pub(crate) workspace: PathBuf,
     pub(crate) instructions: PathBuf,
     pub(crate) bindings: Vec<StoredRoutineBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) completion_policy: Option<crate::wire::RoutineCompletionPolicy>,
     pub(crate) enabled: bool,
 }
 
@@ -880,6 +879,16 @@ impl BotStore {
             let mut state = self.fresh_state()?;
             reject_bot_mutation_if_deleting(&state)?;
             find_bot_mut(&mut state, bot_id)?;
+            if let Some(recipe) = recipes::recipe_id(definition.completion_policy.as_ref())
+                && state.routines.iter().any(|routine| {
+                    &*routine.bot_id == bot_id
+                        && recipes::recipe_id(routine.completion_policy.as_ref()) == Some(recipe)
+                })
+            {
+                return Err(Error::Invalid(format!(
+                    "this bot already has the `{recipe}` automation"
+                )));
+            }
             let now = Utc::now().timestamp();
             let bindings = definition
                 .bindings
@@ -892,39 +901,15 @@ impl BotStore {
             Ok(prepared) => prepared,
             Err(error) => return Err(discard_staged(&path, error)),
         };
-        if let Some(recipe_id) = definition
-            .completion_policy
-            .as_ref()
-            .and_then(completion::policy_recipe_id)
-            && let Some(existing_id) = match self.storage.find_recipe_routine(bot_id, recipe_id) {
-                Ok(found) => found,
-                Err(error) => return Err(discard_staged(&path, error)),
-            }
-            && let Some(existing_index) = state
-                .routines
-                .iter()
-                .position(|routine| routine.id == existing_id)
-        {
-            let existing = state.routines.swap_remove(existing_index);
-            if let Some(setup_id) = watch_setup_id.filter(|id| *id != &*existing.id)
-                && let Err(error) = self.storage.discard_watch_setup(setup_id)
-            {
-                tracing::warn!(%error, "could not discard superseded watch setup");
-            }
-            drop(state_lock);
-            remove_if_present(&path)?;
-            return Ok(existing);
-        }
         let index = state.routines.len();
-        let routine_id: Arc<str> =
-            watch_setup_id.map_or_else(|| Uuid::new_v4().to_string().into(), Arc::from);
         state.routines.push(StoredRoutine {
             answer_in: definition.answer_in.clone(), // rules-allow: the saved rule owns its destination
-            id: Arc::clone(&routine_id),
+            id: watch_setup_id.map_or_else(|| Uuid::new_v4().to_string().into(), Arc::from),
             bot_id: bot_id.into(),
             workspace,
             instructions: path,
             bindings,
+            completion_policy: definition.completion_policy.clone(), // rules-allow: the saved rule owns its policy
             enabled: true,
         });
         let committed = (|| {
@@ -940,7 +925,6 @@ impl BotStore {
                 &state.routines,
                 &[event],
                 watch_setup_id,
-                Some((&routine_id, bot_id, definition.completion_policy.as_ref())),
                 now,
                 None,
             )
@@ -1005,10 +989,9 @@ impl BotStore {
         reject_bot_mutation_if_deleting(&state)?;
         let index = resolve_routine(&state.routines, id)?;
         let existing = routine_at(&state.routines, index)?;
-        let existing_policy = self.storage.routine_policy(&existing.id)?;
         if existing.answer_in == definition.answer_in
+            && existing.completion_policy == definition.completion_policy
             && existing.workspace == workspace
-            && existing_policy == definition.completion_policy
             && self.read_routine_instructions(existing)? == definition.instructions.trim()
             && existing
                 .bindings
@@ -1054,15 +1037,15 @@ impl BotStore {
             Err(error) => return Err(discard_staged(&path, error)),
         };
         stored.answer_in.clone_from(&definition.answer_in);
+        stored
+            .completion_policy
+            .clone_from(&definition.completion_policy);
         stored.workspace = workspace;
         stored.instructions = path;
         let committed = (|| {
             validate_state(&state)?;
-            let updated = routine_at(&state.routines, index)?;
-            let routine_id = Arc::clone(&updated.id);
-            let bot_id = Arc::clone(&updated.bot_id);
             let event = routine_event(
-                updated,
+                routine_at(&state.routines, index)?,
                 |routine_id| HookData::RoutineUpdated { routine_id },
                 now,
                 cause,
@@ -1072,7 +1055,6 @@ impl BotStore {
                 &state.routines,
                 &[event],
                 None,
-                Some((&routine_id, &bot_id, definition.completion_policy.as_ref())),
                 now,
                 accepted_action_id,
             )
@@ -1124,7 +1106,6 @@ impl BotStore {
             &catalog_json(&state)?,
             &state.routines,
             &[event],
-            None,
             None,
             now,
             accepted_action_id,
@@ -1225,7 +1206,10 @@ impl BotStore {
     pub(crate) fn routine_input(&self, id: &str) -> Result<(StoredRoutine, String)> {
         let routine = take_routine(self.fresh_state()?.routines, id)?;
         let instructions = self.read_routine_instructions(&routine)?;
-        let input = format!("{ROUTINE_SUBMISSION_PREFIX}\n\n{instructions}");
+        let mut input = format!("{ROUTINE_SUBMISSION_PREFIX}\n\n{instructions}");
+        if routine.completion_policy.is_some() {
+            input = format!("{input}\n\n{}", recipes::CHECK_CONTRACT);
+        }
         Ok((routine, input))
     }
 
@@ -1233,16 +1217,14 @@ impl BotStore {
         let instructions = self.read_routine_instructions(&stored)?;
         let finished = stored.is_finished(now);
         let next_run_at = stored.next_run_at(now);
-        let completion_policy = self.storage.routine_policy(&stored.id)?;
         let last_delivery = match stored.answer_in {
-            crate::wire::RoutineDestination::Run => {
-                self.storage.last_notification_delivery(&stored.id)?
-            }
+            crate::wire::RoutineDestination::Run => None,
             _ => self.storage.last_delivery(&stored.id)?,
         };
         Ok(Routine {
             last_delivery,
             answer_in: stored.answer_in,
+            completion_policy: stored.completion_policy,
             id: stored.id,
             bot_id: stored.bot_id,
             workspace: stored.workspace,
@@ -1252,7 +1234,6 @@ impl BotStore {
                 .into_iter()
                 .map(|binding| binding.definition)
                 .collect(),
-            completion_policy,
             enabled: stored.enabled,
             finished,
             next_run_at,
@@ -1356,7 +1337,6 @@ impl BotStore {
                 &state.routines,
                 &events,
                 None,
-                None,
                 now,
                 None,
             )?;
@@ -1365,23 +1345,11 @@ impl BotStore {
     }
 
     /// Starts through one command identity; retries reuse the durable reservation.
-    #[cfg(test)]
     pub(crate) fn begin_run_with_cause(
         &self,
         id: &str,
         command_id: &str,
         cause: Option<&HookEvent>,
-    ) -> Result<BeginRun> {
-        self.begin_run_with_baseline(id, command_id, cause, 0)
-    }
-
-    /// Starts through one command identity and snapshots the persistent-chat sequence watermark.
-    pub(crate) fn begin_run_with_baseline(
-        &self,
-        id: &str,
-        command_id: &str,
-        cause: Option<&HookEvent>,
-        baseline_chat_sequence: u64,
     ) -> Result<BeginRun> {
         // Resolving under the state lock keeps a concurrent delete from orphaning history.
         let _state_lock = self.lock_state()?;
@@ -1412,13 +1380,12 @@ impl BotStore {
                 ),
                 command_id,
                 cause,
-                baseline_chat_sequence,
             )?;
             return Ok(BeginRun::Skipped);
         };
         let run = new_run(routine, RoutineRunStatus::Running, None);
         self.storage
-            .insert_run_with_cause(&run, command_id, cause, baseline_chat_sequence)?;
+            .insert_run_with_cause(&run, command_id, cause)?;
         Ok(BeginRun::Started(ActiveRoutineRun {
             run_id: run.id,
             session_id: run
@@ -1440,68 +1407,38 @@ impl BotStore {
         message: Option<Arc<str>>,
         failure: Option<mobius::FailureClass>,
     ) -> Result<RoutineRun> {
-        self.finish_run_with_chat_sequence(run, status, message, failure, 0)
-    }
-
-    /// Completes a running invocation with the owning Bot's latest persistent-chat user sequence.
-    pub(crate) fn finish_run_with_chat_sequence(
-        &self,
-        run: ActiveRoutineRun,
-        status: RoutineRunStatus,
-        message: Option<Arc<str>>,
-        failure: Option<mobius::FailureClass>,
-        latest_user_sequence: u64,
-    ) -> Result<RoutineRun> {
         if status == RoutineRunStatus::Running {
             return Err(Error::Internal(
                 "a completed routine run cannot remain running".into(),
             ));
         }
         let state_lock = self.lock_state()?;
-        let routine_enabled = self.routine_enabled_for_run(&run.run_id)?;
-        let finished = self.storage.finish_run_with_completion(
+        let finished = self.storage.finish_run(
             &run.run_id,
             status,
             Utc::now().timestamp(),
             message,
             failure,
-            routine_enabled,
-            latest_user_sequence,
         );
         drop(state_lock);
         drop(run);
         finished
     }
 
-    /// Completes a recovered invocation through the same validation and queuing transaction as live runs.
-    pub(crate) fn finish_recovered_run(
+    /// What a private check that just succeeded tells its Bot's chat: its answer, unless the
+    /// routine has no completion policy or the check kept silent.
+    pub(crate) fn run_notice(
         &self,
         run_id: &str,
-        status: RoutineRunStatus,
-        finished_at: i64,
-        message: Option<Arc<str>>,
-        latest_user_sequence: u64,
-    ) -> Result<RoutineRun> {
-        let _state_lock = self.lock_state()?;
-        let routine_enabled = self.routine_enabled_for_run(run_id)?;
-        self.storage.finish_run_with_completion(
-            run_id,
-            status,
-            finished_at,
-            message,
-            None,
-            routine_enabled,
-            latest_user_sequence,
-        )
-    }
-
-    fn routine_enabled_for_run(&self, run_id: &str) -> Result<bool> {
+        answer: Option<&str>,
+    ) -> Result<Option<Arc<str>>> {
         let run = self.storage.run(run_id)?;
-        let state = self.fresh_state()?;
-        Ok(state
+        let notifies = self
+            .fresh_state()?
             .routines
             .iter()
-            .any(|routine| routine.id == run.routine_id && routine.enabled))
+            .any(|routine| routine.id == run.routine_id && routine.completion_policy.is_some());
+        Ok(notifies.then(|| recipes::notice(answer)).flatten())
     }
 
     /// Returns newest-first run history for one routine.
@@ -1866,10 +1803,7 @@ pub(crate) fn validate_definition(
         validate_stored_workspace(&definition.workspace)?;
     }
     validate_instructions(&definition.instructions)?;
-    completion::validate_completion_policy(
-        &definition.answer_in,
-        definition.completion_policy.as_ref(),
-    )?;
+    recipes::validate_policy(&definition.answer_in, definition.completion_policy.as_ref())?;
     validate_bindings(definition.bindings.iter(), depth, timestamp_limit)
 }
 
@@ -2161,8 +2095,6 @@ fn new_run(
         session_id: (status == RoutineRunStatus::Running).then(SessionId::generate),
         message,
         failure: None,
-        outcome: None,
-        delivery: None,
     }
 }
 

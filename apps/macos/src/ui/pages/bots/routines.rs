@@ -1,26 +1,28 @@
-//! Routine and run rows on a Bot's overview (RoutineViews.swift).
+//! A Bot's automations as cards on its overview, and the commands they send.
 
 use super::Pending;
-use super::menu::{MenuAction, more_menu};
+use super::menu::MenuAction;
+use super::recipes::{automation_owner, routine_recipe_id, source_glyph, watch_source};
 use super::schedule::{now, routine_summary, watched_start};
 use crate::ui::Workspace;
 use crate::ui::primitives::{
-    Group, Row, Section, Spinner, Type, Typography as _, clip, compact_duration, glyph, height,
-    icon, inline_button, inset, motion, palette, space,
+    Card, CardDetail, CardGrid, CardMark, CardSwitch, Group, Section, compact_duration, single_line,
 };
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, px,
-};
-use gpui_component::Disableable as _;
+use crate::ui::runtime::Link;
+use gpui::{Context, ParentElement as _, SharedString, Window};
 use mobius_gateway::wire::{
-    BotRecord, ClientMessage, Routine, RoutineAction, RoutineCommand, RoutineDeliveryStatus,
-    RoutineDestination,
+    AutomationRecipeTrigger, BotRecord, ClientMessage, Routine, RoutineAction, RoutineCommand,
+    RoutineDeliveryStatus, RoutineDestination,
 };
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Placeholder cards while a Bot's page loads, per section: its final layout, so nothing
+/// moves when the cards arrive.
+pub(super) const LOADING_SETTINGS: usize = 4;
+const LOADING_AUTOMATIONS: usize = 2;
+pub(super) const LOADING_CAPABILITIES: usize = 6;
 
 impl Workspace {
     /// Reloads every routine and run; the one builder of these requests.
@@ -55,173 +57,178 @@ impl Workspace {
         workspaces
     }
 
-    pub(super) fn routines_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
-        let mut routines: Vec<_> = self
-            .client
-            .state
-            .routines
+    /// Every automation as a card: the gateway's recipes, then the Bot's own schedules and
+    /// watches. Bindings from before automations keep their rows below.
+    pub(super) fn automations_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
+        let gateway = self.client.state.gateway.as_ref();
+        let recipes = gateway.map_or(&[][..], |gateway| gateway.automation_recipes.as_slice());
+        let presets = gateway.map_or(&[][..], |gateway| &gateway.watch_presets[..]);
+        let routines = &self.client.state.routines;
+        let section = Section::new("Automations");
+        if !self.bots.routines_loaded
+            && routines.is_empty()
+            && !matches!(self.client.link, Link::Failed(_))
+        {
+            return section.child(CardGrid::new().loading(LOADING_AUTOMATIONS));
+        }
+        let usable = self.client.link.is_ready() && self.harness_available(bot.harness);
+        let mut grid = CardGrid::new();
+        // A watch on a recipe's own source is that recipe, however it was set up.
+        let owners: Vec<_> = recipes
+            .iter()
+            .map(|recipe| automation_owner(recipe, routines, &bot.id))
+            .collect();
+        for (recipe, owner) in recipes.iter().zip(&owners) {
+            let glyph = match &recipe.trigger {
+                AutomationRecipeTrigger::Interval { .. } => "hi.sparkle",
+                AutomationRecipeTrigger::Watch { preset_id, .. } => source_glyph(preset_id),
+            };
+            let (bot_id, recipe_id) = (Arc::clone(&bot.id), Arc::clone(&recipe.id));
+            let card = Card::new(
+                SharedString::from(format!("recipe:{}:{}", bot.id, recipe.id)),
+                SharedString::from(Arc::clone(&recipe.label)),
+                glyph,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.recipe_dialog(Arc::clone(&bot_id), &recipe_id, window, cx);
+            }));
+            grid = grid.card(match owner {
+                Some(routine) => self.automation_state(card, routine, cx),
+                // What a gateway still lacks for a recipe is said in its setup, not on its card.
+                None => card
+                    .detail(CardDetail::Subtext("Set up".into()))
+                    .disabled(!usable),
+            });
+        }
+        let mut own: Vec<_> = routines
             .iter()
             .filter(|routine| routine.bot_id == bot.id)
+            // A recipe's automation is its recipe's card.
+            .filter(|routine| !owners.iter().flatten().any(|owner| owner.id == routine.id))
             .collect();
-        routines.sort_by_key(|routine| routine.next_run_at.unwrap_or(i64::MAX));
-        let mut group = Group::new();
-        let subscriptions = self
+        own.sort_by_key(|routine| routine.next_run_at.unwrap_or(i64::MAX));
+        for routine in own {
+            let id = Arc::clone(&routine.id);
+            // A watch of the user's own naming keeps the bell.
+            let glyph = watched_start(routine).map_or("hi.clock", |(_, name)| {
+                watch_source(name, presets, recipes)
+                    .map_or("hi.bellDot", |source| source_glyph(&source.id))
+            });
+            let card = Card::new(
+                SharedString::from(format!("routine:{}", routine.id)),
+                single_line(&routine.instructions),
+                glyph,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let routine = this.client.state.routines.iter().find(|r| r.id == id);
+                let routine = routine.cloned(); // rules-allow: the editor owns the routine it opens on
+                if let Some(routine) = routine.map(Rc::new) {
+                    this.routine_dialog(Arc::clone(&routine.bot_id), Some(routine), window, cx);
+                }
+            }));
+            grid = grid.card(self.automation_state(card, routine, cx));
+        }
+        let section = section.child(grid);
+        match self.client.state.subscriptions.get(&bot.id) {
+            Some(subscriptions) if !subscriptions.is_empty() => {
+                let mut group = Group::new();
+                for subscription in subscriptions {
+                    group = group.child(self.subscription_row(subscription, cx));
+                }
+                section.child(group)
+            }
+            _ => section,
+        }
+    }
+
+    /// The toolbar's plus: one list holds both, so adding asks which.
+    pub(super) fn new_automation_actions(bot: &BotRecord) -> Vec<MenuAction> {
+        let (schedule, watch) = (Arc::clone(&bot.id), Arc::clone(&bot.id));
+        vec![
+            MenuAction::new("Schedule", "hi.clock", move |this, window, cx| {
+                this.routine_dialog(Arc::clone(&schedule), None, window, cx);
+            }),
+            MenuAction::new("Watch", "hi.bellDot", move |this, window, cx| {
+                this.watch_dialog(Arc::clone(&watch), window, cx);
+            }),
+        ]
+    }
+
+    /// The automation's switch, and where it stands as the card's mark: the mark's words
+    /// are its trigger and what comes next.
+    fn automation_state(&self, card: Card, routine: &Routine, cx: &Context<Self>) -> Card {
+        let p = self.palette;
+        let (id, enabled) = (Arc::clone(&routine.id), routine.enabled);
+        let switch = CardSwitch::new(
+            enabled,
+            cx.listener(move |this, _: &bool, _, cx| this.toggle_routine(&id, enabled, cx)),
+        )
+        .locked(routine.finished || !self.routine_runnable(routine));
+        let summary = self.routine_header_summary(routine);
+        let failed = routine
+            .last_delivery
+            .as_ref()
+            .filter(|delivery| delivery.status == RoutineDeliveryStatus::Failed);
+        let (mark, state) = if self.is_pending(&Pending::RunRoutine(Arc::clone(&routine.id))) {
+            (CardMark::Running, "Running".to_owned())
+        } else if let Some(delivery) = failed {
+            let error = delivery.error.as_deref().unwrap_or("Delivery failed");
+            (CardMark::Failed, error.to_owned())
+        } else if routine.finished {
+            (CardMark::Passed, "Finished".to_owned())
+        } else if !enabled {
+            (CardMark::Dot(p.muted), "Paused".to_owned())
+        } else {
+            let next = routine.next_run_at.map_or_else(
+                || "Watching".to_owned(),
+                |at| {
+                    let seconds = u64::try_from(at.saturating_sub(now())).unwrap_or(0);
+                    format!("Next in {}", compact_duration(seconds.saturating_mul(1000)))
+                },
+            );
+            (CardMark::Dot(p.signal), next)
+        };
+        card.detail(CardDetail::Switch(switch))
+            .status(mark, format!("{summary} · {state}"))
+    }
+
+    /// The chat an automation answers in, if it answers in one.
+    pub(super) fn routine_chat(&self, routine: &Routine) -> Option<mobius::SessionId> {
+        let bot_chat = || {
+            let bot = self.client.state.bot(&routine.bot_id)?;
+            Some(bot.conversation_session_id.share())
+        };
+        match &routine.answer_in {
+            RoutineDestination::Chat { session_id } => Some(session_id.share()),
+            RoutineDestination::Bot => bot_chat(),
+            RoutineDestination::Run if routine.completion_policy.is_some() => bot_chat(),
+            RoutineDestination::Run => None,
+        }
+    }
+
+    fn routine_header_summary(&self, routine: &Routine) -> String {
+        let schedule = routine_summary(routine);
+        let Some(recipe_id) = routine_recipe_id(routine) else {
+            return schedule;
+        };
+        let label = self
             .client
             .state
-            .subscriptions
-            .get(&bot.id)
-            .map_or(&[][..], Vec::as_slice);
-        if routines.is_empty() && subscriptions.is_empty() {
-            group = group.child(Row::empty("no-routines", "No automations yet."));
-        }
-        for routine in routines {
-            group = group.child(self.routine_row(routine, cx));
-        }
-        for subscription in subscriptions {
-            group = group.child(self.subscription_row(subscription, cx));
-        }
-        Section::new("Automations").child(group)
-    }
-
-    fn routine_row(&self, routine: &Routine, cx: &Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let glyph = if watched_start(routine).is_some() {
-            "hi.bellDot"
-        } else if routine.finished {
-            "hi.checkCircle"
-        } else if routine.enabled {
-            "hi.playFill"
-        } else {
-            "hi.stopFill"
-        };
-        let next = routine.next_run_at.map_or_else(
-            || {
-                if routine.enabled {
-                    String::new()
-                } else {
-                    "Paused".into()
-                }
-            },
-            |at| {
-                let seconds = u64::try_from(at.saturating_sub(now())).unwrap_or(0);
-                format!("Next in {}", compact_duration(seconds.saturating_mul(1000)))
-            },
-        );
-        let meta = |text: String| {
-            div()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .child(text)
-        };
-        div()
-            .id(SharedString::from(format!("routine:{}", routine.id)))
-            .flex()
-            .items_start()
-            .gap(space::S)
-            .px(space::L)
-            .py(inset::ROW)
-            .min_h(px(64.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S)
-                            .child(icon(glyph, &palette(cx)).size(glyph::INLINE))
-                            .child(meta(routine_summary(routine)))
-                            .child(div().flex_1())
-                            .child(meta(next)),
-                    )
-                    .child(
-                        div()
-                            .typography(Type::BodyMedium)
-                            .line_clamp(3)
-                            .child(clip(routine.instructions.trim(), 400)),
-                    )
-                    .child(
-                        div()
-                            .typography(Type::Caption)
-                            .text_color(p.muted)
-                            .truncate()
-                            .child(match &routine.answer_in {
-                                RoutineDestination::Bot => "Bot conversation".to_owned(),
-                                RoutineDestination::Chat { session_id } => {
-                                    self.client.state.session_record(session_id).map_or_else(
-                                        || "Chat".into(),
-                                        crate::ui::navigation::session_title,
-                                    )
-                                }
-                                RoutineDestination::Run => {
-                                    format!("Fresh run · {}", routine.workspace.display())
-                                }
-                            }),
-                    )
-                    .when_some(routine.last_delivery.as_ref(), |row, delivery| {
-                        let status = match delivery.status {
-                            RoutineDeliveryStatus::Pending => "Pending",
-                            RoutineDeliveryStatus::Delivered => "Delivered",
-                            RoutineDeliveryStatus::Failed => "Failed",
-                        };
-                        let detail = delivery
-                            .error
-                            .as_deref()
-                            .map_or_else(String::new, |error| format!(" · {error}"));
-                        row.child(meta(format!(
-                            "{status} · {}{detail}",
-                            super::schedule::format_local(delivery.at)
-                        )))
-                    }),
-            )
-            .child(self.routine_controls(routine, cx))
-            .into_any_element()
-    }
-
-    fn routine_controls(&self, routine: &Routine, cx: &Context<Self>) -> Div {
-        let running = self.is_pending(&Pending::RunRoutine(Arc::clone(&routine.id)));
-        let run_key = SharedString::from(format!("run-state:{}:{running}", routine.id));
-        let run = if running {
-            div()
-                .size(height::COMPACT)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new(glyph::INLINE))
-                .into_any_element()
-        } else {
-            let id = Arc::clone(&routine.id);
-            inline_button(
-                SharedString::from(format!("run:{}", routine.id)),
-                "Run now",
-                "hi.playFill",
-                cx,
-            )
-            .disabled(!self.routine_runnable(routine))
-            .on_click(cx.listener(move |this, _, _, cx| this.run_routine(&id, cx)))
-            .into_any_element()
-        };
-        let run = motion::fade_in(div().child(run), run_key, motion::QUICK, cx);
-        let more = inline_button(
-            SharedString::from(format!("routine-more:{}", routine.id)),
-            "Automation actions",
-            "hi.dotsThree",
-            cx,
-        );
-        div()
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .child(run)
-            .child(more_menu(more, self.routine_actions(routine), cx))
+            .gateway
+            .as_ref()
+            .and_then(|gateway| {
+                gateway
+                    .automation_recipes
+                    .iter()
+                    .find(|recipe| recipe.id.as_ref() == recipe_id)
+                    .map(|recipe| recipe.label.as_ref())
+            })
+            .unwrap_or(recipe_id);
+        format!("{label} · {schedule}")
     }
 
     /// Whether the routine's Bot can run here: connected, and its harness set up on the gateway.
-    fn routine_runnable(&self, routine: &Routine) -> bool {
+    pub(super) fn routine_runnable(&self, routine: &Routine) -> bool {
         self.client.link.is_ready()
             && self
                 .client
@@ -230,75 +237,7 @@ impl Workspace {
                 .is_some_and(|bot| self.harness_available(bot.harness))
     }
 
-    fn routine_actions(&self, routine: &Routine) -> Vec<MenuAction> {
-        let ready = self.client.link.is_ready();
-        let runnable = self.routine_runnable(routine);
-        let (run, toggle, delete) = (
-            Arc::clone(&routine.id),
-            Arc::clone(&routine.id),
-            Arc::clone(&routine.id),
-        );
-        let enabled = routine.enabled;
-        let edit = Rc::new(routine.clone()); // rules-allow: the editor opens on the routine as this menu showed it
-        let mut actions = vec![
-            MenuAction::new("Run now", "hi.playFill", move |this, _, cx| {
-                this.run_routine(&run, cx);
-            })
-            .disabled(!runnable),
-            MenuAction::new("Edit…", "hi.pencilSimple", move |this, window, cx| {
-                this.routine_dialog(Arc::clone(&edit.bot_id), Some(Rc::clone(&edit)), window, cx);
-            })
-            .disabled(!runnable),
-            MenuAction::new(
-                if routine.enabled { "Pause" } else { "Resume" },
-                if routine.enabled {
-                    "hi.stopFill"
-                } else {
-                    "hi.playFill"
-                },
-                move |this, _, cx| this.toggle_routine(&toggle, enabled, cx),
-            )
-            .disabled(!runnable || routine.finished),
-            MenuAction::new("Delete…", "hi.trash", move |this, window, cx| {
-                this.delete_routine(&delete, window, cx);
-            })
-            .disabled(!ready),
-        ];
-        let chat = match &routine.answer_in {
-            RoutineDestination::Run => None,
-            RoutineDestination::Chat { session_id } => Some(session_id.share()),
-            RoutineDestination::Bot => self
-                .client
-                .state
-                .bot(&routine.bot_id)
-                .map(|bot| bot.conversation_session_id.share()),
-        };
-        if let Some(chat) = chat {
-            actions.insert(
-                0,
-                MenuAction::new(
-                    "Open conversation",
-                    "hi.chatCircle",
-                    move |this, window, cx| {
-                        this.open_page(crate::ui::router::PageTab::Chat(chat.share()), window, cx);
-                    },
-                ),
-            );
-        }
-        if let Some((_, name)) = watched_start(routine) {
-            let id = Arc::clone(&routine.id);
-            let command = super::watch::emit_command(&routine.bot_id, name);
-            actions.insert(
-                0,
-                MenuAction::new("Connect event…", "hi.link", move |this, window, cx| {
-                    this.watch_connect_dialog(&id, &command, window, cx);
-                }),
-            );
-        }
-        actions
-    }
-
-    fn run_routine(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
+    pub(super) fn run_routine(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
         self.routine_command(
             id,
             RoutineAction::Start,
@@ -325,7 +264,7 @@ impl Workspace {
         self.track_bots_request(request_id, pending, message, cx);
     }
 
-    fn toggle_routine(&mut self, id: &Arc<str>, enabled: bool, cx: &mut Context<Self>) {
+    pub(super) fn toggle_routine(&mut self, id: &Arc<str>, enabled: bool, cx: &mut Context<Self>) {
         self.routine_command(
             id,
             if enabled {
@@ -338,7 +277,12 @@ impl Workspace {
         );
     }
 
-    fn delete_routine(&self, id: &Arc<str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_routine(
+        &self,
+        id: &Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = Arc::clone(id);
         self.confirm_destructive(
             "Delete this automation?",

@@ -76,11 +76,6 @@ struct HostState {
     admissions: futures_util::stream::FuturesUnordered<
         std::pin::Pin<Box<dyn std::future::Future<Output = SourceAdmission> + Send + Sync>>,
     >,
-    notification_admissions: futures_util::stream::FuturesUnordered<
-        std::pin::Pin<
-            Box<dyn std::future::Future<Output = NotificationAdmissionResult> + Send + Sync>,
-        >,
-    >,
     approval_active: bool,
     compacted_in_turn: bool,
     idle_turn: Option<Arc<str>>,
@@ -116,11 +111,6 @@ struct SourceAdmission {
     reserved: bool,
     result: mobius::Result<crate::harness::MessageAcceptance>,
     reply: oneshot::Sender<std::result::Result<(), Rejection>>,
-}
-
-struct NotificationAdmissionResult {
-    result: mobius::Result<mobius::agent::NotificationReceipt>,
-    reply: oneshot::Sender<std::result::Result<u64, Rejection>>,
 }
 
 pub(super) struct ProviderCutoverStatus {
@@ -282,12 +272,6 @@ pub(super) enum HostCommand {
         bot_id: Arc<str>,
         reply: oneshot::Sender<std::result::Result<(), Rejection>>,
     },
-    AppendNotification {
-        bot_id: Arc<str>,
-        delivery_id: Arc<str>,
-        text: String,
-        reply: oneshot::Sender<std::result::Result<u64, Rejection>>,
-    },
     ReassignBot {
         bot_id: Arc<str>,
         reply: oneshot::Sender<std::result::Result<(), Rejection>>,
@@ -424,7 +408,6 @@ impl HostHandle {
             pending_turns: usize::from(awaiting_approval),
             pending_messages: HashSet::new(),
             admissions: futures_util::stream::FuturesUnordered::new(),
-            notification_admissions: futures_util::stream::FuturesUnordered::new(),
             approval_active: awaiting_approval,
             compacted_in_turn: false,
             idle_turn: None,
@@ -582,23 +565,6 @@ impl HostHandle {
         self.request(|reply| HostCommand::DeliverSource {
             submission,
             bot_id,
-            reply,
-        })
-        .await?
-    }
-
-    /// Appends one idempotent Bot-authored notification to this Bot's persistent
-    /// conversation without starting a model turn, returning its committed sequence.
-    pub(super) async fn append_notification(
-        &self,
-        bot_id: Arc<str>,
-        delivery_id: Arc<str>,
-        text: String,
-    ) -> std::result::Result<u64, Rejection> {
-        self.request(|reply| HostCommand::AppendNotification {
-            bot_id,
-            delivery_id,
-            text,
             reply,
         })
         .await?

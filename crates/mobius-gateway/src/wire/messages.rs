@@ -941,6 +941,15 @@ pub enum ClientMessage {
         /// Named-event automation to disconnect.
         routine_id: Arc<str>,
     },
+    /// Replace the event names a saved watch accepts; its credential is untouched.
+    SetWatchEvents {
+        /// Request identity.
+        request_id: Arc<str>,
+        /// Named-event automation to change.
+        routine_id: Arc<str>,
+        /// Event names to accept. An empty list accepts all.
+        events: Vec<String>,
+    },
     /// List routines.
     ListRoutines {
         /// Request identity.
@@ -1565,6 +1574,8 @@ pub enum ServerMessage {
         connected: bool,
         /// Which side supplies a replacement credential.
         secret_source: super::ReceiverSecretSource,
+        /// Event names the receiver accepts. An empty list accepts all.
+        events: Vec<String>,
         /// Up to ten recent admission outcomes, newest first.
         deliveries: Vec<super::WatchDelivery>,
     },

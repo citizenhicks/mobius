@@ -175,7 +175,10 @@ impl Workspace {
                 self.session_message(entry, message, session_id, scope, cx)
             }
             TranscriptItemContent::Message { message } => {
-                self.assistant_prose(entry, &message.text, None, session_id, scope, cx)
+                match super::source_event::parse(&message.text) {
+                    Some(event) => self.source_event_line(&entry.id, &event, scope, cx),
+                    None => self.assistant_prose(entry, &message.text, None, session_id, scope, cx),
+                }
             }
             TranscriptItemContent::Assistant {
                 phase: ModelStepContentPhase::Reasoning,

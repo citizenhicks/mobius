@@ -18,7 +18,6 @@ use crate::backend::checkpoint::CheckpointStore;
 use crate::backend::checkpoint::CommittedRunStats;
 use crate::backend::checkpoint::ExecutionRecord;
 use crate::backend::checkpoint::JournalEvent;
-use crate::backend::checkpoint::NotificationCommit;
 use crate::backend::checkpoint::RunStats;
 use crate::backend::checkpoint::TimestampedEvent;
 use crate::backend::checkpoint::ValidatedCheckpoint;
@@ -35,17 +34,7 @@ pub(super) struct RecorderIngress {
 enum RecorderCommand {
     Append(Box<AppendCommand>),
     Save(Box<SaveCommand>),
-    SaveNotification(Box<SaveNotificationCommand>),
     Flush(oneshot::Sender<Result<()>>),
-}
-
-struct SaveNotificationCommand {
-    checkpoint: ValidatedCheckpoint,
-    transcript_delta: Vec<Arc<Value>>,
-    delivery_id: Arc<str>,
-    event: TimestampedEvent,
-    byte_permit: OwnedSemaphorePermit,
-    result: oneshot::Sender<Result<super::NotificationReceipt>>,
 }
 
 struct AppendCommand {
@@ -230,34 +219,6 @@ impl RecorderIngress {
         .await
     }
 
-    pub(super) async fn save_notification(
-        &self,
-        checkpoint: Arc<Checkpoint>,
-        transcript_delta: &[Arc<Value>],
-        delivery_id: Arc<str>,
-        event: Event,
-    ) -> Result<super::NotificationReceipt> {
-        let checkpoint = ValidatedCheckpoint::new(checkpoint)?;
-        let (event, event_bytes) = timestamp(event)?;
-        let byte_permit = self.reserve_bytes(event_bytes).await?;
-        let (tx, rx) = oneshot::channel();
-        self.commands
-            .send(RecorderCommand::SaveNotification(Box::new(
-                SaveNotificationCommand {
-                    checkpoint,
-                    transcript_delta: transcript_delta.to_vec(),
-                    delivery_id,
-                    event,
-                    byte_permit,
-                    result: tx,
-                },
-            )))
-            .await
-            .map_err(|_send| Error::Stopped("event recorder stopped".into()))?;
-        rx.await
-            .map_err(|_recv| Error::Stopped("event recorder stopped before answering".into()))?
-    }
-
     pub(super) async fn flush(&self) -> Result<()> {
         self.send_and_wait(RecorderCommand::Flush).await
     }
@@ -424,12 +385,6 @@ async fn run_recorder(
                 }
                 None
             }
-            RecorderCommand::SaveNotification(command) => {
-                if !record_save_notification(*command, &checkpoints, &events).await {
-                    return;
-                }
-                None
-            }
             RecorderCommand::Flush(result) => {
                 reply(result, Ok(()));
                 None
@@ -476,52 +431,6 @@ async fn record_save(
         }
     };
     publish_committed_save(recorded, stats, events, stats_sender, result).await
-}
-
-async fn record_save_notification(
-    command: SaveNotificationCommand,
-    checkpoints: &Arc<dyn CheckpointStore>,
-    events: &mpsc::Sender<JournalEvent>,
-) -> bool {
-    let SaveNotificationCommand {
-        checkpoint,
-        transcript_delta,
-        delivery_id,
-        event,
-        byte_permit: _byte_permit,
-        result,
-    } = command;
-    match checkpoints
-        .save_assistant_notification(checkpoint, transcript_delta, delivery_id, event)
-        .await
-    {
-        Ok(NotificationCommit::Committed(record)) => {
-            let sequence = record.sequence;
-            let published = publish(*record, events).await;
-            drop(result.send(Ok(super::NotificationReceipt {
-                sequence,
-                already_delivered: false,
-            })));
-            match published {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::warn!(%error, "saved notification event could not reach the frontend; stopping the recorder");
-                    false
-                }
-            }
-        }
-        Ok(NotificationCommit::AlreadyDelivered { sequence }) => {
-            drop(result.send(Ok(super::NotificationReceipt {
-                sequence,
-                already_delivered: true,
-            })));
-            true
-        }
-        Err(error) => {
-            drop(result.send(Err(error)));
-            false
-        }
-    }
 }
 
 async fn publish_committed_save(
@@ -629,10 +538,6 @@ fn reject(command: RecorderCommand, failure: &RecorderFailure) -> bool {
         }
         RecorderCommand::Save(command) => {
             reply(command.result, Err(failure.error()));
-            false
-        }
-        RecorderCommand::SaveNotification(command) => {
-            drop(command.result.send(Err(failure.error())));
             false
         }
         RecorderCommand::Flush(result) => {

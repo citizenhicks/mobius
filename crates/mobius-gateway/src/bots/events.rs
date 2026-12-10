@@ -99,17 +99,12 @@ impl BotStorage {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "catalog save commits hooks, optional watch activation, and optional completion policy in one transaction"
-    )]
     pub(super) fn save_catalog_with_hooks(
         &self,
         state_json: &str,
         routines: &[StoredRoutine],
         events: &[HookEvent],
         watch_setup_id: Option<&str>,
-        policy_update: Option<(&str, &str, Option<&crate::wire::RoutineCompletionPolicy>)>,
         now: i64,
         accepted_action_id: Option<&str>,
     ) -> Result<()> {
@@ -123,17 +118,6 @@ impl BotStorage {
                         params![event.bot_id.as_ref(), routine_id.as_ref()],
                     )?;
                 }
-                if let HookData::RoutinePaused { routine_id } = &event.data {
-                    super::completion::cancel_pending_notifications_in_tx(
-                        tx,
-                        routine_id,
-                        "routine was paused before delivery",
-                        now,
-                    )?;
-                }
-            }
-            if let Some((routine_id, bot_id, policy)) = policy_update {
-                super::completion::save_routine_policy_in_tx(tx, routine_id, bot_id, policy, now)?;
             }
             sync_routine_bindings(tx, routines, now)?;
             if let Some(id) = watch_setup_id {
@@ -320,8 +304,7 @@ impl BotStorage {
     pub(crate) fn has_pending_deliveries(&self) -> Result<bool> {
         let connection = self.lock()?;
         Ok(connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM hook_outbox WHERE accepted=0 AND retry_at IS NOT NULL)
-             OR EXISTS(SELECT 1 FROM routine_notifications WHERE status='pending' AND retry_at IS NOT NULL)",
+            "SELECT EXISTS(SELECT 1 FROM hook_outbox WHERE accepted=0 AND retry_at IS NOT NULL)",
             [],
             |row| row.get(0),
         )?)
@@ -632,6 +615,25 @@ pub(super) fn record_run(tx: &Transaction<'_>, run: &RoutineRun) -> Result<()> {
         cause.as_ref(),
     )?;
     record_event(tx, &event, None)?;
+    // Only a private check with a completion policy succeeds with a message: its notice.
+    if let (RoutineRunStatus::Succeeded, Some(notice)) = (run.status, &run.message) {
+        let action = crate::wire::BotAction::Report {
+            instruction: format!("{}\n\n{notice}", super::recipes::NOTICE_INSTRUCTION),
+            session_id: None,
+            delivery: None,
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO hook_outbox(id,event_id,binding_id,bot_id,action_json,retry_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                stable_id("routine-notice", &event.id, &run.routine_id),
+                event.id,
+                run.routine_id,
+                run.bot_id,
+                serde_json::to_string(&action)?,
+                event.occurred_at
+            ],
+        )?;
+    }
     Ok(())
 }
 

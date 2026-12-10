@@ -21,13 +21,6 @@ async fn checked_submissions_preserve_ingress_order_and_raw_input_still_fails_ea
     })
     .unwrap();
     sender.send_validated(checked).unwrap();
-    match inbox.recv().await.unwrap() {
-        crate::agent::ReceivedSubmission::Submission { submission, .. } => {
-            assert_eq!(&*submission.id, "checked");
-        }
-        crate::agent::ReceivedSubmission::Notification { .. } => {
-            panic!("expected submission");
-        }
-    }
+    assert_eq!(&*inbox.recv().await.unwrap().submission.id, "checked");
     assert_eq!(inbox.last_sequence, 1);
 }

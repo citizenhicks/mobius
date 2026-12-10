@@ -268,6 +268,21 @@ fn actions(ok: Button, enabled: bool, submit: Submit) -> Div {
         }))
 }
 
+/// A form dialog's bar: what closes it or goes back, its title, then its actions.
+pub fn dialog_bar(
+    leading: impl IntoElement,
+    title: impl Into<SharedString>,
+    actions: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S)
+        .child(leading)
+        .child(heading(title).flex_1().min_w_0().truncate())
+        .children(actions)
+}
+
 /// The column every Bots dialog stacks its content in.
 pub fn dialog_body() -> Div {
     div().flex().flex_col().gap(space::L)

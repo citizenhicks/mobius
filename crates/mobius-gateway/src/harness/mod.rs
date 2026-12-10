@@ -69,15 +69,6 @@ pub(crate) trait HarnessSession: RenderEvents + Send + Sync {
     /// `None` once the input is closed.
     fn admit(&self, submission: ValidatedSubmission) -> Option<::mobius::Result<Admission>>;
 
-    /// Appends one idempotent Bot-authored notification without starting a model turn;
-    /// `None` once the input is closed or the harness does not support direct notifications.
-    fn append_notification(
-        &self,
-        _notification: ::mobius::agent::AssistantNotification,
-    ) -> Option<::mobius::Result<NotificationCommitFuture>> {
-        None
-    }
-
     /// The journaled events, in sequence; ends after [`HarnessSession::shutdown`].
     fn events(&mut self) -> &mut mpsc::Receiver<JournalEvent>;
 
@@ -119,15 +110,6 @@ pub(crate) trait HarnessSession: RenderEvents + Send + Sync {
 /// Resolves once a harness accepted or refused one source message.
 pub(crate) type Admission = std::pin::Pin<
     Box<dyn std::future::Future<Output = ::mobius::Result<MessageAcceptance>> + Send + Sync>,
->;
-
-/// Resolves once a harness durably committed or rejected one Bot-authored notification.
-pub(crate) type NotificationCommitFuture = std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = ::mobius::Result<::mobius::agent::NotificationReceipt>>
-            + Send
-            + Sync,
-    >,
 >;
 
 /// What a voice call needs from the chat actor.

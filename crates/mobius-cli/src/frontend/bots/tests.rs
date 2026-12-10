@@ -162,8 +162,6 @@ fn run_requests_are_correlated_and_unrelated_history_is_deferred() {
         session_id: Some(mobius::SessionId::new("session-a").expect("session")),
         message: None,
         failure: None,
-        outcome: None,
-        delivery: None,
     };
     let deferred = handle_frame(
         ServerMessage::RoutineHistory {

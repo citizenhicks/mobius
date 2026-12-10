@@ -37,7 +37,6 @@ use super::session::{HostCommand, HostInner, ProviderCutoverStatus};
 
 mod activity;
 mod bots;
-mod completion;
 mod harnesses;
 mod hooks;
 mod lifecycle;

@@ -166,64 +166,6 @@ CREATE TABLE IF NOT EXISTS hook_journal_sequences (
     event_id TEXT PRIMARY KEY REFERENCES hook_events(id) ON DELETE CASCADE,
     sequence INTEGER NOT NULL CHECK (sequence > 0)
 );
-CREATE TABLE IF NOT EXISTS routine_policies (
-    routine_id TEXT PRIMARY KEY,
-    bot_id TEXT NOT NULL,
-    policy_json TEXT NOT NULL,
-    recipe_id TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS routine_policies_bot_recipe
-    ON routine_policies(bot_id, recipe_id) WHERE recipe_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS routine_run_policies (
-    run_id TEXT PRIMARY KEY REFERENCES routine_runs(id) ON DELETE CASCADE,
-    routine_id TEXT NOT NULL,
-    bot_id TEXT NOT NULL,
-    session_id TEXT NOT NULL UNIQUE,
-    policy_json TEXT NOT NULL,
-    recipe_id TEXT,
-    persistent_session_id TEXT NOT NULL,
-    baseline_chat_sequence INTEGER NOT NULL CHECK (baseline_chat_sequence >= 0)
-);
-CREATE TABLE IF NOT EXISTS routine_staged_results (
-    run_id TEXT PRIMARY KEY REFERENCES routine_runs(id) ON DELETE CASCADE,
-    turn_id TEXT NOT NULL,
-    outcome_json TEXT NOT NULL,
-    staged_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS routine_run_outcomes (
-    run_id TEXT PRIMARY KEY REFERENCES routine_runs(id) ON DELETE CASCADE,
-    outcome_json TEXT NOT NULL,
-    committed_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS routine_findings (
-    scope_key TEXT NOT NULL,
-    finding_key TEXT NOT NULL,
-    finding_version TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    committed_at INTEGER NOT NULL,
-    PRIMARY KEY (scope_key, finding_key, finding_version)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS routine_findings_run ON routine_findings(run_id);
-CREATE TABLE IF NOT EXISTS routine_notifications (
-    delivery_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL UNIQUE REFERENCES routine_runs(id) ON DELETE CASCADE,
-    routine_id TEXT NOT NULL,
-    bot_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    baseline_chat_sequence INTEGER NOT NULL CHECK (baseline_chat_sequence >= 0),
-    text TEXT NOT NULL,
-    evidence_json TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed')),
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    retry_at INTEGER,
-    receipt_sequence INTEGER,
-    last_error TEXT
-);
-CREATE INDEX IF NOT EXISTS routine_notifications_due
-    ON routine_notifications(retry_at) WHERE status = 'pending' AND retry_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS routine_notifications_routine
-    ON routine_notifications(routine_id, updated_at DESC);
 ";
 
 pub(crate) struct BotStorage {
@@ -338,14 +280,12 @@ impl BotStorage {
         self.transaction(|transaction| {
             super::events::accept_action(transaction, accepted_action_id)?;
             if let Some(routine_id) = routine_id {
-                super::completion::delete_routine_completion_in_tx(transaction, routine_id)?;
                 transaction
                     .execute(
                         "DELETE FROM routine_runs WHERE routine_id = ?1",
                         [routine_id],
                     )?;
             } else if let Some(bot_id) = bot_id {
-                super::completion::delete_bot_completion_in_tx(transaction, bot_id)?;
                 transaction
                     .execute("DELETE FROM routine_runs WHERE bot_id = ?1", [bot_id])?;
             }
@@ -401,11 +341,9 @@ impl BotStorage {
         run: &RoutineRun,
         command_id: &str,
         cause: Option<&crate::wire::HookEvent>,
-        baseline_chat_sequence: u64,
     ) -> Result<()> {
         self.transaction(|transaction| {
             insert_run_row(transaction, run)?;
-            super::completion::snapshot_run_policy_in_tx(transaction, run, baseline_chat_sequence)?;
             transaction.execute(
                 "INSERT INTO routine_commands(command_id,run_id,cause_json) VALUES(?1,?2,?3)",
                 params![
@@ -524,7 +462,6 @@ impl BotStorage {
         Ok(ids)
     }
 
-    #[cfg(test)]
     pub(crate) fn finish_run(
         &self,
         id: &str,
@@ -533,60 +470,26 @@ impl BotStorage {
         message: Option<Arc<str>>,
         failure: Option<mobius::FailureClass>,
     ) -> Result<RoutineRun> {
-        self.finish_run_with_completion(id, status, finished_at, message, failure, true, 0)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "completion finalization atomically consumes status, failure, authority, and chat watermark"
-    )]
-    pub(crate) fn finish_run_with_completion(
-        &self,
-        id: &str,
-        status: RoutineRunStatus,
-        finished_at: i64,
-        message: Option<Arc<str>>,
-        failure: Option<mobius::FailureClass>,
-        routine_enabled: bool,
-        latest_user_sequence: u64,
-    ) -> Result<RoutineRun> {
         self.transaction(|transaction| {
             let mut run = query_run(transaction, id)?
                 .ok_or_else(|| Error::Invalid(format!("unknown routine run `{id}`")))?;
             if status == RoutineRunStatus::Running {
-                return Err(Error::Internal(
-                    "cannot finish a run with running status".into(),
-                ));
+                return Err(Error::Internal("cannot finish a run with running status".into()));
             }
             if run.status != RoutineRunStatus::Running {
                 if run.status == status && run.message == message {
                     return Ok(run);
                 }
-                return Err(Error::Internal(
-                    "routine run already has a different terminal result".into(),
-                ));
+                return Err(Error::Internal("routine run already has a different terminal result".into()));
             }
             run.status = status;
             run.finished_at = Some(finished_at);
             run.message = message;
             run.failure = failure;
-            super::completion::finalize_run_completion_in_tx(
-                transaction,
-                &mut run,
-                routine_enabled,
-                latest_user_sequence,
-                finished_at,
-            )?;
             validate_run(&run)?;
             transaction.execute(
                 "UPDATE routine_runs SET finished_at = ?1, status = ?2, message = ?3, failure = ?4 WHERE id = ?5 AND status = 'running'",
-                params![
-                    finished_at,
-                    status_text(run.status),
-                    run.message,
-                    run.failure.map(failure_text),
-                    id
-                ],
+                params![finished_at, status_text(status), run.message, failure.map(failure_text), id],
             )?;
             super::events::record_run(transaction, &run)?;
             Ok(run)
@@ -596,12 +499,12 @@ impl BotStorage {
     pub(super) fn history(&self, routine_id: Option<&str>) -> Result<Vec<RoutineRun>> {
         let connection = self.lock()?;
         let filter = if routine_id.is_some() {
-            "WHERE r.routine_id = ?1"
+            "WHERE routine_id = ?1"
         } else {
             ""
         };
         let mut statement =
-            connection.prepare(&format!("{RUN_SELECT} {filter} ORDER BY r.ordinal DESC"))?;
+            connection.prepare(&format!("{RUN_SELECT} {filter} ORDER BY ordinal DESC"))?;
         let runs = statement
             .query_map(rusqlite::params_from_iter(routine_id), run_from_row)?
             .map(|run| {
@@ -749,18 +652,12 @@ fn insert_run_row(transaction: &rusqlite::Transaction<'_>, run: &RoutineRun) -> 
     Ok(())
 }
 
-const RUN_SELECT: &str =
-    "SELECT r.id, r.routine_id, r.bot_id, r.started_at, r.finished_at, r.status,
-    r.session_id, r.message, r.failure,
-    o.outcome_json,
-    n.delivery_id, n.session_id, n.status, n.updated_at, n.receipt_sequence, n.last_error
-    FROM routine_runs AS r
-    LEFT JOIN routine_run_outcomes AS o ON o.run_id = r.id
-    LEFT JOIN routine_notifications AS n ON n.run_id = r.id";
+const RUN_SELECT: &str = "SELECT id, routine_id, bot_id, started_at, finished_at, status,
+    session_id, message, failure FROM routine_runs";
 
 fn query_run(source: &Connection, id: &str) -> Result<Option<RoutineRun>> {
     Ok(source
-        .query_row(&format!("{RUN_SELECT} WHERE r.id = ?1"), [id], run_from_row)
+        .query_row(&format!("{RUN_SELECT} WHERE id = ?1"), [id], run_from_row)
         .optional()?)
 }
 
@@ -774,42 +671,6 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRun> {
         "cancelled" => RoutineRunStatus::Cancelled,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
-    let outcome = row
-        .get::<_, Option<String>>(9)?
-        .map(|text| serde_json::from_str(&text))
-        .transpose()
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, error.into())
-        })?;
-    let delivery = row
-        .get::<_, Option<Arc<str>>>(10)?
-        .map(
-            |delivery_id| -> rusqlite::Result<crate::wire::RoutineNotificationDelivery> {
-                let status_text: String = row.get(12)?;
-                let status = super::completion::delivery_status_from_str(&status_text)?;
-                let receipt_sequence = row
-                    .get::<_, Option<i64>>(14)?
-                    .map(u64::try_from)
-                    .transpose()
-                    .map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            14,
-                            rusqlite::types::Type::Integer,
-                            error.into(),
-                        )
-                    })?;
-                Ok(crate::wire::RoutineNotificationDelivery {
-                    delivery_id,
-                    session_id: row.get(11)?,
-                    status,
-                    at: row.get(13)?,
-                    receipt_sequence,
-                    error: row.get(15)?,
-                })
-            },
-        )
-        .transpose()?
-        .map(Box::new);
     Ok(RoutineRun {
         id: row.get(0)?,
         routine_id: row.get(1)?,
@@ -830,8 +691,6 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineRun> {
                     error.into(),
                 )
             })?,
-        outcome,
-        delivery,
     })
 }
 

@@ -230,21 +230,10 @@ impl Runner {
         turn_id: &Arc<str>,
         expected_approval: Option<&str>,
     ) -> Result<ActiveRoute> {
-        let (submission, admission) = match received {
-            ReceivedSubmission::Submission {
-                submission,
-                admission,
-            } => (*submission, admission),
-            ReceivedSubmission::Notification {
-                notification,
-                reply,
-            } => {
-                self.deferred_notifications.push_back((notification, reply));
-                return Ok(ActiveRoute::Continue {
-                    input_changed: false,
-                });
-            }
-        };
+        let ReceivedSubmission {
+            submission,
+            admission,
+        } = received;
         if matches!(submission.op, Op::Message { .. })
             && self.message_accepted(&submission.id).await?
         {

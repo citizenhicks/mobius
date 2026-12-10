@@ -309,11 +309,8 @@ impl GatewayHost {
                     Some("the gateway stopped before this run completed".into()),
                 ),
             };
-            let persistent_id = SessionId::new(crate::bots::conversation_session_id(&run.bot_id))?;
-            let latest_user_sequence = checkpoints
-                .latest_user_message_sequence(&persistent_id)
-                .await?;
-            bots.finish_recovered_run(&run.id, status, finished_at, message, latest_user_sequence)?;
+            bots.storage
+                .finish_run(&run.id, status, finished_at, message, None)?;
         }
         Ok(())
     }
@@ -425,137 +422,7 @@ impl GatewayHost {
                 );
             }
         }
-        self.dispatch_pending_notifications(&bots, &checkpoints)
-            .await?;
         Ok(())
-    }
-
-    async fn dispatch_pending_notifications(
-        &self,
-        bots: &Arc<BotStore>,
-        checkpoints: &Arc<dyn CheckpointStore>,
-    ) -> std::result::Result<(), Rejection> {
-        for pending in bots
-            .storage
-            .pending_notifications(Utc::now().timestamp(), 32)
-            .map_err(internal)?
-        {
-            let now = Utc::now().timestamp();
-            if let Some(reason) =
-                notification_suppression_reason(bots, checkpoints.as_ref(), &pending)
-                    .await
-                    .map_err(internal)?
-            {
-                bots.storage
-                    .suppress_pending_notification(
-                        &pending.delivery_id,
-                        &pending.run_id,
-                        reason,
-                        now,
-                    )
-                    .map_err(internal)?;
-                self.broadcast_routine_run_change(bots, &pending.routine_id, &pending.run_id);
-                continue;
-            }
-            let outcome = self
-                .deliver_routine_notification(bots, checkpoints, &pending)
-                .await;
-            let now = Utc::now().timestamp();
-            match outcome {
-                Ok(NotificationDeliveryOutcome::Delivered(sequence)) => {
-                    bots.storage
-                        .mark_notification_delivered(&pending.delivery_id, sequence, now)
-                        .map_err(internal)?;
-                }
-                Ok(NotificationDeliveryOutcome::Suppressed(reason)) => {
-                    bots.storage
-                        .suppress_pending_notification(
-                            &pending.delivery_id,
-                            &pending.run_id,
-                            reason,
-                            now,
-                        )
-                        .map_err(internal)?;
-                }
-                Ok(NotificationDeliveryOutcome::AlreadyHandled) => {}
-                Err(error) => {
-                    let retry = matches!(
-                        error.code,
-                        "session_limit"
-                            | "agent_busy"
-                            | "session_starting"
-                            | "session_busy"
-                            | "gateway_busy"
-                            | "agent_stopped"
-                            | "gateway_error"
-                            | "server_busy"
-                    );
-                    let retry_at = retry
-                        .then(|| {
-                            let age = now.saturating_sub(pending.created_at);
-                            (age < 3600).then(|| now + age.clamp(15, 300))
-                        })
-                        .flatten();
-                    bots.storage
-                        .mark_notification_failed(
-                            &pending.delivery_id,
-                            &error.message,
-                            retry_at,
-                            now,
-                        )
-                        .map_err(internal)?;
-                    if retry_at.is_none() {
-                        super::send_warning(&self.events, "routine_notification", error.message);
-                    }
-                }
-            }
-            self.broadcast_routine_run_change(bots, &pending.routine_id, &pending.run_id);
-        }
-        Ok(())
-    }
-
-    async fn deliver_routine_notification(
-        &self,
-        bots: &Arc<BotStore>,
-        checkpoints: &Arc<dyn CheckpointStore>,
-        pending: &crate::bots::PendingRoutineNotification,
-    ) -> std::result::Result<NotificationDeliveryOutcome, Rejection> {
-        let host = self.open_session(&pending.session_id).await?;
-        let preflight = {
-            let _guard = self.begin_mutation().await?;
-            if !bots
-                .storage
-                .notification_pending(&pending.delivery_id)
-                .map_err(internal)?
-            {
-                return Ok(NotificationDeliveryOutcome::AlreadyHandled);
-            }
-            notification_suppression_reason(bots, checkpoints.as_ref(), pending)
-                .await
-                .map_err(internal)?
-        };
-        if let Some(reason) = preflight {
-            return Ok(NotificationDeliveryOutcome::Suppressed(reason));
-        }
-        let body = crate::bots::format_notification_text(&pending.text, &pending.evidence);
-        let sequence = host
-            .append_notification(
-                Arc::clone(&pending.bot_id),
-                Arc::clone(&pending.delivery_id),
-                body,
-            )
-            .await?;
-        Ok(NotificationDeliveryOutcome::Delivered(sequence))
-    }
-
-    fn broadcast_routine_run_change(&self, bots: &BotStore, routine_id: &str, run_id: &str) {
-        if let Ok(routine) = bots.routine_record(routine_id, Utc::now().timestamp()) {
-            let change = match bots.run(run_id) {
-                Ok(run) => RoutineChange::Ran { routine, run },
-                Err(_) => RoutineChange::Saved { routine },
-            };
-            super::send_event(&self.events, ServerMessage::RoutineChanged { change });
-        }
     }
 
     pub(super) async fn deliver_report(
@@ -1145,36 +1012,6 @@ pub(super) fn command_pending(
     } else {
         Ok(true)
     }
-}
-
-enum NotificationDeliveryOutcome {
-    Delivered(u64),
-    Suppressed(&'static str),
-    AlreadyHandled,
-}
-
-async fn notification_suppression_reason(
-    bots: &BotStore,
-    checkpoints: &dyn CheckpointStore,
-    pending: &crate::bots::PendingRoutineNotification,
-) -> Result<Option<&'static str>> {
-    let Ok(routine) = bots.routine(&pending.routine_id) else {
-        return Ok(Some("routine was deleted before delivery"));
-    };
-    if !routine.enabled || bots.storage.routine_policy(&pending.routine_id)?.is_none() {
-        return Ok(Some(
-            "routine was paused or its completion policy was removed before delivery",
-        ));
-    }
-    let latest_user_sequence = checkpoints
-        .latest_user_message_sequence(&pending.session_id)
-        .await?;
-    if latest_user_sequence > pending.baseline_chat_sequence {
-        return Ok(Some(
-            "the conversation moved on while this check was running",
-        ));
-    }
-    Ok(None)
 }
 
 #[cfg(test)]

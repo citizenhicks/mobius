@@ -15,6 +15,8 @@ pub(in crate::ui) struct BotsUi {
     pub(super) pending: BTreeMap<Arc<str>, Pending>,
     pub(super) watch_form: Option<WeakEntity<routine_form::RoutineForm>>,
     pub(super) watch_history: Option<WatchHistory>,
+    /// Whether this connection has listed the routines yet.
+    pub(super) routines_loaded: bool,
     /// How many rows a "Show more" list shows, by list key.
     pub(super) shown: BTreeMap<SharedString, usize>,
 }
@@ -24,6 +26,8 @@ pub(super) struct WatchHistory {
     pub(super) connected: bool,
     pub(super) secret_source: ReceiverSecretSource,
     pub(super) deliveries: Vec<WatchDelivery>,
+    /// A secret the gateway just generated, for copying; it shows one once.
+    pub(super) secret: Option<Arc<str>>,
 }
 
 /// A gateway request whose answer changes what a Bots page shows.
@@ -33,7 +37,8 @@ pub(in crate::ui) enum Pending {
     /// A new Bot, with the Bots known when it was requested.
     Create(BTreeSet<Arc<str>>),
     Routine,
-    GeneratedWatchSecret,
+    /// A saved watch's replacement secret.
+    WatchSecret,
     SaveRoutine(WeakEntity<routine_form::RoutineForm>),
     PrepareWatch(WeakEntity<routine_form::RoutineForm>, Arc<str>, String),
     WatchStatus(WeakEntity<routine_form::RoutineForm>, bool),
@@ -86,6 +91,7 @@ impl BotsUi {
     pub(in crate::ui) fn disconnect(&mut self, cx: &mut App) {
         self.watch_form = None;
         self.watch_history = None;
+        self.routines_loaded = false;
         for pending in std::mem::take(&mut self.pending).into_values() {
             self.abandon(pending, cx);
         }
@@ -143,6 +149,7 @@ mod tests {
             });
             let inputs = Inputs {
                 event: cx.new(|cx| InputState::new(window, cx)),
+                secret: cx.new(|cx| InputState::new(window, cx)),
                 instructions,
                 zone,
                 at: Entity::clone(&input),

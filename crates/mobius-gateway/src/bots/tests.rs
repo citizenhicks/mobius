@@ -114,11 +114,11 @@ fn editing_the_answer_destination_cancels_the_unadmitted_trigger() {
     assert_eq!(pending.len(), 1);
     let record = store.routine_record(&routine.id, now).unwrap();
     let definition = RoutineDefinition {
+        completion_policy: None,
         answer_in: crate::wire::RoutineDestination::Bot,
         workspace: record.workspace,
         instructions: record.instructions,
         bindings: record.bindings,
-        completion_policy: None,
     };
     store
         .update_routine(
@@ -130,6 +130,53 @@ fn editing_the_answer_destination_cancels_the_unadmitted_trigger() {
         )
         .unwrap();
     assert!(store.storage.pending_actions(now, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_private_check_reports_its_notice_to_the_bot_chat_and_nothing_when_silent() {
+    let now = Utc::now().timestamp();
+    let (_root, store, _, routine) = scheduled_fixture(
+        "notice",
+        "Watch the inbox",
+        RoutineSchedule::once(now + 3600),
+    );
+    let record = store.routine_record(&routine.id, now).unwrap();
+    let definition = RoutineDefinition {
+        completion_policy: Some(crate::wire::RoutineCompletionPolicy::NotifyPersistentChat {
+            recipe: Some("proactive_agent".into()),
+        }),
+        answer_in: record.answer_in,
+        workspace: record.workspace,
+        instructions: record.instructions,
+        bindings: record.bindings,
+    };
+    let workspace = CanonicalWorkspace::for_test(&definition.workspace);
+    store
+        .update_routine(&routine.id, &definition, workspace, None, None)
+        .unwrap();
+    assert!(
+        store
+            .routine_input(&routine.id)
+            .unwrap()
+            .1
+            .contains("SILENT")
+    );
+    for (answer, reports) in [("SILENT", 0), ("Rent is due Friday.", 1)] {
+        let BeginRun::Started(run) = store.begin_run(&routine.id).unwrap() else {
+            panic!("run did not start");
+        };
+        let notice = store.run_notice(run.id(), Some(answer)).unwrap();
+        store
+            .finish_run(run, RoutineRunStatus::Succeeded, notice, None)
+            .unwrap();
+        let pending = store.storage.pending_actions(now + 10, 10).unwrap();
+        assert_eq!(pending.len(), reports);
+        assert!(pending.iter().all(|pending| matches!(
+            &pending.action,
+            crate::wire::BotAction::Report { instruction, session_id: None, .. }
+                if instruction.ends_with(answer)
+        )));
+    }
 }
 
 #[test]
@@ -507,6 +554,7 @@ fn persisted_routine_paths_must_stay_in_the_private_directory() {
     let mut state = BotState::default();
     state.bots.push(StoredBot::from(&bot));
     state.routines.push(StoredRoutine {
+        completion_policy: None,
         answer_in: crate::wire::RoutineDestination::Run,
         id: Uuid::new_v4().to_string().into(),
         bot_id: bot.id,

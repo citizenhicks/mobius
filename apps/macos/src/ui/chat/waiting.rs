@@ -71,6 +71,12 @@ impl Workspace {
         }));
     }
 
+    /// Whether the line draws: it appeared, and the chat is waiting now. Only a server
+    /// message clears the flag, so a gap that ended some other way must not keep the line.
+    pub(super) fn shows_waiting(&self) -> bool {
+        self.chat_ui.waiting.is_some() && self.is_waiting()
+    }
+
     /// The current turn's reasoning title, if it has one.
     fn turn_reasoning_title(&self) -> Option<String> {
         let turn = self
@@ -98,7 +104,9 @@ impl Workspace {
 
     /// The shimmering line: the turn's reasoning title, or "thinking" until there is one.
     pub(in crate::ui) fn waiting_phrase(&self) -> Option<AnyElement> {
-        self.chat_ui.waiting.as_ref()?;
+        if !self.shows_waiting() {
+            return None;
+        }
         let text = self
             .turn_reasoning_title()
             .unwrap_or_else(|| "thinking".into());

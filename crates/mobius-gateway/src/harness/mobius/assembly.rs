@@ -319,7 +319,6 @@ pub(crate) async fn assemble(
     prepared: Arc<PreparedBot>,
     live_chats: Arc<dyn LiveChats>,
     host_access: crate::host::HostAccess,
-    bots: Arc<crate::bots::BotStore>,
 ) -> Result<BuiltAgent> {
     let (workspace_path, execution, telemetry, tls, private_desktop_dirs) = {
         let config = crate::config::lock(&gateway)?;
@@ -469,12 +468,6 @@ pub(crate) async fn assemble(
                 Arc::clone(&prepared.bot.id),
                 host_access,
             ),
-        ));
-    } else if !chat.catalog_visible
-        && let Some(snapshot) = bots.storage.run_policy_for_session(&session_id)?
-    {
-        entries.push(Arc::new(
-            crate::harness::mobius::routine_completion::RoutineCompletion::new(snapshot, bots),
         ));
     }
     let system_prompt = prepared.instructions();

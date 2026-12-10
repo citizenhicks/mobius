@@ -26,7 +26,6 @@ use super::ExecutionPageRequest;
 use super::ExecutionRecord;
 use super::ExecutionStats;
 use super::JournalEvent;
-use super::NotificationCommit;
 use super::SessionCursor;
 use super::SessionPage;
 use super::SessionPageRequest;
@@ -519,113 +518,6 @@ impl CheckpointStore for SqliteCheckpoint {
             let record = store_event(&transaction, &session_id, event, None)?;
             transaction.commit()?;
             Ok(record)
-        }))
-    }
-
-    fn save_assistant_notification(
-        &self,
-        checkpoint: ValidatedCheckpoint,
-        transcript_delta: Vec<Arc<Value>>,
-        delivery_id: Arc<str>,
-        event: TimestampedEvent,
-    ) -> BoxFuture<'_, Result<NotificationCommit>> {
-        Box::pin(self.write(move |connection, cache| {
-            let sequence = i64::try_from(checkpoint.sequence).map_err(|error| {
-                Error::Checkpoint(format!(
-                    "checkpoint sequence exceeds SQLite INTEGER: {error}"
-                ))
-            })?;
-            let checkpoint_json = serde_json::to_string(&Header(&checkpoint))?;
-            let session_context_json = serde_json::to_string(&checkpoint.session_context)?;
-            let execution_stats_json = serde_json::to_string(&checkpoint.execution_stats)?;
-            let transcript_json = (!transcript_delta.is_empty())
-                .then(|| serde_json::to_string(&transcript_delta))
-                .transpose()?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let already_delivered: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM message_receipts WHERE session_id = ?1 AND submission_id = ?2)",
-                params![checkpoint.session_id, delivery_id],
-                |row| row.get(0),
-            )?;
-            if already_delivered {
-                let existing = transaction
-                    .query_row(
-                        "SELECT sequence FROM event_journal
-                         WHERE session_id = ?1 AND event_kind = 'assistant_message' AND model_step_id = ?2
-                         ORDER BY sequence DESC LIMIT 1",
-                        params![checkpoint.session_id, delivery_id],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .optional()?
-                    .unwrap_or(0);
-                let sequence = u64::try_from(existing).map_err(|error| {
-                    Error::Checkpoint(format!("event journal sequence became negative: {error}"))
-                })?;
-                return Ok(NotificationCommit::AlreadyDelivered { sequence });
-            }
-            let data_version =
-                transaction.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
-            let (context_start, context_rewritten) = prepare_append(
-                &transaction,
-                &checkpoint,
-                cache.get(&checkpoint.session_id),
-                data_version,
-            )?;
-            let receipted = cache
-                .get(&checkpoint.session_id)
-                .and_then(|cache| cache.durable_receipts(data_version));
-            store_checkpoint(
-                &transaction,
-                &checkpoint,
-                sequence,
-                receipted,
-                SerializedCheckpoint {
-                    checkpoint: &checkpoint_json,
-                    session_context: &session_context_json,
-                    execution_stats: &execution_stats_json,
-                    transcript: transcript_json.as_deref(),
-                    execution: None,
-                },
-            )?;
-            append_context(&transaction, &checkpoint, context_start)?;
-            transaction
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO message_receipts (session_id, submission_id) VALUES (?1, ?2)",
-                )?
-                .execute(params![checkpoint.session_id, delivery_id])?;
-            let record = store_event(
-                &transaction,
-                &checkpoint.session_id,
-                event,
-                Some((sequence, &transcript_delta)),
-            )?;
-            if context_rewritten {
-                reclaim_pages(&transaction)?;
-            }
-            transaction.commit()?;
-            ContextCache::record(cache, &checkpoint, data_version);
-            ContextCache::record_receipts(cache, &checkpoint);
-            Ok(NotificationCommit::Committed(Box::new(record)))
-        }))
-    }
-
-    fn latest_user_message_sequence<'a>(
-        &'a self,
-        session_id: &'a SessionId,
-    ) -> BoxFuture<'a, Result<u64>> {
-        let session_id = session_id.share();
-        Box::pin(self.run(move |connection, _cache| {
-            let latest: i64 = connection.query_row(
-                "SELECT COALESCE(MAX(sequence), 0) FROM event_journal
-                 WHERE session_id = ?1 AND event_kind = 'message'
-                   AND json_extract(event_json, '$.event.msg.author.type') = 'user'",
-                [&session_id],
-                |row| row.get(0),
-            )?;
-            u64::try_from(latest).map_err(|error| {
-                Error::Checkpoint(format!("event journal sequence became negative: {error}"))
-            })
         }))
     }
 
