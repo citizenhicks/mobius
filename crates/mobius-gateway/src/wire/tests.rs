@@ -14,6 +14,7 @@ impl RoutineDefinition {
         ends_at: Option<i64>,
     ) -> Self {
         Self {
+            completion_policy: None,
             answer_in: RoutineDestination::Run,
             workspace: workspace.to_path_buf(),
             instructions: instructions.into(),

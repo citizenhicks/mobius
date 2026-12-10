@@ -503,6 +503,16 @@ pub fn select_button(
     glyph: Option<Icon>,
     cx: &App,
 ) -> Button {
+    tinted_select_button(id, label, glyph, None, cx)
+}
+
+fn tinted_select_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: Option<Icon>,
+    tint: Option<Hsla>,
+    cx: &App,
+) -> Button {
     let label = label.into();
     Button::new(id)
         .with_size(Size::Small)
@@ -515,6 +525,7 @@ pub fn select_button(
                 .items_center()
                 .gap(space::S)
                 .typography(Type::Body)
+                .when_some(tint, Styled::text_color)
                 .children(glyph.map(|glyph| glyph.size(glyph::INLINE)))
                 .child(label)
                 .child(chevron(false, &palette(cx))),
@@ -541,6 +552,23 @@ pub struct MenuSelect {
     button: Button,
     items: Vec<MenuChoice>,
     disabled: bool,
+}
+
+/// A `menu_select` that heads its card: no well, and its value in `tint`.
+pub fn heading_menu(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    items: Vec<MenuChoice>,
+    tint: Hsla,
+    cx: &App,
+) -> MenuSelect {
+    MenuSelect {
+        button: tinted_select_button(id, label, None, Some(tint), cx)
+            .ghost()
+            .px(space::S),
+        items,
+        disabled: false,
+    }
 }
 
 impl Disableable for MenuSelect {

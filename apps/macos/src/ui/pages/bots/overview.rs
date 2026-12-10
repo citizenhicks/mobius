@@ -1,16 +1,19 @@
-//! A Bot's overview: face, description, routines, run history, chats and configuration.
+//! A Bot's overview: its face, settings, automations and capabilities, then its chats and runs.
 
 use super::menu::more_menu;
+use super::routines::{LOADING_CAPABILITIES, LOADING_SETTINGS};
 use super::settings::AgentScope;
 use crate::ui::Workspace;
 use crate::ui::navigation::Section as Rail;
 use crate::ui::primitives::{
-    BotMood, EmptyState, Group, Leading, Page, PageHeader, Row, Section, ago, button, face,
-    lively_face, page, single_line, toolbar_button,
+    BotMood, CardGrid, EmptyState, Group, Leading, Page, PageHeader, Row, Section, ago, button,
+    face, lively_face, page, single_line, text_tooltip, toolbar_button,
 };
 use crate::ui::router::{AgentSection, PageTab};
+use crate::ui::runtime::Link;
 use crate::ui::theme::Accent;
-use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Window};
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Role, SharedString, Window, div};
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
 use mobius_gateway::wire::{BotRecord, SessionActivityState};
@@ -28,6 +31,9 @@ impl Workspace {
         let first = self.first_bot_id();
         if let Some(id) = first {
             return self.render_bot(&id, window, cx);
+        }
+        if self.catalog_loading() {
+            return Self::loading_bot();
         }
         let create = button("create-first-bot", "New bot")
             .primary()
@@ -50,24 +56,40 @@ impl Workspace {
         let scope = AgentScope::Bot(id.into());
         self.ensure_draft(&scope, window, cx);
         let Some(bot) = self.client.state.bot(id) else {
+            if self.catalog_loading() {
+                return Self::loading_bot();
+            }
             return page("bot", PageHeader::new("Bot unavailable")).child(
                 EmptyState::new("bot.face", "Bot unavailable")
                     .detail("This bot is no longer available."),
             );
         };
-        page(
-            SharedString::from(format!("bot:{id}")),
-            self.bot_header(bot, window, cx),
-        )
-        .child(
-            Section::new("Description").child(
-                Group::new().child(Row::new("bot-description", Arc::clone(&bot.description))),
-            ),
-        )
-        .child(self.routines_section(bot, cx))
-        .child(self.runs_section(id, cx))
-        .child(self.chats_section(bot, cx))
-        .children(self.configuration_sections(bot, &scope, cx))
+        let header = self.bot_header(bot, window, cx);
+        let mut configuration = self.configuration_sections(bot, &scope, cx);
+        let settings = configuration.next();
+        page(SharedString::from(format!("bot:{id}")), header)
+            .children(settings)
+            .child(self.automations_section(bot, cx))
+            .children(configuration)
+            .child(self.history_section(bot, cx))
+    }
+
+    /// Whether the gateway has yet to say which Bots it has.
+    fn catalog_loading(&self) -> bool {
+        self.client.state.gateway.is_none() && !matches!(self.client.link, Link::Failed(_))
+    }
+
+    /// A Bot's page before its Bot arrives: placeholder cards in the final layout.
+    fn loading_bot() -> Page {
+        let section =
+            |title: &'static str, cards| Section::new(title).child(CardGrid::new().loading(cards));
+        page("bot-loading", PageHeader::new("Bots"))
+            .child(section("Settings", LOADING_SETTINGS))
+            .child(section("Automations", LOADING_SETTINGS / 2))
+            .child(section(
+                AgentSection::Capabilities.label(),
+                LOADING_CAPABILITIES,
+            ))
     }
 
     /// Thinking while one of its chats runs, watching while one waits for approval.
@@ -111,6 +133,19 @@ impl Workspace {
             Some(reason) => format!("@{} · {reason}", bot.handle),
             None => format!("@{}", bot.handle),
         };
+        // The face is the way into the Bot's own conversation.
+        let chat = bot.conversation_session_id.share();
+        let label = SharedString::from(format!("Chat with {}", bot.name));
+        let face = div()
+            .id("bot-header-chat")
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(SharedString::clone(&label))
+            .tooltip(text_tooltip(label))
+            .child(face)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_page(PageTab::Chat(chat.share()), window, cx);
+            }));
         PageHeader::new(Arc::clone(&bot.name))
             .leading(face)
             .subtitle(subtitle)
@@ -127,7 +162,7 @@ impl Workspace {
         })
     }
 
-    /// The draft's status and Save, then More (Rename…, Delete Bot…), Edit, New routine
+    /// The draft's status and Save, then New automation, More (Rename…, Delete Bot…), Edit
     /// and New chat.
     pub(in crate::ui) fn bot_page_actions(&self, id: &str, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(bot) = self.client.state.bot(id) else {
@@ -135,29 +170,26 @@ impl Workspace {
         };
         // This release offers run actions only for the möbius harness.
         let ready = self.client.link.is_ready() && self.harness_available(bot.harness);
-        let (chat, edit, routine) = (
-            Arc::clone(&bot.id),
-            Arc::clone(&bot.id),
-            Arc::clone(&bot.id),
-        );
+        let (chat, edit) = (Arc::clone(&bot.id), Arc::clone(&bot.id));
         let more = more_menu(
             toolbar_button("bot-more", "More", "hi.dotsThree", cx),
             self.bot_manage_actions(bot),
             cx,
         );
+        let add = toolbar_button("bot-new-automation", "New automation", "hi.plus", cx);
         let mut actions = self.agent_status_actions(&AgentScope::Bot(Arc::clone(&bot.id)), cx);
         actions.extend([
+            // A disabled button would still open its menu.
+            if ready {
+                more_menu(add, Self::new_automation_actions(bot), cx)
+            } else {
+                add.disabled(true).into_any_element()
+            },
             more,
             toolbar_button("bot-edit", "Edit bot", "hi.slidersHorizontal", cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let page = PageTab::BotSettings(Arc::clone(&edit), AgentSection::Identity);
                     this.open_page(page, window, cx);
-                }))
-                .into_any_element(),
-            toolbar_button("new-routine", "New automation", "hi.plus", cx)
-                .disabled(!ready)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.routine_dialog(Arc::clone(&routine), None, window, cx);
                 }))
                 .into_any_element(),
             toolbar_button("bot-new-chat", "New chat", "hi.notePencil", cx)
@@ -170,8 +202,19 @@ impl Workspace {
         actions
     }
 
+    /// What the Bot has done, under one heading: its conversations, then its automations' runs.
+    fn history_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
+        let groups = [self.chats_group(bot, cx), self.runs_group(&bot.id, cx)];
+        let mut groups = groups.into_iter().flatten().peekable();
+        let section = Section::new("History");
+        if groups.peek().is_none() {
+            return section.child(Group::new().child(Row::empty("no-history", "No history yet.")));
+        }
+        section.children(groups)
+    }
+
     /// The Bot's chats, most recent first; each row opens its chat.
-    fn chats_section(&self, bot: &BotRecord, cx: &Context<Self>) -> Section {
+    fn chats_group(&self, bot: &BotRecord, cx: &Context<Self>) -> Option<Group> {
         let mut chats: Vec<_> = self
             .client
             .state
@@ -182,10 +225,10 @@ impl Workspace {
         chats.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         let key = format!("chats:{}", bot.id);
         let shown = self.shown(&key, CHATS_PAGE);
-        let mut group = Group::new();
         if chats.is_empty() {
-            group = group.child(Row::empty("no-chats", "No chats yet."));
+            return None;
         }
+        let mut group = Group::new();
         for session in chats.iter().take(shown) {
             let id = session.session_id.share();
             let title = single_line(&crate::ui::navigation::session_title(session));
@@ -202,7 +245,7 @@ impl Workspace {
         if chats.len() > shown {
             group = group.child(Self::show_more(key, CHATS_PAGE, cx));
         }
-        Section::new("Conversations").child(group)
+        Some(group)
     }
 
     pub(in crate::ui) fn bot_settings_page(
@@ -226,7 +269,7 @@ impl Workspace {
         scope: &AgentScope,
         cx: &Context<Self>,
     ) -> impl Iterator<Item = Section> {
-        let configuration = Section::new("Configuration").child(self.agent_cards(
+        let configuration = Section::new("Settings").child(self.agent_cards(
             scope,
             AgentSection::for_harness(bot.harness),
             bot.config.config.mobius().map(Arc::as_ref),

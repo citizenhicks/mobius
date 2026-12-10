@@ -872,6 +872,7 @@ async fn dispatch_message(
         | ClientMessage::GetWatchSetup { .. }
         | ClientMessage::TestWatchSetup { .. }
         | ClientMessage::ConnectWatch { .. }
+        | ClientMessage::SetWatchEvents { .. }
         | ClientMessage::DisconnectWatch { .. } => {
             return dispatch_watch(writer, message, client, connection.view).await;
         }
@@ -2097,6 +2098,7 @@ async fn dispatch_watch(
                     routine_id,
                     connected: history.connected,
                     secret_source: history.secret_source,
+                    events: history.events,
                     deliveries: history.deliveries,
                 }
             })
@@ -2194,6 +2196,20 @@ async fn dispatch_watch(
             routine_id,
             secret,
         } => connect_watch(writer, request_id, routine_id, secret, client).await,
+        ClientMessage::SetWatchEvents {
+            request_id,
+            routine_id,
+            events,
+        } => {
+            write_result(
+                writer,
+                request_id,
+                bots.storage
+                    .set_watch_events(&routine_id, events)
+                    .map_err(invalid_routine),
+            )
+            .await
+        }
         ClientMessage::DisconnectWatch {
             request_id,
             routine_id,
@@ -2207,7 +2223,7 @@ async fn dispatch_watch(
             )
             .await
         }
-        _ => unreachable!("non-automation message routed to dispatch_automation"),
+        _ => unreachable!("non-watch message routed to dispatch_watch"),
     }
 }
 

@@ -596,7 +596,7 @@ impl Workspace {
         }
         let projected = &self.chat_ui.rows;
         self.chat_ui.running_row = self.live_worked_row();
-        let standalone = self.chat_ui.running_row.is_none() && self.chat_ui.waiting.is_some();
+        let standalone = self.chat_ui.running_row.is_none() && self.shows_waiting();
         // The list's items, oldest first: the projected rows, the waiting line, held
         // capability widgets and messages still on their way.
         let mut tail_ids = Vec::new();

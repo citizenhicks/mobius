@@ -90,9 +90,15 @@ impl HostState {
             {
                 status = RoutineRunStatus::Cancelled;
             }
-            let (message, class) = failure.map_or((None, None), |failure| {
-                (Some(failure.message), failure.class)
-            });
+            let (message, class) = match failure {
+                Some(failure) => (Some(failure.message), failure.class),
+                None if status == RoutineRunStatus::Succeeded => (
+                    self.bots
+                        .run_notice(active.run.id(), self.last_assistant_text.as_deref())?,
+                    None,
+                ),
+                None => (None, None),
+            };
             self.bots.finish_run(active.run, status, message, class)?;
         }
         if let Some(activity) = next_activity {

@@ -140,6 +140,7 @@ pub(super) async fn gateway_ready(
         gateway_version: env!("CARGO_PKG_VERSION").into(),
         computer_view: state.computer_view,
         watch_presets: Arc::default(),
+        automation_recipes: Vec::new(),
         machine_name: local_machine_name().map_err(internal)?,
         bots,
         sessions,

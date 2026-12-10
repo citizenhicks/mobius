@@ -707,6 +707,7 @@ async fn paired_watch_setup_receives_each_source_before_arming() {
 
 fn local_watch_definition(workspace: &Path, bot_id: &Arc<str>, name: &str) -> RoutineDefinition {
     RoutineDefinition {
+        completion_policy: None,
         answer_in: RoutineDestination::Bot,
         workspace: workspace.to_owned(),
         instructions: "Report the script outcome".into(),

@@ -25,7 +25,7 @@ use mobius_gateway::wire::ActivityCounts;
 use mobius_gateway::wire::{TranscriptItemContent, TranscriptRow};
 
 /// A disclosure summary row: glyph, one line of muted text and a trailing mark.
-fn summary_row(
+pub(super) fn summary_row(
     glyph: impl IntoElement,
     text: impl IntoElement,
     trailing: AnyElement,
@@ -60,7 +60,7 @@ impl Workspace {
     }
 
     /// A native keyboard-accessible disclosure trigger; resource actions remain siblings.
-    fn disclosure_button(
+    pub(super) fn disclosure_button(
         &self,
         button_id: SharedString,
         id: &str,
@@ -92,12 +92,12 @@ impl Workspace {
     }
 
     /// Whether a disclosure's body shows: expanded, or still closing.
-    fn disclosure_shows(&self, id: &str) -> bool {
+    pub(super) fn disclosure_shows(&self, id: &str) -> bool {
         self.expanded.contains(id) || motion::visible(&format!("{id}:body"))
     }
 
     /// A header over a body that opens and closes to its measured height, fading with it.
-    fn disclosure(
+    pub(super) fn disclosure(
         &self,
         id: &str,
         header: impl IntoElement,
@@ -748,7 +748,7 @@ fn event_glyph(block: &FrontendBlock) -> &'static str {
 }
 
 /// Tool output: code type in a control card, scrolling past 320 points.
-fn output_body(id: &str, text: String, p: &Palette) -> AnyElement {
+pub(super) fn output_body(id: &str, text: String, p: &Palette) -> AnyElement {
     div()
         .id(SharedString::from(format!("{id}:output")))
         .max_h(height::LIST_MAX)

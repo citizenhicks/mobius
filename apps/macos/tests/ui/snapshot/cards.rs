@@ -308,6 +308,7 @@ pub(in crate::ui) fn variants(cx: &App) -> Page {
     let switch = |on: bool| CardSwitch::new(on, |_, _, _| {});
     let grid = CardGrid::new()
         .card(card("plain", "Plain", "hi.paintBoard"))
+        .card(card("accent", "Accent", "hi.plus").accent())
         .card(card("subtext", "Subtext", "hi.info").detail(subtext("v0.17.22")))
         .card(
             card("dot", "Dot and subtext", "hi.cellTower")
@@ -369,4 +370,5 @@ pub(in crate::ui) fn variants(cx: &App) -> Page {
         PageHeader::new("Cards").subtitle("Every variant of the card"),
     )
     .child(grid)
+    .child(CardGrid::new().loading(3))
 }

@@ -32,8 +32,11 @@ impl Workspace {
             .is_some_and(|gateway| gateway.harnesses.iter().any(|harness| harness.kind == kind))
     }
 
+    /// Nothing is reported until a connected gateway has said what it runs.
     pub(in crate::ui) fn harness_unavailable(&self, kind: HarnessKind) -> Option<String> {
-        (!self.harness_available(kind))
+        let gateway = self.client.state.gateway.as_ref()?;
+        let known = self.client.link.is_ready() && !gateway.harnesses.is_empty();
+        (known && !self.harness_available(kind))
             .then(|| format!("{} isn’t available on this gateway", name(kind)))
     }
 }

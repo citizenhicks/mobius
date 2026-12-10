@@ -615,6 +615,25 @@ pub(super) fn record_run(tx: &Transaction<'_>, run: &RoutineRun) -> Result<()> {
         cause.as_ref(),
     )?;
     record_event(tx, &event, None)?;
+    // Only a private check with a completion policy succeeds with a message: its notice.
+    if let (RoutineRunStatus::Succeeded, Some(notice)) = (run.status, &run.message) {
+        let action = crate::wire::BotAction::Report {
+            instruction: format!("{}\n\n{notice}", super::recipes::NOTICE_INSTRUCTION),
+            session_id: None,
+            delivery: None,
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO hook_outbox(id,event_id,binding_id,bot_id,action_json,retry_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                stable_id("routine-notice", &event.id, &run.routine_id),
+                event.id,
+                run.routine_id,
+                run.bot_id,
+                serde_json::to_string(&action)?,
+                event.occurred_at
+            ],
+        )?;
+    }
     Ok(())
 }
 

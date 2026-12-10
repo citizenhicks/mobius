@@ -9,15 +9,16 @@ use serde::Serialize;
 use super::{Arc, AsyncWrite, BTreeMap, BTreeSet, Result, ServerFrame, ServerMessage, write_frame};
 use crate::host::SessionCatalogUpdate;
 use crate::wire::{
-    AgentCatalog, BackgroundApproval, BotRecord, CatalogHint, ComputerView, HarnessDescriptor,
-    ProviderInstance, ProviderStatus, READY_SECTIONS, ReadyPayload, ReadySection, ReceiverPreset,
-    SessionRecord, SessionSlot, content_revision,
+    AgentCatalog, AutomationRecipe, BackgroundApproval, BotRecord, CatalogHint, ComputerView,
+    HarnessDescriptor, ProviderInstance, ProviderStatus, READY_SECTIONS, ReadyPayload,
+    ReadySection, ReceiverPreset, SessionRecord, SessionSlot, content_revision,
 };
 use mobius::protocol::SessionFileLimits;
 
 pub(super) struct ClientView {
     pub(super) desktop_transport: bool,
     pub(super) watch_presets: &'static [ReceiverPreset],
+    pub(super) automation_recipes: Vec<AutomationRecipe>,
     pub(super) watch_setup: Option<Arc<str>>,
     pub(super) local: bool,
     pub(super) client: crate::wire::ClientCapabilities,
@@ -53,6 +54,7 @@ impl ClientView {
             desktop_transport: false,
             watch_setup: None,
             watch_presets: &[],
+            automation_recipes: Vec::new(),
             local: false,
             client: crate::wire::ClientCapabilities::default(),
             skip,
@@ -104,6 +106,7 @@ impl ClientView {
                 viewable,
                 &empty_catalog,
                 self.watch_presets,
+                &self.automation_recipes,
             ),
         );
         write_frame(writer, &encoded).await?;
@@ -299,6 +302,8 @@ struct CatalogPayload<'frame> {
     machine_name: &'frame str,
     computer_view: ComputerView,
     watch_presets: &'frame [ReceiverPreset],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    automation_recipes: &'frame [AutomationRecipe],
     bots: &'frame [BotRecord],
     sessions: &'frame [SessionRecord],
     background_approvals: &'frame [Arc<BackgroundApproval>],
@@ -319,12 +324,14 @@ impl<'frame> CatalogPayload<'frame> {
         viewable: bool,
         empty_catalog: &'frame AgentCatalog,
         watch_presets: &'frame [ReceiverPreset],
+        automation_recipes: &'frame [AutomationRecipe],
     ) -> Self {
         let sent = |section| !omitted.contains(&section);
         let config = sent(ReadySection::Config);
         Self {
             gateway_version: &payload.gateway_version,
             watch_presets,
+            automation_recipes,
             machine_name: &payload.machine_name,
             computer_view: if viewable {
                 payload.computer_view

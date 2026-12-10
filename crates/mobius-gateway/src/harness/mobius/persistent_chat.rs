@@ -248,6 +248,7 @@ impl Tool for RoutineTool {
                         workspace: args.workspace.unwrap_or_default(),
                         instructions: args.instructions,
                         bindings: args.bindings,
+                        completion_policy: None,
                     };
                     serde_json::to_value(
                         host.create_routine(&self.bot_id, &definition, None)

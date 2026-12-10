@@ -35,7 +35,7 @@ pub(super) struct A11yEntry {
 /// order, after the path of the focused node.
 pub(super) fn a11y_snapshot(window: &Window) -> (String, Vec<A11yEntry>) {
     let tree = crate::fast::a11y::last_tree(window).expect("accessibility is active");
-    let nodes: collections::FxHashMap<NodeId, &accesskit::Node> =
+    let nodes: gpui_util::collections::FxHashMap<NodeId, &accesskit::Node> =
         tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
     assert_eq!(nodes.len(), tree.nodes.len(), "a node id twice in the tree");
     let mut entries = Vec::new();
@@ -770,6 +770,40 @@ fn a11y_click_reaches_only_the_visible_part_of_a_scrolled_node(cx: &mut TestAppC
         assert_eq!(*clicked.borrow(), ["row-1"]);
         click(window, cx, "header");
         assert_eq!(*clicked.borrow(), ["row-1", "header"]);
+    })
+    .unwrap();
+}
+
+/// A frame drawn after accessibility turns off without `Window::refresh` (as
+/// happens when an assistive-technology adapter clears its active flag from a
+/// background thread before the deactivation callback runs) must not reuse
+/// records from the active frame whose accessibility ranges cannot be copied.
+#[crate::test]
+fn turning_accessibility_off_builds_every_view(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, cx| ListView {
+        items: (0..3)
+            .map(|label| {
+                cx.new(|_| Item {
+                    label,
+                    placed: true,
+                })
+            })
+            .collect(),
+        focus: cx.focus_handle(),
+        title: 0,
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.set_a11y_active_for_tests(true);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        assert!(window.rendered_frame.retained.reused_any());
+
+        crate::fast::a11y::set_active_flag(&window.a11y, false);
+        window.draw(cx).clear(cx);
+        assert!(!window.rendered_frame.retained.reused_any());
+
+        window.draw(cx).clear(cx);
+        assert!(window.rendered_frame.retained.reused_any());
     })
     .unwrap();
 }

@@ -48,6 +48,10 @@ impl Workspace {
             ServerMessage::RoutineCreated { request_id, .. } => {
                 self.finish_request(request_id, None, window, cx);
             }
+            ServerMessage::Routines { .. } => {
+                self.bots.routines_loaded = true;
+                cx.notify();
+            }
             ServerMessage::RoutineChanged { .. } | ServerMessage::Subscriptions { .. } => {
                 cx.notify();
             }
@@ -89,15 +93,24 @@ impl Workspace {
                 routine_id,
                 connected,
                 secret_source,
-                deliveries,
+                events,
+                ..
             } => {
                 if self.bots.pending.remove(request_id).is_some() {
+                    // A secret generated while this watch is open stays copyable.
+                    let secret = self
+                        .bots
+                        .watch_history
+                        .take()
+                        .filter(|held| held.routine == *routine_id)
+                        .and_then(|held| held.secret);
                     self.bots.watch_history = Some(super::bots_ui::WatchHistory {
                         routine: Arc::clone(routine_id),
                         connected: *connected,
                         secret_source: *secret_source,
-                        deliveries: deliveries.to_owned(),
+                        secret,
                     });
+                    self.load_saved_rules(routine_id, events, window, cx);
                     window.refresh();
                 }
             }
@@ -124,41 +137,56 @@ impl Workspace {
             }
             ServerMessage::WatchConnected {
                 request_id,
-                path,
+                routine_id,
                 secret,
                 ..
-            } => {
-                if let Some(Pending::ConfigureWatch(form, setup_id, preset_id)) =
-                    self.bots.pending.get(request_id)
-                {
-                    let preset_id = Arc::clone(preset_id);
-                    if let Some(form) = form.upgrade() {
-                        form.update(cx, |f, cx| {
-                            if let Some(s) = &mut f.watch_setup
-                                && s.id == *setup_id
-                            {
-                                s.secret = Some(Arc::from(secret.as_str()));
-                                s.configured_preset = Some(preset_id);
-                                s.configuring = false;
-                                s.received_at = None;
-                                s.sample = None;
-                                s.tested = false;
-                                cx.notify();
-                            }
-                        });
-                        window.refresh();
-                    }
-                } else if matches!(
-                    self.bots.pending.get(request_id),
-                    Some(Pending::GeneratedWatchSecret)
-                ) && let Some(public) = self.watch_public_address()
-                {
-                    Self::watch_credential_dialog(format!("{public}{path}"), secret, window, cx);
-                }
-                self.finish_request(request_id, None, window, cx);
-            }
+            } => self.watch_connected(request_id, routine_id, secret, window, cx),
             _ => {}
         }
+    }
+
+    /// A receiver took its secret: a draft's setup is paired, or a saved watch is connected.
+    fn watch_connected(
+        &mut self,
+        request_id: &Arc<str>,
+        routine_id: &Arc<str>,
+        secret: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Pending::ConfigureWatch(form, setup_id, preset_id)) =
+            self.bots.pending.get(request_id)
+        {
+            let preset_id = Arc::clone(preset_id);
+            if let Some(form) = form.upgrade() {
+                form.update(cx, |f, cx| {
+                    if let Some(s) = &mut f.watch_setup
+                        && s.id == *setup_id
+                    {
+                        s.secret = Some(Arc::from(secret));
+                        s.configured_preset = Some(preset_id);
+                        s.configuring = false;
+                        s.received_at = None;
+                        s.sample = None;
+                        s.tested = false;
+                        cx.notify();
+                    }
+                });
+                window.refresh();
+            }
+        } else if matches!(
+            self.bots.pending.get(request_id),
+            Some(Pending::WatchSecret)
+        ) && let Some(history) = &mut self.bots.watch_history
+            && history.routine == *routine_id
+        {
+            history.connected = true;
+            if history.secret_source == mobius_gateway::wire::ReceiverSecretSource::Generated {
+                history.secret = Some(Arc::from(secret));
+            }
+            window.refresh();
+        }
+        self.finish_request(request_id, None, window, cx);
     }
 
     fn finish_request(
@@ -212,7 +240,7 @@ impl Workspace {
                 }
             }
             Pending::WatchStatus(..)
-            | Pending::GeneratedWatchSecret
+            | Pending::WatchSecret
             | Pending::Routine
             | Pending::RunRoutine(_)
             | Pending::Create(_) => {}

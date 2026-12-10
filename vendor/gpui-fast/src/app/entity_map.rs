@@ -1,8 +1,10 @@
 // Modified by Longbridge for gpui-fast.
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
-use collections::FxHashSet;
 use derive_more::{Deref, DerefMut};
+#[cfg(any(test, gpui_leak_detection))]
+use gpui_util::collections::FxHashMap;
+use gpui_util::collections::FxHashSet;
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use slotmap::{KeyData, SecondaryMap, SlotMap};
 use std::{
@@ -23,8 +25,6 @@ use std::{
 
 use super::Context;
 use crate::util::atomic_incr_if_not_zero;
-#[cfg(any(test, gpui_leak_detection))]
-use collections::HashMap;
 
 slotmap::new_key_type! {
     /// A unique identifier for a entity across the application.
@@ -111,7 +111,7 @@ impl EntityMap {
                 #[cfg(any(test, gpui_leak_detection))]
                 leak_detector: LeakDetector {
                     next_handle_id: 0,
-                    entity_handles: HashMap::default(),
+                    entity_handles: FxHashMap::default(),
                 },
             })),
         }
@@ -581,6 +581,7 @@ impl<T: 'static> Entity<T> {
 
     /// Updates the entity referenced by this handle with the given function.
     #[inline]
+    #[track_caller]
     pub fn update<R, C: AppContext>(
         &self,
         cx: &mut C,
@@ -596,6 +597,7 @@ impl<T: 'static> Entity<T> {
     }
 
     /// Updates the entity referenced by this handle with the given function.
+    #[track_caller]
     pub fn write<C: AppContext>(&self, cx: &mut C, value: T) {
         self.update(cx, |entity, cx| {
             *entity = value;
@@ -887,6 +889,7 @@ impl<T: 'static> WeakEntity<T> {
     /// the referenced entity still exists. Returns an error if the entity has
     /// been released.
     #[inline(always)]
+    #[track_caller]
     pub fn update<C, R>(
         &self,
         cx: &mut C,
@@ -1047,7 +1050,7 @@ pub(crate) struct HandleId {
 #[cfg(any(test, gpui_leak_detection))]
 pub(crate) struct LeakDetector {
     next_handle_id: u64,
-    entity_handles: HashMap<EntityId, EntityLeakData>,
+    entity_handles: FxHashMap<EntityId, EntityLeakData>,
 }
 
 /// A snapshot of the set of alive entities at a point in time.
@@ -1059,12 +1062,12 @@ pub(crate) struct LeakDetector {
 #[derive(Default)]
 pub struct LeakDetectorSnapshot {
     #[cfg(any(test, gpui_leak_detection))]
-    entity_ids: collections::HashSet<EntityId>,
+    entity_ids: FxHashSet<EntityId>,
 }
 
 #[cfg(any(test, gpui_leak_detection))]
 struct EntityLeakData {
-    handles: HashMap<HandleId, Option<backtrace::Backtrace>>,
+    handles: FxHashMap<HandleId, Option<backtrace::Backtrace>>,
     type_name: &'static str,
 }
 
@@ -1087,7 +1090,7 @@ impl LeakDetector {
             .entity_handles
             .entry(entity_id)
             .or_insert_with(|| EntityLeakData {
-                handles: HashMap::default(),
+                handles: FxHashMap::default(),
                 type_name: type_name.unwrap_or("<unknown>"),
             });
         handles.handles.insert(
@@ -1302,7 +1305,7 @@ impl fmt::Debug for BacktraceFormatter {
 #[cfg(test)]
 mod test {
     use crate::EntityMap;
-    use collections::FxHashSet;
+    use gpui_util::collections::FxHashSet;
 
     struct TestEntity {
         pub i: i32,
