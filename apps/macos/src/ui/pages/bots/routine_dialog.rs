@@ -510,7 +510,11 @@ fn bar(editor: &Editor, cx: &App) -> Div {
                 (true, false) => "Edit schedule",
                 (false, false) => "New schedule",
             };
-            let mut actions = manage_actions(editor, cx);
+            let mut actions = match (&editor.routine, f.watch) {
+                (Some(routine), true) => super::watch::connection_status(editor, routine, cx),
+                _ => Vec::new(),
+            };
+            actions.extend(manage_actions(editor, cx));
             actions.push(save_action(editor, cx));
             (close(), title, actions)
         }

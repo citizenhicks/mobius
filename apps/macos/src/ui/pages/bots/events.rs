@@ -94,7 +94,7 @@ impl Workspace {
                 connected,
                 secret_source,
                 events,
-                deliveries,
+                ..
             } => {
                 if self.bots.pending.remove(request_id).is_some() {
                     // A secret generated while this watch is open stays copyable.
@@ -108,7 +108,6 @@ impl Workspace {
                         routine: Arc::clone(routine_id),
                         connected: *connected,
                         secret_source: *secret_source,
-                        deliveries: deliveries.to_owned(),
                         secret,
                     });
                     self.load_saved_rules(routine_id, events, window, cx);

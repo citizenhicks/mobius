@@ -4,7 +4,7 @@ use super::{AgentScope, routine_form, settings};
 use crate::ui::Workspace;
 use crate::ui::primitives::Row;
 use gpui::{App, Context, SharedString, WeakEntity};
-use mobius_gateway::wire::{ReceiverSecretSource, WatchDelivery};
+use mobius_gateway::wire::ReceiverSecretSource;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -25,7 +25,6 @@ pub(super) struct WatchHistory {
     pub(super) routine: Arc<str>,
     pub(super) connected: bool,
     pub(super) secret_source: ReceiverSecretSource,
-    pub(super) deliveries: Vec<WatchDelivery>,
     /// A secret the gateway just generated, for copying; it shows one once.
     pub(super) secret: Option<Arc<str>>,
 }

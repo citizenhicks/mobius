@@ -2,12 +2,11 @@
 use super::Pending;
 use super::bots_ui::WatchHistory;
 use super::routine_dialog::Editor;
-use super::schedule::{format_local, watched_start};
-use super::watch_setup::fold;
+use super::schedule::watched_start;
 use crate::ui::Workspace;
 use crate::ui::primitives::{
-    Group, Row, Type, Typography as _, inline_button, inset, palette, settings_button, space,
-    text_field,
+    Group, Type, Typography as _, inline_button, inset, palette, settings_button, space,
+    status_label, text_field,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, IntoElement, ParentElement as _,
@@ -131,6 +130,20 @@ fn secret_line(
                     .chain(copy.map(IntoElement::into_any_element)),
             )
         }
+        ReceiverSecretSource::Provided if !draft.replaces_secret => line(
+            secret_dots(cx),
+            [inline_button(
+                "replace-hook-secret",
+                "Replace secret",
+                "hi.pencilSimple",
+                cx,
+            )
+            .disabled(busy)
+            .on_click(editor.act(|_, form, _, cx| {
+                form.update(cx, |form, _| form.replaces_secret = true);
+            }))
+            .into_any_element()],
+        ),
         ReceiverSecretSource::Provided => line(
             text_field(&draft.inputs.secret).aria_label("Signing secret"),
             [
@@ -141,6 +154,7 @@ fn secret_line(
                         // A pasted secret often carries a trailing newline the gateway rejects.
                         let secret = input.read(cx).value().trim().to_owned();
                         input.update(cx, |input, cx| input.set_value("", window, cx));
+                        form.update(cx, |form, _| form.replaces_secret = false);
                         this.connect_watch(&id, Some(secret), cx);
                     }))
                     .into_any_element(),
@@ -149,51 +163,64 @@ fn secret_line(
     }
 }
 
-/// A saved watch's link to its sender: whether it is connected, where the sender posts,
-/// the secret, and what arrived lately.
-pub(super) fn connection_card(editor: &Editor, routine: &Routine, cx: &App) -> Group {
+fn history<'a>(editor: &Editor, routine: &Routine, cx: &'a App) -> Option<&'a WatchHistory> {
+    let view = editor.view.upgrade()?;
+    let history = view.read(cx).bots.watch_history.as_ref()?;
+    (history.routine == routine.id).then_some(history)
+}
+
+fn busy(editor: &Editor, cx: &App) -> bool {
+    editor
+        .view
+        .upgrade()
+        .is_some_and(|view| view.read(cx).is_pending(&Pending::WatchSecret))
+}
+
+/// Whether a saved watch still hears its sender, for the form's bar, with the way to
+/// disconnect it.
+pub(super) fn connection_status(editor: &Editor, routine: &Routine, cx: &App) -> Vec<AnyElement> {
     let p = palette(cx);
-    let draft = editor.form.read(cx);
-    let view = editor.view.upgrade();
-    let history = view
-        .as_ref()
-        .and_then(|view| view.read(cx).bots.watch_history.as_ref())
-        .filter(|history| history.routine == routine.id);
-    let status = Row::new("watch-connection", "Connection");
-    let Some(history) = history else {
-        return Group::new().child(status.value("Loading…"));
+    let Some(history) = history(editor, routine, cx) else {
+        return vec![status_label(p.muted, "Loading…", cx).into_any_element()];
     };
-    let mut status = if history.connected {
-        status.status(p.signal, "Connected")
-    } else {
-        status.status(p.muted, "Disconnected")
-    };
-    let busy = view.is_some_and(|view| view.read(cx).is_pending(&Pending::WatchSecret));
-    if history.connected {
-        let id = Arc::clone(&routine.id);
-        status = status.control(
-            settings_button("disconnect-watch", "Disconnect")
-                .disabled(busy)
-                .on_click(editor.act(move |this, _, _, cx| {
-                    let request_id = crate::gateway::request_id();
-                    let message = ClientMessage::DisconnectWatch {
-                        request_id: Arc::clone(&request_id),
-                        routine_id: Arc::clone(&id),
-                    };
-                    this.track_bots_request(request_id, Pending::Routine, message, cx);
-                    this.load_watch_history(&id, cx);
-                })),
-        );
+    if !history.connected {
+        return vec![status_label(p.muted, "Disconnected", cx).into_any_element()];
     }
-    let mut card = Group::new().child(status);
+    let id = Arc::clone(&routine.id);
+    vec![
+        status_label(p.signal, "Connected", cx).into_any_element(),
+        settings_button("disconnect-watch", "Disconnect")
+            .disabled(busy(editor, cx))
+            .on_click(editor.act(move |this, _, _, cx| {
+                let request_id = crate::gateway::request_id();
+                let message = ClientMessage::DisconnectWatch {
+                    request_id: Arc::clone(&request_id),
+                    routine_id: Arc::clone(&id),
+                };
+                this.track_bots_request(request_id, Pending::Routine, message, cx);
+                this.load_watch_history(&id, cx);
+            }))
+            .into_any_element(),
+    ]
+}
+
+/// A saved watch's link to its sender: where the sender posts and the secret. Whether it
+/// is connected stands on the form's bar.
+pub(super) fn connection_card(editor: &Editor, routine: &Routine, cx: &App) -> Group {
+    let draft = editor.form.read(cx);
+    let history = history(editor, routine, cx);
+    let mut card = Group::new();
     if let Some(origin) = &draft.watch_origin {
         // ponytail: the gateway serves every receiver at /hooks/<its id>.
         let url = format!("{origin}/hooks/{}", routine.id);
         card = card.child(copy_line("copy-hook-url", "Copy URL", &url, cx));
-        card = card.child(secret_line(editor, routine, history, busy, cx));
+        if let Some(history) = history {
+            card = card.child(secret_line(editor, routine, history, busy(editor, cx), cx));
+        }
     }
     // A script on the gateway reaches the watch by command rather than by address.
-    if draft.watch_origin.is_none() || (!history.connected && editor.events(cx).is_empty()) {
+    let unpaired = history.is_some_and(|history| !history.connected);
+    if draft.watch_origin.is_none() || (unpaired && editor.events(cx).is_empty()) {
         let name = watched_start(routine).map_or("", |(_, name)| name);
         let command = format!(
             "{} --receiver {}",
@@ -206,30 +233,6 @@ pub(super) fn connection_card(editor: &Editor, routine: &Routine, cx: &App) -> G
             &command,
             cx,
         ));
-    }
-    if history.deliveries.is_empty() {
-        return card;
-    }
-    card = card.child(fold(
-        "watch-deliveries",
-        "Recent deliveries",
-        history.deliveries.len(),
-        draft.deliveries_open,
-        editor,
-        |form| form.deliveries_open = !form.deliveries_open,
-        cx,
-    ));
-    if draft.deliveries_open {
-        for (index, delivery) in history.deliveries.iter().enumerate() {
-            card = card.child(
-                Row::new(
-                    SharedString::from(format!("receipt-{index}")),
-                    format_local(delivery.received_at),
-                )
-                .dense()
-                .value(format!("{} · {}", delivery.http_status, delivery.status)),
-            );
-        }
     }
     card
 }

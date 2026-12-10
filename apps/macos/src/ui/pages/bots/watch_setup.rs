@@ -8,8 +8,8 @@ use super::watch::{copy, copy_line, emit_command, line, secret_dots};
 use crate::ui::Workspace;
 use crate::ui::primitives::{
     Card, CardGrid, Group, Leading, MenuChoice, Row, Shape as _, Spinner, Type, Typography as _,
-    chevron, glyph, heading, heading_menu, icon, inline_button, inset, palette, space, status_dot,
-    text_field, textarea,
+    chevron, glyph, heading, heading_menu, icon, inline_button, inset, palette, settings_button,
+    space, status_dot, text_field, textarea,
 };
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
@@ -874,11 +874,12 @@ pub(super) fn instruction_cards(editor: &Editor, cx: &App) -> Vec<AnyElement> {
     }
     if draft.rules.len() < events.len() && !busy {
         cards.push(
-            Group::new()
+            // The app's own button, standing free of the cards it adds to.
+            div()
+                .flex()
                 .child(
-                    Row::new("automation-add-event", "Add event")
-                        .leading(Leading::glyph("hi.plus"))
-                        .on_click(editor.act(|this, form, window, cx| {
+                    settings_button("automation-add-event", "Add event").on_click(editor.act(
+                        |this, form, window, cx| {
                             let instruction = rule_field("", window, cx);
                             form.update(cx, |form, _| {
                                 form.rules.push(EventRule {
@@ -887,7 +888,8 @@ pub(super) fn instruction_cards(editor: &Editor, cx: &App) -> Vec<AnyElement> {
                                 });
                             });
                             this.rules_changed(form, window, cx);
-                        })),
+                        },
+                    )),
                 )
                 .into_any_element(),
         );

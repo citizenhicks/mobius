@@ -129,7 +129,6 @@ pub(in crate::ui) struct RoutineForm {
     /// The events of the cards as a saved watch opened with them.
     pub(super) loaded_events: Option<Vec<Option<String>>>,
     pub(super) events_open: bool,
-    pub(super) deliveries_open: bool,
     pub(super) replaces_secret: bool,
     pub(super) workspace: SharedString,
     pub(super) answer_in: RoutineDestination,
@@ -296,7 +295,6 @@ impl RoutineForm {
             rules: Vec::new(),
             loaded_events: None,
             events_open: false,
-            deliveries_open: false,
             replaces_secret: false,
             watch: timer.is_none() && routine.and_then(watched_start).is_some(),
             focus: None,
