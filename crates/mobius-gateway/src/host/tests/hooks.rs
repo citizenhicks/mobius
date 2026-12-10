@@ -4,6 +4,7 @@ use crate::wire::{
     BotAction, BotSubscription, HookBinding, HookData, HookEvent, HookKind, HookSource,
 };
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::model::{Model, ModelEventSink, ModelOutput, ModelRequest, ModelRouter};
 use mobius::protocol::{ActiveMessageDelivery, MessageSource, ToolDiscoveryMode};
 
@@ -128,7 +129,7 @@ async fn project_free_chats_expose_reads_without_coding_mutations() {
             None,
             &bot.id,
             SessionId::generate(),
-            crate::config::ChatKind::Chat,
+            SessionKind::Chat,
             "test",
         )
         .await

@@ -58,6 +58,8 @@ pub struct Checkpoint {
     pub metadata: BTreeMap<String, Value>,
     /// The catalog visible.
     pub catalog_visible: bool,
+    /// What the session is for.
+    pub kind: super::SessionKind,
     /// The first user message.
     pub first_user_message: Option<String>,
     /// The model route.
@@ -121,6 +123,7 @@ impl Checkpoint {
             session_context: Arc::default(),
             metadata: BTreeMap::new(),
             catalog_visible: true,
+            kind: super::SessionKind::Chat,
             first_user_message: None,
             model_route: None,
             context_model_route: None,

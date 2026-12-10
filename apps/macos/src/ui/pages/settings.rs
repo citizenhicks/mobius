@@ -14,14 +14,6 @@ use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerSta
 use gpui_component::text::TextView;
 use std::sync::LazyLock;
 
-/// thinkingsand's sand, the one colour of its mark.
-const SAND: Rgba = Rgba {
-    r: 0.839,
-    g: 0.722,
-    b: 0.455,
-    a: 1.,
-};
-
 /// Cloud's `site`: marketing and legal pages.
 pub(super) fn site() -> Option<&'static str> {
     crate::host::platform::cloud_config().map(|cloud| cloud.site.as_str())
@@ -1151,11 +1143,7 @@ impl Workspace {
                     .child(layer("MobiusLogoFold", p.ink)),
             )
             .child("möbius by")
-            .child(
-                icon("thinkingsand.mark", &p)
-                    .size(glyph::INLINE)
-                    .text_color(SAND),
-            )
+            .child(icon(crate::ui::primitives::THINKING, &p).size(glyph::INLINE))
             .child("thinkingsand si")
             .on_click(|_, _, cx| cx.open_url("https://thinkingsand.dev"));
         div().flex().justify_center().pt(space::L).child(signature)

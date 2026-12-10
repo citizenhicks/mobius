@@ -516,6 +516,7 @@ pub(crate) mod catalog {
 
     fn session(id: &str) -> SessionRecord {
         SessionRecord {
+            kind: Default::default(),
             session_id: SessionId::new(id).unwrap(),
             session_context: Default::default(),
             parent_session_id: None,

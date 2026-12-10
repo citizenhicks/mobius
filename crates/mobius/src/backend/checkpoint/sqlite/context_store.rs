@@ -90,6 +90,7 @@ impl Serialize for Header<'_> {
             session_context,
             metadata,
             catalog_visible,
+            kind,
             first_user_message,
             model_route,
             context_model_route,
@@ -108,11 +109,12 @@ impl Serialize for Header<'_> {
             pending_approval,
         } = self.0;
         let mut header =
-            serializer.serialize_struct("Checkpoint", 19 + usize::from(failed_reply.is_some()))?;
+            serializer.serialize_struct("Checkpoint", 20 + usize::from(failed_reply.is_some()))?;
         header.serialize_field("session_id", session_id)?;
         header.serialize_field("session_context", session_context)?;
         header.serialize_field("metadata", metadata)?;
         header.serialize_field("catalog_visible", catalog_visible)?;
+        header.serialize_field("kind", kind)?;
         header.serialize_field("first_user_message", first_user_message)?;
         header.serialize_field("model_route", model_route)?;
         header.serialize_field("context_model_route", context_model_route)?;
@@ -143,6 +145,7 @@ pub(super) struct DecodedHeader {
     session_context: Arc<crate::protocol::SessionContext>,
     metadata: std::collections::BTreeMap<String, Value>,
     catalog_visible: bool,
+    kind: crate::backend::checkpoint::SessionKind,
     first_user_message: Option<String>,
     model_route: Option<Arc<str>>,
     context_model_route: Option<Arc<str>>,
@@ -175,6 +178,7 @@ impl DecodedHeader {
             session_context: self.session_context,
             metadata: self.metadata,
             catalog_visible: self.catalog_visible,
+            kind: self.kind,
             first_user_message: self.first_user_message,
             model_route: self.model_route,
             context_model_route: self.context_model_route,

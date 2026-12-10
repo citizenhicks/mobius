@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::mobius::DEFAULT_MAX_MODEL_STEPS;
 use crate::harness::mobius::provider_catalog;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::model::provider::{
     BaseUrl, ModelPreset, ProviderAuth, ProviderDefinition, default_provider, provider,
 };
@@ -245,25 +246,9 @@ pub(crate) struct ProviderRegistration {
     pub(crate) operator_managed: bool,
 }
 
-/// What a chat is for; it decides the chat's tools and whether clients list it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ChatKind {
-    /// An ordinary chat the user opened.
-    #[default]
-    Chat,
-    /// A Bot's permanent conversation with its user.
-    Persistent,
-    /// A routine run that answers in its own hidden chat.
-    Run,
-    /// A hidden routine run that tells the user only what it reports.
-    Check,
-}
-
-impl ChatKind {
-    /// Whether clients list a chat of this kind.
-    pub(crate) const fn listed(self) -> bool {
-        matches!(self, Self::Chat | Self::Persistent)
-    }
+/// Whether clients list a chat of this kind when the gateway starts it.
+pub(crate) const fn listed(kind: SessionKind) -> bool {
+    matches!(kind, SessionKind::Chat | SessionKind::Persistent)
 }
 
 /// Chat ownership and workspace, independent of Bot configuration.
@@ -277,14 +262,14 @@ pub(crate) struct ChatSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) memory: Option<bool>,
     /// A chat read back from its checkpoint is listed.
-    #[serde(skip, default = "listed")]
+    #[serde(skip, default = "visible")]
     pub(crate) catalog_visible: bool,
-    /// Set by whoever starts the chat; never stored.
+    /// Set by whoever starts the chat and read back from its checkpoint.
     #[serde(skip)]
-    pub(crate) kind: ChatKind,
+    pub(crate) kind: SessionKind,
 }
 
-const fn listed() -> bool {
+const fn visible() -> bool {
     true
 }
 
@@ -832,7 +817,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
-            kind: ChatKind::Chat,
+            kind: SessionKind::Chat,
         })
     }
 
@@ -877,7 +862,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
-            kind: ChatKind::Chat,
+            kind: SessionKind::Chat,
         }
     }
 

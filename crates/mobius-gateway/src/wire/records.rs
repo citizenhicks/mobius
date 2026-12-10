@@ -461,6 +461,9 @@ pub fn apply_session_widget_event(
 /// One visible session with gateway-owned catalog presentation metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
+    /// What the chat is for; a gateway that predates kinds sends none.
+    #[serde(default)]
+    pub kind: mobius::backend::checkpoint::SessionKind,
     /// The session identifier.
     pub session_id: SessionId,
     /// The session context.

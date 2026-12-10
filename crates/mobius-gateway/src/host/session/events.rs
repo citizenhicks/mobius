@@ -1,6 +1,5 @@
 use super::super::telemetry::cancellation_reason;
 use super::{ActiveRoutine, HostState, MessageTarget};
-use crate::config::ChatKind;
 use crate::harness::mobius::persistent_chat::reported;
 use crate::host::catalog::{activity_catalog, gateway_catalog, update_session_activity};
 use crate::host::git::{status as git_status, switch_branch as switch_workspace_branch};
@@ -16,6 +15,7 @@ use crate::wire::{
 };
 use crate::{Error, Result};
 use chrono::Utc;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::checkpoint::TranscriptPageRequest;
 use mobius::backend::checkpoint::{ExecutionOutcome, JournalEvent};
 use mobius::protocol::{Event, EventMsg, FrontendEvent, ModelStepContentPhase};
@@ -48,7 +48,7 @@ impl HostState {
             }
             // The first accepted report is the run's; a refused call leaves it alone.
             EventMsg::ToolCallBegin(call)
-                if self.spec.kind == ChatKind::Check && self.report.is_none() =>
+                if self.spec.kind == SessionKind::Check && self.report.is_none() =>
             {
                 self.report = reported(call).map(|message| (Arc::clone(&call.call_id), message));
             }

@@ -9,10 +9,11 @@ use super::session::{HostHandle, SessionRuntimeState};
 use super::state::GatewayState;
 
 use crate::bots::{ActiveRoutineRun, BeginRun, BotStore};
-use crate::config::{ChatKind, ChatSpec};
+use crate::config::ChatSpec;
 use crate::wire::RoutineRunStatus;
 use chrono::Utc;
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::session_files::SessionFileDeletion;
 use mobius::protocol::{MessageSubmission, Op, Submission};
 use std::sync::Arc;
@@ -481,9 +482,9 @@ impl GatewayHost {
                 &routine.bot_id,
                 run.session_id().share(),
                 if routine.completion_policy.is_some() {
-                    ChatKind::Check
+                    SessionKind::Check
                 } else {
-                    ChatKind::Run
+                    SessionKind::Run
                 },
                 &label,
             )

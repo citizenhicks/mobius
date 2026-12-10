@@ -2212,11 +2212,6 @@ pub(crate) fn conversation_owner(session_id: &str) -> Option<&str> {
     session_id.strip_prefix(CONVERSATION_PREFIX)
 }
 
-/// Whether `session_id` is `owner_id`'s permanent conversation.
-pub(crate) fn is_persistent(session_id: &str, owner_id: &str) -> bool {
-    conversation_owner(session_id) == Some(owner_id)
-}
-
 /// Whether `summary` is one of `bot_id`'s listed top-level chats.
 pub(crate) fn is_listed_root(
     summary: &mobius::backend::checkpoint::SessionSummary,

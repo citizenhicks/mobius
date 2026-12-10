@@ -4,7 +4,7 @@
 use super::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Type, Typography, Workspace, composer, div, glyph, height,
-    icon, motion, palette, px, space, width,
+    motion, px, space, width,
 };
 use mobius::protocol::ModelStepContentPhase;
 use mobius_gateway::wire::TranscriptItemContent;
@@ -145,7 +145,7 @@ impl Workspace {
             .typography(Type::Body)
             .text_color(self.palette.muted)
             .aria_label("thinking")
-            .child(icon("hi.loader", &palette(cx)).size(glyph::INLINE))
+            .child(crate::ui::primitives::ThinkingMark(glyph::INLINE))
             .child(phrase);
         Some(motion::rise_in(
             line,

@@ -1,4 +1,5 @@
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -30,9 +31,7 @@ use mobius::middleware::tools::Tools;
 use mobius::middleware::{Middleware, MiddlewareStack};
 use mobius::protocol::{ModelChoice, ModelInfo, SessionContext, TokenUsage};
 
-use crate::config::{
-    ChatKind, ChatSpec, ConfigStore, CredentialStore, GatewayConfig, local_user_name,
-};
+use crate::config::{ChatSpec, ConfigStore, CredentialStore, GatewayConfig, local_user_name};
 use crate::harness::mobius::extensions::{ExtensionStore, ResolvedExtensions};
 use crate::harness::mobius::middleware_manifest::{
     BuiltinMiddleware, MIDDLEWARE, MiddlewareRegistration, MobiusSettings,
@@ -460,7 +459,7 @@ pub(crate) async fn assemble(
             ))
         })?;
     match chat.kind {
-        ChatKind::Persistent => {
+        SessionKind::Persistent => {
             if project || !chat.catalog_visible {
                 return Err(Error::Invalid(
                     "Persistent Chat must be visible and project-free".into(),
@@ -471,8 +470,8 @@ pub(crate) async fn assemble(
                 host_access,
             )));
         }
-        ChatKind::Check => entries.push(Arc::new(PrivateCheck)),
-        ChatKind::Chat | ChatKind::Run => {}
+        SessionKind::Check => entries.push(Arc::new(PrivateCheck)),
+        SessionKind::Chat | SessionKind::Run => {}
     }
     let system_prompt = prepared.instructions();
     let agent_config = AgentConfig::new(
@@ -485,6 +484,7 @@ pub(crate) async fn assemble(
     .context_window(context_window)
     .token_estimate(token_estimate)
     .catalog_visible(chat.catalog_visible)
+    .kind(chat.kind)
     .initial_replay_batches(0)
     .override_saved_model_route()
     .max_model_steps(max_model_steps)

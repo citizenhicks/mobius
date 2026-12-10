@@ -464,7 +464,7 @@ impl HostState {
         }
         let result = async {
             let submission =
-                if crate::bots::is_persistent(self.running.session_id(), &self.spec.bot_id) {
+                if self.spec.kind == mobius::backend::checkpoint::SessionKind::Persistent {
                     submission.with_queued_delivery()
                 } else {
                     submission
