@@ -113,7 +113,7 @@ fn service_origin(url: &Url, nightly: bool) -> bool {
             "-gwnightly.thinkingsand.dev",
         )
     } else {
-        ("mobius.thinkingsand.dev", ".thinkingsand.dev")
+        ("mobius-prod.thinkingsand.dev", "-gwprod.thinkingsand.dev")
     };
     let Some(host) = url.host_str() else {
         return false;
@@ -244,22 +244,35 @@ mod tests {
     #[test]
     fn selects_public_roots_for_the_bundled_origin() {
         for (url, hosted) in [
-            ("https://mobius.thinkingsand.dev/path", true),
-            ("https://MOBIUS.THINKINGSAND.DEV.:443/", true),
-            ("https://mobius.thinkingsand.dev:8443/", false),
-            ("https://mobius.thinkingsand.dev.example/", false),
-            ("https://mobius.thinkingsand.dev@custom.example/", false),
-            ("http://mobius.thinkingsand.dev/", false),
+            ("https://mobius-prod.thinkingsand.dev/path", true),
+            ("https://mobius.thinkingsand.dev/", false),
+            ("https://mobius-nightly.thinkingsand.dev/", false),
             (
-                "wss://MOBIUS-0123456789abcdef01234567.THINKINGSAND.DEV.:443",
-                true,
-            ),
-            (
-                "wss://mobius-0123456789abcdef01234567.thinkingsand.dev:8443",
+                "wss://mobius-0123456789abcdef01234567.thinkingsand.dev",
                 false,
             ),
             (
-                "wss://mobius-0123456789abcdef01234567.thinkingsand.dev.example",
+                "wss://mobius-0123456789abcdef01234567-gwnightly.thinkingsand.dev",
+                false,
+            ),
+            ("https://MOBIUS-PROD.THINKINGSAND.DEV.:443/", true),
+            ("https://mobius-prod.thinkingsand.dev:8443/", false),
+            ("https://mobius-prod.thinkingsand.dev.example/", false),
+            (
+                "https://mobius-prod.thinkingsand.dev@custom.example/",
+                false,
+            ),
+            ("http://mobius-prod.thinkingsand.dev/", false),
+            (
+                "wss://MOBIUS-0123456789abcdef01234567-GWPROD.THINKINGSAND.DEV.:443",
+                true,
+            ),
+            (
+                "wss://mobius-0123456789abcdef01234567-gwprod.thinkingsand.dev:8443",
+                false,
+            ),
+            (
+                "wss://mobius-0123456789abcdef01234567-gwprod.thinkingsand.dev.example",
                 false,
             ),
         ] {

@@ -590,6 +590,32 @@ private func client(_ status: Int, _ body: String) -> CloudClient {
     #expect(!config.ownsGateway("wss://gw-2fffaade2469f7ccbd9a1305.example.com.evil"))
 }
 
+@Test func productionUpgradesPreviouslyGeneratedCloudDefaults() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "cloud.json")
+    let old: [String: Any] = [
+        "api": "https://mobius.thinkingsand.dev/", "site": "https://mobius.thinkingsand.dev",
+        "gateway": "wss://mobius-{id}.thinkingsand.dev", "providers": ["apple"],
+        "callbackScheme": "app.mobius.desktop", "ageGate": 18,
+    ]
+    let production = old.merging([
+        "api": "https://mobius-prod.thinkingsand.dev/", "site": "https://mobius-prod.thinkingsand.dev",
+        "gateway": "wss://mobius-{id}-gwprod.thinkingsand.dev",
+    ]) { $1 }
+    let prior = try #require(CloudConfig.load(bundled: old, file: file))
+    let saved = try Data(contentsOf: file)
+    let current = try #require(CloudConfig.load(bundled: production, file: file))
+    #expect(current.api.host() == "mobius-prod.thinkingsand.dev")
+    #expect(current.keychainService != prior.keychainService)
+    #expect(try Data(contentsOf: file) == saved)
+
+    let custom = old.merging(["site": "https://operator.example"]) { $1 }
+    try JSONSerialization.data(withJSONObject: custom).write(to: file)
+    #expect(CloudConfig.load(bundled: production, file: file)?.site == "https://operator.example")
+    #expect(CloudConfig.load(bundled: production, file: file)?.api == prior.api)
+}
+
 @Test func cloudConfigRejectsUnsafeValues() throws {
     var valid = config
     #expect(valid.isValid)

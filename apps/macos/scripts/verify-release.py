@@ -37,6 +37,12 @@ def verify_version(info, version, build_number):
                 or cloud.get('gateway') != 'wss://mobius-{id}-gwnightly.thinkingsand.dev'
                 or cloud.get('api', '').rstrip('/') != 'https://mobius-nightly.thinkingsand.dev'):
             raise ValueError('Nightly release version, identity or Cloud configuration differs')
+    elif tuple(map(int, base.split('.'))) >= (0, 18, 0):
+        cloud = info.get('MobiusCloud', {})
+        if (cloud.get('api') != 'https://mobius-prod.thinkingsand.dev/'
+                or cloud.get('site') != 'https://mobius-prod.thinkingsand.dev'
+                or cloud.get('gateway') != 'wss://mobius-{id}-gwprod.thinkingsand.dev'):
+            raise ValueError('Production Cloud configuration differs')
     if (info.get('CFBundleIdentifier'), info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')) != (
         bundle_id, base, str(build_number)
     ):
