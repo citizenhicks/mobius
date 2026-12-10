@@ -174,7 +174,7 @@ impl Workspace {
         let mut harness_row = Row::new("identity-harness", "Harness")
             .subtitle("Chosen when the bot was created; it can’t change.")
             .value(crate::ui::pages::harness::name(harness));
-        if !self.harness_available(harness) {
+        if self.harness_unavailable(harness).is_some() {
             harness_row = harness_row.status(self.palette.warning, "Not available on this gateway");
         }
         // Each picker's 'static listener needs a scope of its own.
