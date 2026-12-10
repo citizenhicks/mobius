@@ -1110,8 +1110,17 @@ impl Workspace {
             }
             grid = grid.card(card);
         }
+        // The signature is a footer: the cards scroll in the space above it.
         page("settings", PageHeader::new("Settings").subtitle(version))
-            .child(grid)
+            .fill(true)
+            .child(
+                div()
+                    .id("settings-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(grid),
+            )
             .child(self.signature())
     }
 
