@@ -593,6 +593,19 @@ pub(super) const SCENARIOS: &[Scenario] = &[
             this.snapshot_watch(&id, 2, Some(2), window, cx);
         }
     }),
+    // A saved automation's Edit dialog: the gateway's first watch, else its first automation.
+    ("bots-routine-edit", |this, window, cx| {
+        overview(this, window, cx);
+        let routines = &this.client.state.routines;
+        let routine = routines
+            .iter()
+            .find(|r| r.instructions.contains("watch"))
+            .or_else(|| routines.first());
+        let routine = routine.cloned(); // rules-allow: the editor owns the routine it opens on
+        if let Some(routine) = routine.map(Rc::new) {
+            this.routine_dialog(Arc::clone(&routine.bot_id), Some(routine), window, cx);
+        }
+    }),
     ("bots-recipe-proactive", |this, window, cx| {
         overview(this, window, cx);
         if let Some(id) = bot(this) {

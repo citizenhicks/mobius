@@ -17,6 +17,8 @@ pub(super) struct SourceEvent<'a> {
     /// The name the watch listens for, or the schedule whose run finished: what sent the event.
     name: Option<String>,
     routine_id: Option<String>,
+    /// Set when a schedule's timer sent the event.
+    is_schedule: bool,
 }
 
 /// The gateway writes the event as a heading, a fenced JSON block and the instruction.
@@ -40,6 +42,7 @@ pub(super) fn parse(text: &str) -> Option<SourceEvent<'_>> {
             .join(" "),
         name: field("name"),
         routine_id: field("routine_id"),
+        is_schedule: field("binding_id").is_some(),
     })
 }
 
@@ -72,7 +75,11 @@ fn source<'a>(
         return ("hi.bellDot", name);
     }
     let Some(id) = event.routine_id.as_deref() else {
-        return ("hi.bellDot", "Event");
+        return if event.is_schedule {
+            ("hi.clock", "Schedule")
+        } else {
+            ("hi.bellDot", "Event")
+        };
     };
     let recipe = routines
         .iter()

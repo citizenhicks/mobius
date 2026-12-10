@@ -179,6 +179,12 @@ fn busy(editor: &Editor, cx: &App) -> bool {
 /// Whether a saved watch still hears its sender, for the form's bar, with the way to
 /// disconnect it.
 pub(super) fn connection_status(editor: &Editor, routine: &Routine, cx: &App) -> Vec<AnyElement> {
+    // A script on the gateway has no connection to lose; only a webhook's is shown.
+    // ponytail: told apart by the gateway having an HTTPS address, as the card below does;
+    // the gateway naming each watch's kind is the sturdier mark.
+    if editor.form.read(cx).watch_origin.is_none() {
+        return Vec::new();
+    }
     let p = palette(cx);
     let Some(history) = history(editor, routine, cx) else {
         return vec![status_label(p.muted, "Loading…", cx).into_any_element()];
