@@ -1,5 +1,7 @@
 use super::super::telemetry::cancellation_reason;
 use super::{ActiveRoutine, HostState, MessageTarget};
+use crate::config::ChatKind;
+use crate::harness::mobius::persistent_chat::reported;
 use crate::host::catalog::{activity_catalog, gateway_catalog, update_session_activity};
 use crate::host::git::{status as git_status, switch_branch as switch_workspace_branch};
 use crate::host::rejection::{Rejection, internal};
@@ -41,7 +43,17 @@ impl HostState {
                 self.idle_turn = turn.idle.then(|| Arc::clone(&turn.turn_id));
                 if !turn.idle {
                     self.last_assistant_text = None;
+                    self.report = None;
                 }
+            }
+            // The first accepted report is the run's; a refused call leaves it alone.
+            EventMsg::ToolCallBegin(call)
+                if self.spec.kind == ChatKind::Check && self.report.is_none() =>
+            {
+                self.report = reported(call).map(|message| (Arc::clone(&call.call_id), message));
+            }
+            EventMsg::ToolCallEnd(call) if call.is_error => {
+                self.report.take_if(|(call_id, _)| *call_id == call.call_id);
             }
             EventMsg::AssistantMessage(message) => {
                 if let Some(text) = assistant_text(message) {
@@ -92,11 +104,9 @@ impl HostState {
             }
             let (message, class) = match failure {
                 Some(failure) => (Some(failure.message), failure.class),
-                None if status == RoutineRunStatus::Succeeded => (
-                    self.bots
-                        .run_notice(active.run.id(), self.last_assistant_text.as_deref())?,
-                    None,
-                ),
+                None if status == RoutineRunStatus::Succeeded => {
+                    (self.report.take().map(|(_, message)| message), None)
+                }
                 None => (None, None),
             };
             self.bots.finish_run(active.run, status, message, class)?;

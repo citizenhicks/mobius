@@ -30,11 +30,14 @@ use mobius::middleware::tools::Tools;
 use mobius::middleware::{Middleware, MiddlewareStack};
 use mobius::protocol::{ModelChoice, ModelInfo, SessionContext, TokenUsage};
 
-use crate::config::{ChatSpec, ConfigStore, CredentialStore, GatewayConfig, local_user_name};
+use crate::config::{
+    ChatKind, ChatSpec, ConfigStore, CredentialStore, GatewayConfig, local_user_name,
+};
 use crate::harness::mobius::extensions::{ExtensionStore, ResolvedExtensions};
 use crate::harness::mobius::middleware_manifest::{
     BuiltinMiddleware, MIDDLEWARE, MiddlewareRegistration, MobiusSettings,
 };
+use crate::harness::mobius::persistent_chat::{PersistentChat, PrivateCheck};
 use crate::harness::mobius::provider_catalog::{
     CatalogRoute, CredentialedInstances, catalog_routes, configured_model_providers,
     configured_model_routes, credential_is_configured, default_instance,
@@ -456,19 +459,20 @@ pub(crate) async fn assemble(
                 "maximum model steps exceed this platform's supported range: {error}"
             ))
         })?;
-    let persistent = session_id == prepared.bot.conversation_session_id;
-    if persistent {
-        if project || !chat.catalog_visible {
-            return Err(Error::Invalid(
-                "Persistent Chat must be visible and project-free".into(),
-            ));
-        }
-        entries.push(Arc::new(
-            crate::harness::mobius::persistent_chat::PersistentChat::new(
+    match chat.kind {
+        ChatKind::Persistent => {
+            if project || !chat.catalog_visible {
+                return Err(Error::Invalid(
+                    "Persistent Chat must be visible and project-free".into(),
+                ));
+            }
+            entries.push(Arc::new(PersistentChat::new(
                 Arc::clone(&prepared.bot.id),
                 host_access,
-            ),
-        ));
+            )));
+        }
+        ChatKind::Check => entries.push(Arc::new(PrivateCheck)),
+        ChatKind::Chat | ChatKind::Run => {}
     }
     let system_prompt = prepared.instructions();
     let agent_config = AgentConfig::new(

@@ -124,7 +124,13 @@ async fn project_free_chats_expose_reads_without_coding_mutations() {
         .await
         .unwrap();
     let ordinary = gateway
-        .create_session_with_id(None, &bot.id, SessionId::generate(), true, "test")
+        .create_session_with_id(
+            None,
+            &bot.id,
+            SessionId::generate(),
+            crate::config::ChatKind::Chat,
+            "test",
+        )
         .await
         .unwrap();
     let chats = [(main, true), (ordinary, false)];

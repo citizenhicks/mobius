@@ -22,7 +22,7 @@ use crate::bots::BotStore;
 use crate::computer_runtime::desktop::DesktopControl;
 use crate::computer_runtime::remote_desktop::RemoteDesktop;
 use crate::config::{
-    ChatSpec, ConfigStore, CredentialStore, GatewayConfig,
+    ChatKind, ChatSpec, ConfigStore, CredentialStore, GatewayConfig,
     create_workspace_directory as create_workspace_directory_on_disk,
 };
 use crate::harness::mobius::extensions::ExtensionStore;
@@ -576,7 +576,7 @@ impl GatewayHost {
             Some(workspace),
             bot_id,
             SessionId::generate(),
-            true,
+            ChatKind::Chat,
             "mobius-gateway",
         )
         .await
@@ -602,7 +602,7 @@ impl GatewayHost {
         workspace: Option<&Path>,
         bot_id: &str,
         session_id: SessionId,
-        catalog_visible: bool,
+        kind: ChatKind,
         origin_label: &str,
     ) -> std::result::Result<HostHandle, Rejection> {
         let mutation = self.begin_mutation().await?;
@@ -620,7 +620,8 @@ impl GatewayHost {
         .await
         .map_err(internal)?
         .map_err(invalid_workspace)?;
-        spec.catalog_visible = catalog_visible;
+        spec.kind = kind;
+        spec.catalog_visible = kind.listed();
         let capacity = self.ensure_capacity().await?;
         let state = self.state.lock().await;
         if let Some(host) = state
@@ -639,7 +640,7 @@ impl GatewayHost {
             .start_reserved_session(spec, starting, origin_label, true)
             .await?;
         drop(capacity);
-        if catalog_visible {
+        if kind.listed() {
             self.broadcast_sessions().await?;
         }
         Ok(host)
@@ -753,7 +754,7 @@ impl GatewayHost {
                         None,
                         &bot_id,
                         session_id.share(),
-                        true,
+                        ChatKind::Persistent,
                         "persistent chat",
                     )
                     .await?;
@@ -837,6 +838,10 @@ impl GatewayHost {
         .map_err(internal)?
         .map_err(invalid_config)?;
         spec.catalog_visible = checkpoint.catalog_visible;
+        // A stored chat keeps no kind: only the Bot's own conversation needs one when reopened.
+        if crate::bots::is_persistent(session_id, &spec.bot_id) {
+            spec.kind = ChatKind::Persistent;
+        }
         if checkpoint.session_context.owner_id != spec.bot_id {
             return Err(invalid_session_bot());
         }

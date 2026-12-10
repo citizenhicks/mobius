@@ -1499,7 +1499,7 @@ pub enum RoutineDestination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoutineCompletionPolicy {
-    /// The run answers `SILENT` or one message; a message is reported to the owning Bot's
+    /// The run reports at most one message with its `report_to_user` tool; a message is reported to the owning Bot's
     /// persistent conversation, which tells the user in its next turn.
     NotifyPersistentChat {
         /// Guided recipe this routine was set up from; one routine per recipe and Bot.

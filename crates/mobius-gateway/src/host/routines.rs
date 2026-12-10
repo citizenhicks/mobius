@@ -9,7 +9,7 @@ use super::session::{HostHandle, SessionRuntimeState};
 use super::state::GatewayState;
 
 use crate::bots::{ActiveRoutineRun, BeginRun, BotStore};
-use crate::config::ChatSpec;
+use crate::config::{ChatKind, ChatSpec};
 use crate::wire::RoutineRunStatus;
 use chrono::Utc;
 use mobius::SessionId;
@@ -363,7 +363,7 @@ impl GatewayHost {
             && run.message.is_none()
             && routine.completion_policy.is_some()
         {
-            crate::bots::show_silence(&mut page.page);
+            crate::bots::note_no_report(&mut page.page);
         }
         Ok(crate::wire::RoutineRunPreview {
             routine,
@@ -480,7 +480,11 @@ impl GatewayHost {
                 Some(&routine.workspace),
                 &routine.bot_id,
                 run.session_id().share(),
-                false,
+                if routine.completion_policy.is_some() {
+                    ChatKind::Check
+                } else {
+                    ChatKind::Run
+                },
                 &label,
             )
             .await

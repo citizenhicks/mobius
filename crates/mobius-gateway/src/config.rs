@@ -245,6 +245,27 @@ pub(crate) struct ProviderRegistration {
     pub(crate) operator_managed: bool,
 }
 
+/// What a chat is for; it decides the chat's tools and whether clients list it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ChatKind {
+    /// An ordinary chat the user opened.
+    #[default]
+    Chat,
+    /// A Bot's permanent conversation with its user.
+    Persistent,
+    /// A routine run that answers in its own hidden chat.
+    Run,
+    /// A hidden routine run that tells the user only what it reports.
+    Check,
+}
+
+impl ChatKind {
+    /// Whether clients list a chat of this kind.
+    pub(crate) const fn listed(self) -> bool {
+        matches!(self, Self::Chat | Self::Persistent)
+    }
+}
+
 /// Chat ownership and workspace, independent of Bot configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -258,6 +279,9 @@ pub(crate) struct ChatSpec {
     /// A chat read back from its checkpoint is listed.
     #[serde(skip, default = "listed")]
     pub(crate) catalog_visible: bool,
+    /// Set by whoever starts the chat; never stored.
+    #[serde(skip)]
+    pub(crate) kind: ChatKind,
 }
 
 const fn listed() -> bool {
@@ -808,6 +832,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: ChatKind::Chat,
         })
     }
 
@@ -852,6 +877,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: ChatKind::Chat,
         }
     }
 
