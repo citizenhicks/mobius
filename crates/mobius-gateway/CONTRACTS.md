@@ -1,8 +1,8 @@
 # Gateway wire and storage contracts
 
-Storage-3 is a clean cutoff. A gateway with storage-2 cannot open a storage-3 volume, and this release refuses storage-2. Provision the new state and pair devices before directing traffic to it. A rollback requires the matching binary and its matching pre-cutover volume.
+Version 0.18.0 uses wire-4. A wire-3 peer strictly decoding a session turn-ended hook rejects the new end_reason or silent fields. Upgrade clients and their relay with the gateway. Storage-4 records the session kind in the checkpoint header and sessions table. A storage-3 volume requires a verified offline conversion. Preserve the original config and both databases for rollback with the original binary.
 
-The public contracts are **wire-3** for gateway communication and **storage-3**
+The public contracts are **wire-4** for gateway communication and **storage-4**
 for durable state. The frame carries the numeric `wire` field. Wire covers the
 encrypted WebSocket and direct connections, gateway operations and events,
 and the Mobius-owned interfaces used by clients, relays and provider adapters.
