@@ -6,10 +6,12 @@ mod clipboard;
 mod diff;
 mod dither;
 mod events;
+mod frames;
 mod highlight;
 mod input;
 mod markdown;
 mod motion;
+mod reader;
 mod references;
 pub(super) mod runtime;
 mod view;
@@ -48,7 +50,7 @@ fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TranscriptTone {
     Assistant,
     Reasoning,
@@ -71,6 +73,7 @@ impl From<FrontendTone> for TranscriptTone {
 }
 
 struct TranscriptEntry {
+    serial: u64,
     id: Option<BlockKey>,
     group: Option<BlockKey>,
     title: Option<String>,
@@ -365,6 +368,8 @@ struct InputDraft {
 
 #[derive(Default)]
 struct TuiState {
+    reader: reader::Reader,
+    clipboard_copy: Option<clipboard::CopyResult>,
     widgets: KeyedWidgets,
     transcript: VecDeque<TranscriptEntry>,
     transcript_viewport: Viewport,
@@ -451,7 +456,7 @@ impl TuiState {
 
     /// Whether a spinner is on screen: a working turn or a pending reconnect.
     fn is_animating(&self) -> bool {
-        self.is_working() || self.reconnect_at.is_some()
+        motion::enabled() && (self.is_working() || self.reconnect_at.is_some())
     }
 
     /// Puts composer text carried over from a previous connection back in place.
@@ -762,6 +767,7 @@ impl TuiState {
             return;
         }
         self.transcript.push_back(TranscriptEntry {
+            serial: reader::next_serial(),
             id,
             group,
             title: (!title.is_empty()).then_some(title),
@@ -857,6 +863,7 @@ impl TuiState {
             return;
         }
         self.transcript.push_back(TranscriptEntry {
+            serial: reader::next_serial(),
             id: None,
             group: None,
             title,

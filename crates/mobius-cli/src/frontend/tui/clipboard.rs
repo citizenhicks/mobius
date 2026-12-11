@@ -15,6 +15,59 @@ const CLIPBOARD_PREPARATION_BUSY: &str = "clipboard preparation is already in pr
 
 static CLIPBOARD_PREPARATION_GATE: Semaphore = Semaphore::const_new(1);
 
+pub(super) type CopyResult = oneshot::Receiver<Result<(), String>>;
+
+/// Native clipboard ownership lives on one worker, never on the terminal's input/render thread.
+/// In particular Linux clipboard ownership must survive an individual copy call.
+pub(super) fn copy_text(text: String) -> Result<CopyResult, String> {
+    type Request = (String, oneshot::Sender<Result<(), String>>);
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Request>> =
+        std::sync::OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Request>(1);
+        std::thread::spawn(move || {
+            let mut clipboard = None;
+            for (text, reply) in rx {
+                let result = (|| {
+                    if clipboard.is_none() {
+                        clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+                    }
+                    clipboard
+                        .as_mut()
+                        .ok_or("clipboard unavailable")?
+                        .set_text(text)
+                        .map_err(|e| e.to_string())
+                })();
+                let _discarded = reply.send(result);
+            }
+        });
+        tx
+    });
+    let (tx, rx) = oneshot::channel();
+    worker
+        .try_send((text, tx))
+        .map_err(|_busy| "clipboard copy is busy".to_owned())?;
+    Ok(rx)
+}
+
+/// OSC 52 is an unacknowledged request, not proof that the host clipboard changed.
+pub(super) fn terminal_copy(text: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    if text.is_empty() || text.len() > 100_000 {
+        return Err("terminal copy needs 1–100000 bytes; select a smaller passage".into());
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let sequence = format!("\x1b]52;c;{encoded}\x07");
+    if std::env::var_os("TMUX").is_some() {
+        Ok(format!(
+            "\x1bPtmux;{}\x1b\\",
+            sequence.replace('\x1b', "\x1b\x1b")
+        ))
+    } else {
+        Ok(sequence)
+    }
+}
+
 pub(super) type ClipboardPreparation = oneshot::Receiver<Result<Vec<UploadCandidate>, String>>;
 
 pub(super) fn prepare_clipboard() -> Result<ClipboardPreparation, String> {

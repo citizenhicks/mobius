@@ -149,11 +149,34 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
 }
 
 fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
-    let (lines, scroll) = live_window(state, area.width, area.height, false);
-    let paragraph = Paragraph::new(Text::from(lines))
-        .wrap(Wrap { trim: false })
-        .scroll((scroll, 0));
-    frame.render_widget(paragraph, area);
+    if matches!(
+        state.preview.as_ref().map(|p| &p.content),
+        Some(PreviewContent::LiveTranscript)
+    ) {
+        return;
+    }
+    render_reader(frame, state, area, false);
+}
+
+fn render_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, preview: bool) {
+    let mut tail = Vec::new();
+    append_live_decorations(&mut tail, state, !state.transcript.is_empty(), area.width);
+    if state.transcript.is_empty() && tail.is_empty() {
+        tail = welcome_lines(state, area.width);
+    }
+    let viewport = match (preview, state.preview.as_mut()) {
+        (true, Some(preview)) => &mut preview.viewport,
+        _ => &mut state.transcript_viewport,
+    };
+    state.pending_prepend_entries = 0;
+    state.reader.render(
+        frame,
+        area,
+        &state.transcript,
+        viewport,
+        tail,
+        motion::enabled(),
+    );
 }
 
 #[cfg(test)]
@@ -513,18 +536,11 @@ fn ensure_rendered(entry: &mut TranscriptEntry, width: u16) {
     ));
 }
 
-/// A running tool's header line with its marker swapped for the current spinner frame, and its
-/// title still decoding into place if the row appeared only a moment ago.
-fn spinning_marker<'a>(line: &'a Line<'_>, appeared: Option<Instant>) -> Line<'a> {
+/// A running tool's label stays readable; only its adjacent activity mark animates.
+fn spinning_marker<'a>(line: &'a Line<'_>, _appeared: Option<Instant>) -> Line<'a> {
     let mut line = borrow_line(line);
     if let Some(marker) = line.spans.first_mut() {
         marker.content = format!("{} ", motion::spinner()).into();
-    }
-    if let Some(appeared) = appeared
-        && let Some(title) = line.spans.get_mut(1)
-        && let Some(scrambled) = motion::scramble(&title.content, appeared.elapsed())
-    {
-        title.content = scrambled.into();
     }
     line
 }
@@ -578,6 +594,11 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, state: &mut TuiState) {
             theme.style(Role::Accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(area);
+    if live {
+        frame.render_widget(block, area);
+        render_reader(frame, state, inner, true);
+        return;
+    }
     let (lines, scroll) = if live {
         live_window(state, inner.width, inner.height, true)
     } else {
@@ -808,7 +829,7 @@ fn push_markdown(
     }
 }
 
-fn push_unified_diff(lines: &mut Vec<Line<'static>>, text: &str, width: usize) -> bool {
+pub(super) fn push_unified_diff(lines: &mut Vec<Line<'static>>, text: &str, width: usize) -> bool {
     if !text.starts_with("diff --git ") && !text.contains("\ndiff --git ") {
         return push_diff_patch(lines, text, width);
     }
@@ -1262,7 +1283,11 @@ fn activity_line(state: &TuiState, width: u16) -> Line<'static> {
     } else {
         " · Esc stop".to_owned()
     };
-    let loader = format!("{} ", dither::sweep(LOADER_COLUMNS, motion::elapsed()));
+    let loader = if motion::enabled() {
+        format!("{} ", dither::sweep(LOADER_COLUMNS, motion::elapsed()))
+    } else {
+        "◌ ".into()
+    };
     let room = usize::from(width)
         .saturating_sub(Span::raw(loader.as_str()).width() + Span::raw(elapsed.as_str()).width());
     let keys = if Span::raw(keys.as_str()).width() + MIN_ACTIVITY_LABEL_WIDTH <= room {

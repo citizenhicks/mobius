@@ -77,7 +77,7 @@ fn widget_updates_share_bounded_text_and_follow_overlay_slots() {
 }
 
 #[test]
-fn transcript_viewport_matches_full_paragraph_for_unicode_scroll_and_resize() {
+fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
     use ratatui::layout::Rect;
     use ratatui::text::Text;
     use ratatui::widgets::{Block, Paragraph, Wrap};
@@ -117,23 +117,13 @@ fn transcript_viewport_matches_full_paragraph_for_unicode_scroll_and_resize() {
             .expect("actual draw");
 
         let area = Rect::new(0, 0, width, height - 5);
-        let lines = view::live_transcript_lines(reference, 0, width);
-        let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
-        let rendered_lines = paragraph.line_count(width);
-        reference
-            .transcript_viewport
-            .update(rendered_lines, usize::from(area.height));
-        let paragraph_scroll = reference.transcript_viewport.effective_scroll();
-        let paragraph_scroll = u16::try_from(paragraph_scroll).unwrap_or(u16::MAX);
+        // Rebuild every cached entry without discarding the logical reading position.
+        reference.reader.invalidate_layouts();
         let mut reference_terminal =
             Terminal::new(TestBackend::new(width, height)).expect("reference terminal");
         reference_terminal
             .draw(|frame| {
-                frame.render_widget(
-                    Block::default().style(current().style(Role::Canvas)),
-                    frame.area(),
-                );
-                frame.render_widget(paragraph.scroll((paragraph_scroll, 0)), area);
+                view::render(frame, reference, catalog);
             })
             .expect("reference draw");
 
@@ -186,6 +176,14 @@ fn transcript_viewport_matches_full_paragraph_for_unicode_scroll_and_resize() {
                 .content,
             PreviewContent::LiveTranscript
         );
+        if live {
+            reference.reader.invalidate_layouts();
+            let mut cold = Terminal::new(TestBackend::new(width, height)).unwrap();
+            cold.draw(|frame| view::render_preview(frame, reference))
+                .unwrap();
+            assert_cells(&actual_terminal, &cold, inner, label);
+            return;
+        }
         let mut lines = if live {
             view::live_transcript_lines(reference, 0, inner.width)
         } else if let PreviewContent::Snapshot(snapshot) = &mut reference

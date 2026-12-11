@@ -50,13 +50,75 @@ const RECONNECT_BACKOFF: [Duration; 5] = [
     Duration::from_secs(15),
 ];
 const RECONNECT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const CLEAR_SCREEN_AND_SCROLLBACK: &str = "\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
 
 #[derive(Debug, PartialEq, Eq)]
 struct PendingSessionCreation {
     request_id: Arc<str>,
     clear: bool,
+}
+
+async fn await_optional<T>(
+    receiver: &mut Option<tokio::sync::oneshot::Receiver<T>>,
+) -> std::result::Result<T, tokio::sync::oneshot::error::RecvError> {
+    let Some(receiver) = receiver else {
+        return std::future::pending().await;
+    };
+    receiver.await
+}
+
+async fn copy_status(receiver: &mut Option<super::clipboard::CopyResult>) -> String {
+    match await_optional(receiver).await {
+        Ok(Ok(())) => "Copied · Esc clears selection".into(),
+        Ok(Err(error)) => format!("Copy failed: {error}"),
+        Err(_) => "Copy worker stopped".into(),
+    }
+}
+
+fn captures_mouse(state: &TuiState) -> bool {
+    state.preview.as_ref().is_none_or(|preview| {
+        matches!(
+            preview.content,
+            super::PreviewContent::Diff(_) | super::PreviewContent::LiveTranscript
+        )
+    })
+}
+
+async fn restore_opening(
+    sender: &GatewaySender,
+    gateway: &ReadyPayload,
+    session: &SessionReadyPayload,
+    state: &mut TuiState,
+    opening: crate::frontend::Opening,
+) {
+    state.restore_unsent(opening.draft);
+    if let Some(message) = opening.first_message {
+        let draft = InputDraft {
+            cursor: message.text.len(),
+            text: message.text.clone(), // rules-allow: keep the first draft recoverable until the submission is acknowledged
+            ..Default::default()
+        };
+        send_and_report(
+            sender,
+            &session.session.session_id,
+            Op::Message { message },
+            state,
+            Some(draft),
+        )
+        .await;
+    }
+    if opening.choose_bot && gateway.bots.len() > 1 {
+        choose_bot(
+            gateway,
+            session,
+            session
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.path.as_path()),
+            false,
+            state,
+        );
+    }
 }
 
 pub(in crate::frontend) async fn run(
@@ -89,35 +151,8 @@ pub(in crate::frontend) async fn run(
         String::new(),
     );
     sync_session(&mut state, session, gateway)?;
-    state.restore_unsent(opening.draft);
-    if let Some(message) = opening.first_message {
-        let draft = InputDraft {
-            cursor: message.text.len(),
-            text: message.text.clone(), // rules-allow: keep the first draft recoverable until the submission is acknowledged
-            ..Default::default()
-        };
-        send_and_report(
-            &sender,
-            &session.session.session_id,
-            Op::Message { message },
-            &mut state,
-            Some(draft),
-        )
-        .await;
-    }
+    restore_opening(&sender, gateway, session, &mut state, opening).await;
     let mut reconnect_attempt = 0_usize;
-    if opening.choose_bot && gateway.bots.len() > 1 {
-        choose_bot(
-            gateway,
-            session,
-            session
-                .workspace
-                .as_ref()
-                .map(|workspace| workspace.path.as_path()),
-            false,
-            &mut state,
-        );
-    }
     let mut uploads = ClipboardUploads::default();
     let mut animation = tokio::time::interval(ANIMATION_INTERVAL);
     animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -132,7 +167,7 @@ pub(in crate::frontend) async fn run(
     let mut workspace_reference_open = false;
     // Show the composer immediately while historical events hydrate in order.
     draw(&mut terminal, &mut state, &catalog)?;
-    let mut next_frame = Instant::now() + FRAME_INTERVAL;
+    let mut next_frame = super::frames::Pacer::new(Instant::now());
     state.git_diff_refresh = session.git.is_some();
     request_git_summary(&sender, &session.session.session_id, &mut state).await;
 
@@ -146,7 +181,7 @@ pub(in crate::frontend) async fn run(
             &mut next_frame,
         )?;
         tokio::select! {
-            () = tokio::time::sleep_until(next_frame.into()), if dirty && !replaying => {}
+            () = tokio::time::sleep_until(next_frame.deadline().into()), if dirty && !replaying => {}
             event = events.next(), if events_open => {
                 match event {
                     Ok(Some(frame)) => {
@@ -214,12 +249,7 @@ pub(in crate::frontend) async fn run(
                     &sender, session, events_open, &mut workspace_reference_open, &mut state,
                 ).await;
             }
-            result = async {
-                match clipboard_preparation.as_mut() {
-                    Some(preparation) => preparation.await,
-                    None => std::future::pending().await,
-                }
-            }, if clipboard_preparation.is_some() => {
+            result = await_optional(&mut clipboard_preparation), if clipboard_preparation.is_some() => {
                 clipboard_preparation = None;
                 handle_clipboard_preparation(
                     result,
@@ -233,6 +263,11 @@ pub(in crate::frontend) async fn run(
             _ = animation.tick(), if state.is_animating() => {
                 dirty = true;
             }
+            status = copy_status(&mut state.clipboard_copy), if state.clipboard_copy.is_some() => {
+                state.clipboard_copy = None;
+                state.reader.status(status);
+                dirty = true;
+            }
             () = sleep_until_reconnect(state.reconnect_at), if state.reconnect_at.is_some() => {
                 if let Some(next_exit) =
                     probe_reconnect(&gateway_endpoint, &mut state, &mut reconnect_attempt).await
@@ -242,12 +277,7 @@ pub(in crate::frontend) async fn run(
                 }
             }
         }
-        guard.set_mouse_capture(
-            state
-                .preview
-                .as_ref()
-                .is_none_or(|preview| matches!(preview.content, super::PreviewContent::Diff(_))),
-        )?;
+        guard.set_mouse_capture(captures_mouse(&state))?;
     }
     drop(clipboard_preparation);
     drop(terminal);
@@ -539,6 +569,27 @@ async fn handle_terminal_input(
         let action = terminal_action(event, state, catalog, dirty);
         match action {
             UiAction::None => {}
+            UiAction::CopyTranscript(text) => {
+                if std::env::var_os("SSH_CONNECTION").is_some()
+                    || std::env::var_os("SSH_TTY").is_some()
+                {
+                    match super::clipboard::terminal_copy(&text) {
+                        Ok(sequence) => {
+                            execute!(io::stdout(), Print(sequence))?;
+                            state
+                                .reader
+                                .status("Copy requested from terminal · paste to verify".into());
+                        }
+                        Err(error) => state.reader.status(error),
+                    }
+                } else {
+                    match super::clipboard::copy_text(text) {
+                        Ok(receiver) => state.clipboard_copy = Some(receiver),
+                        Err(error) => state.reader.status(error),
+                    }
+                }
+                *dirty = true;
+            }
             UiAction::PasteClipboard => {
                 paste_clipboard(state, uploads, clipboard_preparation);
             }
@@ -775,12 +826,15 @@ fn draw_if_dirty(
     catalog: &UiCatalog,
     dirty: &mut bool,
     replaying: bool,
-    next_frame: &mut Instant,
+    next_frame: &mut super::frames::Pacer,
 ) -> Result<()> {
-    if *dirty && !replaying && Instant::now() >= *next_frame {
+    if *dirty {
+        next_frame.request(Instant::now());
+    }
+    if *dirty && !replaying && Instant::now() >= next_frame.deadline() {
         draw(terminal, state, catalog)?;
         *dirty = false;
-        *next_frame = Instant::now() + FRAME_INTERVAL;
+        next_frame.presented(Instant::now());
     }
     Ok(())
 }

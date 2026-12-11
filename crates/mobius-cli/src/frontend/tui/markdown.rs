@@ -24,6 +24,17 @@ pub(super) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'stati
     writer.finish()
 }
 
+/// Logical lines for the reader: table layout uses the viewport width, but prose soft wraps
+/// are left to the reader so they never become copied hard breaks.
+pub(super) fn logical(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
+    let mut writer = Writer::new(base, width);
+    writer.soft_wrap = false;
+    for event in Parser::new_ext(source, options()) {
+        writer.event(event);
+    }
+    writer.finish()
+}
+
 /// Optional leading prefix applied to rendered markdown lines (`first` on line 0, `rest` after).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct LinePrefix {
@@ -226,6 +237,7 @@ struct Table {
 }
 
 struct Writer {
+    soft_wrap: bool,
     base: Style,
     width: usize,
     lines: Vec<Line<'static>>,
@@ -245,6 +257,7 @@ struct Writer {
 impl Writer {
     fn new(base: Style, width: usize) -> Self {
         Self {
+            soft_wrap: true,
             base,
             width: width.max(1),
             lines: Vec::new(),
@@ -543,12 +556,16 @@ impl Writer {
             if self.in_code_block {
                 continuation.push_str("│ ");
             }
-            self.lines.extend(wrap_line(
-                line,
-                self.width,
-                &continuation,
-                self.in_code_block,
-            ));
+            if self.soft_wrap {
+                self.lines.extend(wrap_line(
+                    line,
+                    self.width,
+                    &continuation,
+                    self.in_code_block,
+                ));
+            } else {
+                self.lines.push(line);
+            }
         }
     }
 
@@ -591,7 +608,7 @@ impl Writer {
         let Some(table) = self.table.take() else {
             return;
         };
-        let widths: Vec<usize> = (0..table.alignments.len())
+        let mut widths: Vec<usize> = (0..table.alignments.len())
             .map(|column| {
                 table
                     .rows
@@ -604,6 +621,53 @@ impl Writer {
             .collect();
         let prefix_width =
             self.blockquote_depth * 2 + self.items.last().map_or(0, |item| item.continuation_width);
+        let budget = self
+            .width
+            .saturating_sub(prefix_width + widths.len().saturating_sub(1) * 3);
+        // Preserve compact statuses/counts; paths and URLs surrender excess width before prose.
+        let metrics: Vec<_> = widths
+            .iter()
+            .enumerate()
+            .map(|(column, natural)| {
+                let values: Vec<_> = table
+                    .rows
+                    .iter()
+                    .filter_map(|(row, _)| row.get(column))
+                    .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+                    .collect();
+                let tokens = values.iter().any(|v| v.contains('/') || v.contains("://"));
+                let compact = *natural <= 12;
+                let minimum = if compact {
+                    *natural
+                } else if tokens {
+                    10
+                } else {
+                    14
+                };
+                (
+                    minimum.min(*natural),
+                    if compact {
+                        0
+                    } else if tokens {
+                        2
+                    } else {
+                        1
+                    },
+                )
+            })
+            .collect();
+        while widths.iter().sum::<usize>() > budget {
+            let candidate = widths
+                .iter_mut()
+                .zip(&metrics)
+                .filter(|(w, metric)| **w > metric.0)
+                .max_by_key(|(w, metric)| (metric.1, **w - metric.0))
+                .map(|(width, _)| width);
+            let Some(column) = candidate else {
+                break;
+            };
+            *column -= 1;
+        }
         let stacked =
             widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3 + prefix_width
                 > self.width;
@@ -631,32 +695,51 @@ impl Writer {
             }
         } else {
             for (row, header) in table.rows {
-                for (column, cell) in row.into_iter().enumerate() {
-                    if column > 0 {
-                        self.push_styled(" │ ", current().style(Role::Border));
-                    }
-                    let padding = widths
-                        .get(column)
-                        .copied()
-                        .unwrap_or_default()
-                        .saturating_sub(cell.iter().map(Span::width).sum());
-                    let left = match table.alignments.get(column) {
-                        Some(Alignment::Right) => padding,
-                        Some(Alignment::Center) => padding / 2,
-                        Some(Alignment::Left | Alignment::None) | None => 0,
-                    };
-                    self.push(&" ".repeat(left));
-                    for span in cell {
-                        let style = if header {
-                            span.style.add_modifier(Modifier::BOLD)
-                        } else {
-                            span.style
+                let cells: Vec<_> = widths
+                    .iter()
+                    .enumerate()
+                    .map(|(column, width)| {
+                        let cell = row
+                            .get(column)
+                            .into_iter()
+                            .flatten()
+                            .map(|span| Span::styled(span.content.as_ref().to_owned(), span.style))
+                            .collect::<Vec<_>>();
+                        wrap_line(Line::from(cell), (*width).max(1), "", false)
+                    })
+                    .collect();
+                let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+                for display_row in 0..height {
+                    for (column, wrapped) in cells.iter().enumerate() {
+                        let cell = wrapped
+                            .get(display_row)
+                            .map_or(&[][..], |line| line.spans.as_slice());
+                        if column > 0 {
+                            self.push_styled(" │ ", current().style(Role::Border));
+                        }
+                        let padding = widths
+                            .get(column)
+                            .copied()
+                            .unwrap_or_default()
+                            .saturating_sub(cell.iter().map(Span::width).sum());
+                        let left = match table.alignments.get(column) {
+                            Some(Alignment::Right) => padding,
+                            Some(Alignment::Center) => padding / 2,
+                            Some(Alignment::Left | Alignment::None) | None => 0,
                         };
-                        self.push_styled(&span.content, style);
+                        self.push(&" ".repeat(left));
+                        for span in cell {
+                            let style = if header {
+                                span.style.add_modifier(Modifier::BOLD)
+                            } else {
+                                span.style
+                            };
+                            self.push_styled(&span.content, style);
+                        }
+                        self.push(&" ".repeat(padding - left));
                     }
-                    self.push(&" ".repeat(padding - left));
+                    self.flush();
                 }
-                self.flush();
                 if header {
                     self.push_styled(
                         &widths

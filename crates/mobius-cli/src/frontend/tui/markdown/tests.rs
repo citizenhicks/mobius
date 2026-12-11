@@ -35,6 +35,46 @@ fn wraps_lists_quotes_and_unicode_without_losing_styles() {
 }
 
 #[test]
+fn table_allocation_keeps_status_compact_and_prefers_prose_over_long_paths() {
+    let path = "crates/mobius-cli/src/frontend/tui/very_long_module_name.rs";
+    let prose = "A detailed explanation that should wrap across several readable lines without losing words";
+    let source =
+        format!("| Status | Path | Explanation |\n|---|---|---|\n| OK | {path} | {prose} |");
+    let lines = render(&source, Style::default(), 60);
+    assert!(lines.iter().all(|line| line.width() <= 60));
+    let text = plain_text(&lines);
+    let header: Vec<_> = text.lines().next().unwrap().split(" │ ").collect();
+    assert_eq!(header[0].len(), "Status".len());
+    assert_eq!(header[1].len(), 10);
+    assert!(header[2].len() > header[1].len());
+    let rows: Vec<_> = text
+        .lines()
+        .skip(2)
+        .map(|line| line.split(" │ ").collect::<Vec<_>>())
+        .collect();
+    assert!(rows.len() > 1);
+    assert_eq!(
+        rows.iter().map(|row| row[1].trim()).collect::<String>(),
+        path
+    );
+    assert_eq!(
+        rows.iter()
+            .flat_map(|row| row[2].split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" "),
+        prose
+    );
+
+    let narrow = render(&source, Style::default(), 20);
+    assert!(narrow.iter().all(|line| line.width() <= 20));
+    let text = plain_text(&narrow);
+    assert!(text.contains("Status: OK"));
+    assert!(text.contains("Path:"));
+    assert!(text.contains("Explanation:"));
+    assert!(!text.contains(" │ "));
+}
+
+#[test]
 fn streaming_cache_matches_full_render_through_containers_references_and_resizing() {
     for source in [
         "First **paragraph**.\n\nSecond paragraph.\n\n# Heading\n\nTail",

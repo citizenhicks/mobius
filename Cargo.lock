@@ -4838,6 +4838,7 @@ version = "0.18.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "clap_mangen",
