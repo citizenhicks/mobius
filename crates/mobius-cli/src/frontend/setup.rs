@@ -21,7 +21,8 @@ use super::terminal::{MAX_ENDPOINT_BYTES, Screen, open_screen};
 const MIN_INLINE_DESCRIPTION_WIDTH: usize = 20;
 
 const UPDATE_BOT_LABEL: &str = "Update this Bot";
-const UPDATE_BOT_DESCRIPTION: &str = "Apply these settings to every chat owned by this Bot";
+const UPDATE_BOT_DESCRIPTION: &str =
+    "Save this Bot profile; idle and resumed chats adopt it automatically";
 const SAVE_DEFAULT_LABEL: &str = "Save Bot template";
 const SAVE_DEFAULT_DESCRIPTION: &str = "Use these settings when creating Bots";
 

@@ -100,6 +100,7 @@ pub(crate) enum CommandAction {
 pub(crate) enum UiAction {
     None,
     PasteClipboard,
+    CopyTranscript(String),
     Submit(Box<Op>),
     Resume(mobius::SessionId),
     Gateway(GatewayAction),

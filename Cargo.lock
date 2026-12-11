@@ -4795,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "mobius"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "bm25",
@@ -4834,10 +4834,11 @@ dependencies = [
 
 [[package]]
 name = "mobius-cli"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "clap_mangen",
@@ -4880,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-desktop"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4924,7 +4925,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-gateway"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

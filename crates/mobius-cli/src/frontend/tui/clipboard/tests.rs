@@ -14,6 +14,19 @@ async fn handled(
 const UPLOAD_ID: &str = "6752c95f-f2f6-4845-928d-93db92ee0e2a";
 
 #[test]
+fn terminal_copy_is_lossless_bounded_and_uses_safe_base64() {
+    use base64::Engine as _;
+    let text = "界 e\u{301}\n\x1b]unsafe;payload\x07";
+    let sequence = terminal_copy(text).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    assert!(sequence.contains(&format!("52;c;{encoded}\x07")));
+    assert!(!sequence.contains("unsafe;payload"));
+    assert!(terminal_copy("").is_err());
+    assert!(terminal_copy(&"a".repeat(100_000)).is_ok());
+    assert!(terminal_copy(&"a".repeat(100_001)).is_err());
+}
+
+#[test]
 fn local_attachments_must_be_regular_files() {
     let directory = tempfile::tempdir().expect("tempdir");
     assert!(UploadCandidate::from_file(directory.path()).is_err());

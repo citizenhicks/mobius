@@ -2,6 +2,49 @@ use super::support::*;
 use super::*;
 
 #[test]
+fn transcript_shortcuts_preserve_composer_edits_and_interrupt_without_selection() {
+    let catalog = default_catalog();
+    let mut state = state();
+    state.push("select me", TranscriptTone::Assistant);
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .unwrap();
+    state.insert_text("draft");
+    state.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT), &catalog);
+    assert!(!state.reader.has_selection());
+    assert_eq!(state.composer.text, "draft");
+    state.composer.text.clear();
+    state.composer.cursor = 0;
+    state.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &catalog);
+    assert!(state.reader.has_selection());
+    assert_eq!(
+        state.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            &catalog
+        ),
+        UiAction::CopyTranscript("s".into())
+    );
+    state.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &catalog);
+    assert!(!state.reader.has_selection());
+    assert_eq!(
+        state.handle_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+            &catalog
+        ),
+        UiAction::CopyTranscript("select me".into())
+    );
+    state.start_turn("working".into());
+    assert_ne!(
+        state.handle_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            &catalog
+        ),
+        UiAction::CopyTranscript("select me".into())
+    );
+}
+
+#[test]
 fn composer_dispatches_commands_and_active_turn_steering() {
     let catalog = default_catalog();
     let mut idle = state();

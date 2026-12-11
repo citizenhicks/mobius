@@ -6,10 +6,12 @@ mod clipboard;
 mod diff;
 mod dither;
 mod events;
+mod frames;
 mod highlight;
 mod input;
 mod markdown;
 mod motion;
+mod reader;
 mod references;
 pub(super) mod runtime;
 mod view;
@@ -48,7 +50,7 @@ fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TranscriptTone {
     Assistant,
     Reasoning,
@@ -71,6 +73,7 @@ impl From<FrontendTone> for TranscriptTone {
 }
 
 struct TranscriptEntry {
+    serial: u64,
     id: Option<BlockKey>,
     group: Option<BlockKey>,
     title: Option<String>,
@@ -83,8 +86,6 @@ struct TranscriptEntry {
     rendered: Option<(u16, RenderedTranscript)>,
     /// Incremental Markdown state while gateway text deltas extend this entry.
     stream: Option<Box<markdown::StreamCache>>,
-    /// When a running tool row first appeared, so its title can decode into place.
-    appeared: Option<Instant>,
 }
 
 struct RenderedTranscript {
@@ -96,8 +97,6 @@ struct RenderedTranscript {
     source_bytes: usize,
     /// A running tool whose first line leads with a marker the frame replaces with a spinner.
     spinner: bool,
-    /// When that tool row appeared; its title scrambles for a moment after.
-    appeared: Option<Instant>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -365,6 +364,8 @@ struct InputDraft {
 
 #[derive(Default)]
 struct TuiState {
+    reader: reader::Reader,
+    clipboard_copy: Option<clipboard::CopyResult>,
     widgets: KeyedWidgets,
     transcript: VecDeque<TranscriptEntry>,
     transcript_viewport: Viewport,
@@ -411,8 +412,6 @@ struct TuiState {
     background_approval_count: usize,
     history_cursor: Option<mobius_gateway::wire::HistoryCursor>,
     history_request_id: Option<Arc<str>>,
-    /// Newly prepended history entries whose rendered rows should shift a scrolled-up viewport.
-    pending_prepend_entries: usize,
     deletion_request_id: Option<Arc<str>>,
     file_download: Option<PendingFileDownload>,
     /// Each block item still shown, for the gateway's block appends.
@@ -451,7 +450,7 @@ impl TuiState {
 
     /// Whether a spinner is on screen: a working turn or a pending reconnect.
     fn is_animating(&self) -> bool {
-        self.is_working() || self.reconnect_at.is_some()
+        motion::enabled() && (self.is_working() || self.reconnect_at.is_some())
     }
 
     /// Puts composer text carried over from a previous connection back in place.
@@ -762,6 +761,7 @@ impl TuiState {
             return;
         }
         self.transcript.push_back(TranscriptEntry {
+            serial: reader::next_serial(),
             id,
             group,
             title: (!title.is_empty()).then_some(title),
@@ -773,9 +773,6 @@ impl TuiState {
             pending: block.state == FrontendBlockState::Pending,
             rendered: None,
             stream: None,
-            appeared: (block.state == FrontendBlockState::Pending
-                && block.role == FrontendBlockRole::Tool)
-                .then(Instant::now),
         });
         self.trim_transcript(Evict::Oldest);
     }
@@ -857,6 +854,7 @@ impl TuiState {
             return;
         }
         self.transcript.push_back(TranscriptEntry {
+            serial: reader::next_serial(),
             id: None,
             group: None,
             title,
@@ -868,7 +866,6 @@ impl TuiState {
             pending: false,
             rendered: None,
             stream: None,
-            appeared: None,
         });
         self.trim_transcript(Evict::Oldest);
     }

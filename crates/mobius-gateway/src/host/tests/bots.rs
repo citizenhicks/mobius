@@ -494,3 +494,105 @@ async fn a_new_bot_drops_a_default_model_choice_the_gateway_no_longer_offers() {
     let config = bot.config.config.mobius().unwrap();
     assert_eq!(config.middleware.setting("voice", "model"), None);
 }
+
+#[tokio::test]
+async fn bot_profile_update_rebinds_busy_chat_on_settle_and_idle_chat_on_snapshot() {
+    let (root, gateway, bot) = gateway_with_bot().await;
+    let workspace = test_workspace(&root);
+    let model = Arc::new(super::hooks::CaptureModel::default());
+    super::hooks::install_model(&gateway, &bot, Arc::clone(&model)).await;
+
+    let host = gateway.create_session(&workspace, &bot.id).await.unwrap();
+    let id = host.session_id().share();
+    assert!(host.accepts_file_attachments().await.unwrap());
+    let initial_model = bot.config.config.mobius().unwrap().provider.model.clone();
+
+    // Start a turn and pause it inside the model call so the resident chat is busy.
+    host.submit(Submission {
+        id: Uuid::new_v4().to_string().into(),
+        op: Op::Message {
+            message: MessageSubmission {
+                author: MessageAuthor::User,
+                text: "Hold this turn open".into(),
+                attachments: Vec::new(),
+                reply: None,
+                requested_delivery: None,
+                target_turn_id: None,
+            },
+        },
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), model.entered.notified())
+        .await
+        .expect("model call entered");
+
+    // Update the Bot's model and capabilities while the chat is busy.
+    let mut updated_config = (**bot.config.config.mobius().unwrap()).clone();
+    updated_config.provider.model = "gpt-6-luna".into();
+    updated_config.provider.reasoning_effort = Some("low".into());
+    updated_config.middleware.set_enabled("attachments", false);
+    assert_ne!(initial_model, "gpt-6-luna");
+    let mut updates = host.subscribe();
+    let updated_bot = gateway
+        .update_bot(
+            &bot.id,
+            bot.config.revision,
+            crate::bots::BotIdentity {
+                name: &bot.name,
+                description: &bot.description,
+                tint: bot.tint,
+                shape: bot.shape,
+            },
+            crate::wire::HarnessConfig::Mobius(Arc::new(updated_config.clone())),
+        )
+        .await
+        .expect("update Bot while chat is busy");
+
+    // Release the turn; once idle, the resident chat adopts the updated Bot automatically.
+    model.release.notify_one();
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let frame = updates.recv().await.expect("session event");
+            if let crate::wire::ServerMessage::SessionChanged { payload } = &frame.message {
+                break payload.clone();
+            }
+        }
+    })
+    .await
+    .expect("SessionChanged after busy turn settled");
+    assert_eq!(&*changed.session.model.model, "gpt-6-luna");
+    assert_eq!(
+        changed.session.model.reasoning_effort.as_deref(),
+        Some("low")
+    );
+    assert!(!host.accepts_file_attachments().await.unwrap());
+
+    // Reopening a resident chat after another Bot update adopts it immediately on Snapshot,
+    // without waiting for a separate RefreshBot command or new user message.
+    updated_config.provider.model = initial_model.clone();
+    updated_config.provider.reasoning_effort = Some("medium".into());
+    updated_config.middleware.set_enabled("attachments", true);
+    let _bot = gateway
+        .update_bot(
+            &updated_bot.id,
+            updated_bot.config.revision,
+            crate::bots::BotIdentity {
+                name: &updated_bot.name,
+                description: &updated_bot.description,
+                tint: updated_bot.tint,
+                shape: updated_bot.shape,
+            },
+            crate::wire::HarnessConfig::Mobius(Arc::new(updated_config)),
+        )
+        .await
+        .expect("second Bot update");
+    let reopened = gateway.open_session(&id).await.unwrap();
+    let snapshot = reopened.snapshot(None).await.unwrap();
+    assert_eq!(&*snapshot.ready.session.model.model, initial_model);
+    assert_eq!(
+        snapshot.ready.session.model.reasoning_effort.as_deref(),
+        Some("medium")
+    );
+    assert!(reopened.accepts_file_attachments().await.unwrap());
+}

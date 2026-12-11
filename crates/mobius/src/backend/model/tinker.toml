@@ -1,0 +1,108 @@
+# Provider-owned model catalog, verified 2026-12-11 against
+# https://tinker-docs.thinkingmachines.ai/tinker/serverless.json and
+# https://tinker-docs.thinkingmachines.ai/tinker/serving/features/.
+# Fine-tuned LoRA checkpoints use `<serving-id>;tinker://<run_id>/sampler_weights/<name>`.
+default_model = "thinkingmachines/Inkling-2-Small:peft:262144:serving"
+image_input_models = [
+    "thinkingmachines/Inkling-2-Small:peft:262144:serving",
+    "thinkingmachines/Inkling-2-Mini:peft:262144:serving",
+]
+
+[[reasoning]]
+id = "none"
+label = "None"
+description = "Lowest reasoning or disabled where supported"
+
+[[reasoning]]
+id = "minimal"
+label = "Minimal"
+description = "Use minimal reasoning"
+
+[[reasoning]]
+id = "low"
+label = "Low"
+description = "Prefer speed and lower cost"
+
+[[reasoning]]
+id = "medium"
+label = "Medium"
+description = "Balance reasoning and latency"
+
+[[reasoning]]
+id = "high"
+label = "High"
+description = "Deeper reasoning for complex work"
+
+[[reasoning]]
+id = "xhigh"
+label = "Extra high"
+description = "Extended reasoning for demanding work"
+
+[[reasoning]]
+id = "max"
+label = "Maximum"
+description = "Use maximum available reasoning"
+
+# Inkling 2 treats "xhigh" and "max" as the same level, so advertise "max" without duplicating it.
+[[models]]
+id = "thinkingmachines/Inkling-2-Small:peft:262144:serving"
+label = "Inkling 2 Small"
+description = "Thinking Machines' flagship hybrid vision-language MoE model"
+default_reasoning = "high"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["none", "minimal", "low", "medium", "high", "max"]
+
+[[models]]
+id = "thinkingmachines/Inkling-2-Mini:peft:262144:serving"
+label = "Inkling 2 Mini"
+description = "Thinking Machines' fast hybrid vision-language MoE model"
+default_reasoning = "high"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["none", "minimal", "low", "medium", "high", "max"]
+
+[[models]]
+id = "zai-org/GLM-5.3:peft:262144:serving"
+label = "GLM-5.3"
+description = "Z.ai's flagship reasoning MoE model"
+default_reasoning = "max"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["low", "high", "max"]
+
+[[models]]
+id = "zai-org/GLM-5.3-Flash:peft:262144:serving"
+label = "GLM-5.3-Flash"
+description = "Z.ai's fast reasoning MoE model"
+default_reasoning = "max"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["low", "high", "max"]
+
+[[models]]
+id = "deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144:serving"
+label = "DeepSeek-V4.1-Flash-1017"
+description = "DeepSeek's fast hybrid MoE model"
+default_reasoning = "high"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["none", "low", "high", "max"]
+
+[[models]]
+id = "Qwen/Qwen4-35B-A3B:peft:262144:serving"
+label = "Qwen4-35B-A3B"
+description = "Qwen's compact hybrid MoE model"
+default_reasoning = "high"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["none", "low", "high", "xhigh"]
+
+[[models]]
+id = "Qwen/Qwen3.8-27B:peft:262144:serving"
+label = "Qwen3.8-27B"
+description = "Qwen's dense hybrid reasoning model"
+default_reasoning = "xhigh"
+context_window = 262144
+tool_discovery = "rebuild"
+reasoning = ["none", "low", "medium", "xhigh"]

@@ -140,7 +140,7 @@ that must call one tool, such as checkpoint preparation. The Mistral and OpenAI 
 adapters use this template. Other requests retain the adapter’s usual tool selection.
 
 Model catalogs (`anthropic.toml`, `openai.toml`, `kimi.toml`, `deepseek.toml`,
-`mistral.toml`) can be
+`mistral.toml`, `aimlapi.toml`, `tinker.toml`) can be
 replaced without a rebuild: a file with the same name in `<state dir>/models/` is read at
 gateway start instead of the bundled copy. A file that fails to parse or names an
 unlisted default model or reasoning effort is ignored with a warning. For editable
@@ -151,7 +151,7 @@ stored model records to change that setup.
 
 Every provider uses the same setup and registration path. Only Codex and OpenAI
 socket lock their model catalogs; their setup `models` arrays remain empty.
-Anthropic, Kimi, DeepSeek and Mistral seed a new setup from their bundled catalogs.
+Anthropic, Kimi, DeepSeek, Mistral, AI/ML API and Tinker seed a new setup from their bundled catalogs.
 OpenRouter and Local start empty. After saving, an editable setup's `models` array
 is authoritative: changing the bundled catalog does not add removed models back.
 
@@ -181,7 +181,7 @@ The setup's `selection.base_url`, `selection.web_search`, and optional
 `selection.tool_discovery` apply to its models. Discovery accepts `native` or
 `rebuild`; omission uses each model's default and any provider endpoint policy.
 The gateway advertises supported modes and rejects unsupported choices before
-saving. Kimi and Mistral support `rebuild` only. Choosing `native` for a custom endpoint
+saving. Kimi, Mistral, AI/ML API and Tinker support `rebuild` only. Choosing `native` for a custom endpoint
 requires that endpoint to implement the provider's native discovery protocol.
 
 App registration edits model IDs, reasoning choices/defaults and provider-level
@@ -553,7 +553,7 @@ Legacy SSH source records require a fresh HTTPS installation for this release.
 | `MOBIUS_COMPUTER_RUNTIME` | Pre-provisioned resources when `computer.directory` is omitted |
 | `MOBIUS_GATEWAY_ACCESS_EXPIRES_AT` | Explicit access expiry, Unix seconds |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Default-endpoint provider credentials |
-| `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` | Other default-endpoint provider credentials |
+| `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY`, `TINKER_API_KEY` | Other default-endpoint provider credentials |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | HTTP client and managed installer proxy policy, including lowercase variants. Extension Git connects directly to its HTTPS origin. |
 | `SSL_CERT_FILE` | PEM trust bundle for direct TLS, provider connections and managed downloads. |
 | `npm_config_cafile`, `NODE_EXTRA_CA_CERTS` | Additional PEM trust file for package and browser downloads. Explicit `computer.ca_file` takes precedence, then the npm-specific file for packages. |
