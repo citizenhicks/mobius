@@ -170,6 +170,7 @@ fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname()
         .body(())
         .expect("request");
     let rejection = WebSocketUpgradePolicy {
+        relay_id: &mut None,
         expected_host: None,
     }
     .on_request(&browser, Response::new(()))
@@ -185,6 +186,7 @@ fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname()
     let hostname = std::sync::OnceLock::new();
 
     let rejection = WebSocketUpgradePolicy {
+        relay_id: &mut None,
         expected_host: Some(&hostname),
     }
     .on_request(&request, Response::new(()))
@@ -195,6 +197,7 @@ fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname()
         .set("bright-river.trycloudflare.com".to_owned())
         .expect("hostname");
     WebSocketUpgradePolicy {
+        relay_id: &mut None,
         expected_host: Some(&hostname),
     }
     .on_request(&request, Response::new(()))

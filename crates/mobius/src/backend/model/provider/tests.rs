@@ -65,7 +65,7 @@ fn current_provider_catalogs_advertise_supported_models_and_efforts() {
     for id in ["openai_socket", "openai_codex"] {
         let definition = provider(id).unwrap();
         assert_eq!(definition.default_model(), Some("gpt-6.2-sol"));
-        for model_id in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+        for model_id in ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra"] {
             let model = definition
                 .models()
                 .iter()

@@ -67,7 +67,7 @@ async fn paired_channel_requires_the_pinned_signer_and_standalone_mlkem() {
                 a,
                 credential_key(if expected { &code } else { &wrong }).unwrap()
             ),
-            acceptor.accept(byte_stream(b))
+            acceptor.accept(byte_stream(b, None))
         );
         if !expected {
             assert!(client.is_err(), "wrong pin must fail");
@@ -128,7 +128,7 @@ async fn a_valid_tls_signer_alone_cannot_complete_gateway_authentication() {
     let acceptor = identity.acceptor();
     let (client, server) = tokio::join!(
         connect(client, identity.public),
-        acceptor.accept(byte_stream(server))
+        acceptor.accept(byte_stream(server, None))
     );
     let mut client = client.unwrap();
     let mut server = server.unwrap();
@@ -168,7 +168,7 @@ async fn paired_client_rejects_hybrid_and_classical_only_gateways() {
         let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         let (client_result, server_result) = tokio::join!(
             connect(client, identity.public),
-            acceptor.accept(byte_stream(server))
+            acceptor.accept(byte_stream(server, None))
         );
         assert!(
             client_result.is_err(),
@@ -237,7 +237,7 @@ async fn encrypted_relay_probe() {
         let acceptor = identity.acceptor();
         let (client, gateway) = tokio::join!(
             connect(client, identity.public),
-            acceptor.accept(byte_stream(gateway))
+            acceptor.accept(byte_stream(gateway, None))
         );
         let mut client = client.unwrap();
         let mut gateway = gateway.unwrap();
@@ -267,6 +267,35 @@ async fn encrypted_relay_probe() {
     }
 }
 
+#[tokio::test]
+async fn tunnel_distinguishes_peer_close_from_an_unframed_disconnect() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    for framed in [true, false] {
+        let (a, b) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(a, Role::Server, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Client, None).await;
+        let (_client, transport) = tokio::io::duplex(MAX_RECORD);
+        if framed {
+            peer.close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "private".into(),
+            }))
+            .await
+            .unwrap();
+        }
+        drop(peer);
+        let end = forward(socket, transport).await.unwrap();
+        assert_eq!(
+            end,
+            if framed {
+                ("peer_close", Some(1000))
+            } else {
+                ("missing_close_frame", None)
+            }
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn missing_or_stale_pong_closes_the_tunnel() {
     let (a, b) = tokio::io::duplex(4096);
@@ -284,11 +313,7 @@ async fn missing_or_stale_pong_closes_the_tunnel() {
     };
     assert_ne!(first, second);
     peer.send(Message::Pong(first)).await.unwrap();
-    let result = task.await.unwrap();
-    assert!(
-        matches!(result, Err(Error::Io(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
-        "stale pong must close the tunnel with TimedOut, got: {result:?}"
-    );
+    assert_eq!(task.await.unwrap().unwrap(), ("pong_timeout", None));
 }
 
 #[tokio::test]

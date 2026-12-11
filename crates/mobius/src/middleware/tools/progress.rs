@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::{Catalog, RepeatDecision};
 use crate::backend::model::{ModelInput, internal_user_message};
 use crate::protocol::{
-    HostedToolExecution, ModelEvent, content_parts, content_parts_mut, internal_message_kind,
+    EventMsg, HostedToolExecution, ToolCallBeginEvent, ToolCallEndEvent, content_parts,
+    content_parts_mut, internal_message_kind,
 };
 use crate::{Error, Result};
 
@@ -44,37 +45,56 @@ impl HostedObserver {
         })
     }
 
-    /// Consumes hosted execution events and returns every other event unchanged.
-    ///
-    /// # Errors
-    ///
-    /// Stops the response when the turn's repeat limit is reached.
-    pub(crate) fn observe(
+    /// Publish completed discovery through the same transcript blocks as local tools.
+    /// Provider-side searches never enter the local execution queue.
+    pub(crate) fn completed(
         &self,
-        model_step_id: &str,
-        event: ModelEvent,
-    ) -> Result<Option<ModelEvent>> {
-        match event {
-            ModelEvent::HostedToolStarted { .. } => {
-                self.stop_if_limited()?;
-                Ok(None)
-            }
-            ModelEvent::HostedToolCompleted(execution) => {
-                let decision =
-                    self.catalog
-                        .observe_hosted(&self.turn_id, model_step_id, &execution)?;
-                if decision != RepeatDecision::Duplicate {
-                    self.progress()?.record(execution)?;
-                }
-                match decision {
-                    RepeatDecision::Warn => self.warned.store(true, Ordering::Relaxed),
-                    RepeatDecision::Stop => self.stop_if_limited()?,
-                    RepeatDecision::Continue | RepeatDecision::Duplicate => {}
-                }
-                Ok(None)
-            }
-            event => Ok(Some(event)),
+        model_step_id: &Arc<str>,
+        execution: HostedToolExecution,
+    ) -> Result<Option<[EventMsg; 2]>> {
+        let decision = self
+            .catalog
+            .observe_hosted(&self.turn_id, model_step_id, &execution)?;
+        if decision == RepeatDecision::Duplicate {
+            return Ok(None);
         }
+        let discovery = (execution.name.as_ref() == super::TOOLS_SEARCH_NAME).then(|| {
+            let arguments = if let Some(query) = execution
+                .arguments
+                .as_ref()
+                .and_then(|args| args["query"].as_str())
+            {
+                serde_json::json!({"query": crate::truncate_utf8(query, super::MAX_TOOL_SEARCH_QUERY_BYTES)})
+            } else {
+                serde_json::json!({})
+            };
+            (execution.call_id.share(), arguments)
+        });
+        self.progress()?.record(execution)?;
+        match decision {
+            RepeatDecision::Warn => self.warned.store(true, Ordering::Relaxed),
+            RepeatDecision::Stop => self.stop_if_limited()?,
+            RepeatDecision::Continue | RepeatDecision::Duplicate => {}
+        }
+        Ok(discovery.map(|(call_id, arguments)| {
+            [
+                EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                    model_step_id: Some(Arc::clone(model_step_id)),
+                    turn_id: Arc::clone(&self.turn_id),
+                    call_id: Arc::clone(&call_id),
+                    name: super::TOOLS_SEARCH_NAME.into(),
+                    arguments,
+                }),
+                EventMsg::ToolCallEnd(ToolCallEndEvent {
+                    model_step_id: Some(Arc::clone(model_step_id)),
+                    turn_id: Arc::clone(&self.turn_id),
+                    call_id,
+                    name: super::TOOLS_SEARCH_NAME.into(),
+                    output: Default::default(),
+                    is_error: false,
+                }),
+            ]
+        }))
     }
 
     /// Returns the context items this response's hosted work adds: a progress delta and,
@@ -88,7 +108,7 @@ impl HostedObserver {
         Ok(input)
     }
 
-    fn stop_if_limited(&self) -> Result<()> {
+    pub(crate) fn stop_if_limited(&self) -> Result<()> {
         match self.catalog.repeat_stop(&self.turn_id)? {
             Some(reason) => Err(Error::Stopped(reason.to_owned())),
             None => Ok(()),

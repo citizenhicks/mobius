@@ -42,9 +42,18 @@ tool_discovery = "native"
 reasoning = ["low", "medium", "high", "xhigh", "max"]
 
 [[models]]
+id = "gpt-6.3-astra"
+label = "6.3 Astra"
+description = "Most capable model for the hardest end-to-end work"
+default_reasoning = "medium"
+context_window = 1050000
+tool_discovery = "native"
+reasoning = ["low", "medium", "high", "xhigh", "max"]
+
+[[models]]
 id = "gpt-6.2-astra"
 label = "6.2 Astra"
-description = "Most capable model for the hardest end-to-end work"
+description = "Advanced reasoning and complex coding tasks"
 default_reasoning = "medium"
 context_window = 1050000
 tool_discovery = "native"

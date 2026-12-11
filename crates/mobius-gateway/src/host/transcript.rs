@@ -675,6 +675,32 @@ impl TranscriptReducer {
             item.state = TranscriptItemState::Complete;
             item.target = target;
         }
+        // Unphased deltas can put both messages in the answer slot until completion.
+        // Keep the first position for the commentary, before the intervening tools.
+        if message
+            .content
+            .iter()
+            .any(|part| part.phase == ModelStepContentPhase::Commentary)
+            && target_phase == Some(ModelStepContentPhase::FinalAnswer)
+        {
+            let commentary = self.id(format_args!(
+                "assistant:{}:commentary",
+                message.model_step_id
+            ));
+            let answer = self.id(format_args!(
+                "assistant:{}:final_answer",
+                message.model_step_id
+            ));
+            if let [Some(before), Some(after)] = self.items.get_disjoint_mut([&commentary, &answer])
+                && before.position > after.position
+            {
+                std::mem::swap(&mut before.position, &mut after.position);
+                std::mem::swap(
+                    &mut Arc::make_mut(&mut before.item).recorded_at_ms,
+                    &mut Arc::make_mut(&mut after.item).recorded_at_ms,
+                );
+            }
+        }
     }
 
     fn notice(&mut self, step: &mut Step, notice: Notice<'_>, terminal: bool) {

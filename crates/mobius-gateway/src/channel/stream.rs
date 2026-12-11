@@ -13,8 +13,9 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, Du
 use tokio::sync::Notify;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{Bytes, Message};
+use tokio_tungstenite::tungstenite::{Bytes, Error as WebSocketError, Message};
 
 use super::tls;
 use crate::wire::{WRITE_TIMEOUT, websocket_error};
@@ -104,7 +105,7 @@ where
     let config = tls::client(pin).map_err(crypto_error)?;
     let name = rustls::pki_types::ServerName::try_from("gateway.invalid").map_err(crypto_error)?;
     Ok(TlsConnector::from(config)
-        .connect(name, byte_stream(socket))
+        .connect(name, byte_stream(socket, None))
         .await?)
 }
 
@@ -133,14 +134,32 @@ pub(crate) async fn verify_gateway<S: AsyncRead + AsyncWrite + Unpin>(
     .map_err(crypto_error)?
 }
 
-pub(crate) fn byte_stream<S>(socket: WebSocketStream<S>) -> DuplexStream
+pub(crate) fn byte_stream<S>(
+    socket: WebSocketStream<S>,
+    connection_id: Option<uuid::Uuid>,
+) -> DuplexStream
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (tls, transport) = tokio::io::duplex(MAX_RECORD);
     tokio::spawn(async move {
-        if let Err(error) = forward(socket, transport).await {
-            tracing::debug!(%error, "gateway WebSocket closed");
+        let started = tokio::time::Instant::now();
+        let result = forward(socket, transport).await;
+        if let Some(connection_id) = connection_id {
+            // The inner TLS stream only sees EOF. Never log peer-controlled close reasons.
+            let (cause, code, io_kind) = match result {
+                Ok((cause, code)) => (cause, code, None),
+                Err(Error::Io(error)) => ("io_error", None, Some(error.kind())),
+                Err(_) => ("protocol_error", None, None),
+            };
+            let age_ms = started.elapsed().as_millis();
+            if cause == "local_stream_ended" || (cause == "peer_close" && code == Some(1000)) {
+                tracing::info!(%connection_id, cause, code, age_ms, "gateway_websocket_closed");
+            } else {
+                tracing::warn!(%connection_id, cause, code, ?io_kind, age_ms, "gateway_websocket_closed");
+            }
+        } else {
+            tracing::debug!(?result, "gateway WebSocket closed");
         }
     });
     tls
@@ -149,7 +168,7 @@ where
 pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
     socket: WebSocketStream<S>,
     transport: DuplexStream,
-) -> Result<()> {
+) -> Result<(&'static str, Option<u16>)> {
     let (mut outgoing, mut incoming) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(transport);
     // Only control frames touch this counter; bulk data does not synchronize with the timer.
@@ -166,18 +185,16 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
             let message = tokio::select! {
                 biased;
                 () = flush.notified() => {
-                    tokio::time::timeout(WRITE_TIMEOUT, outgoing.flush())
-                        .await
-                        .map_err(crypto_error)?
-                        .map_err(websocket_error)?;
+                    let Ok(result) = tokio::time::timeout(WRITE_TIMEOUT, outgoing.flush()).await else {
+                        return Ok(("write_timeout", None));
+                    };
+                    result.map_err(tunnel_error)?;
                     continue;
                 }
                 _ = heartbeat.tick() => {
                     sequence = sequence.wrapping_add(1);
                     if outstanding.swap(sequence, Ordering::Relaxed) != 0 {
-                        return Err(Error::Io(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut, "gateway WebSocket pong timed out",
-                        )));
+                        return Ok(("pong_timeout", None));
                     }
                     Message::Ping(Bytes::copy_from_slice(&sequence.to_be_bytes()))
                 }
@@ -191,20 +208,31 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             };
             let closed = message.is_close();
-            tokio::time::timeout(WRITE_TIMEOUT, outgoing.send(message))
-                .await
-                .map_err(crypto_error)?
-                .map_err(websocket_error)?;
+            let Ok(result) = tokio::time::timeout(WRITE_TIMEOUT, outgoing.send(message)).await
+            else {
+                return Ok(("write_timeout", None));
+            };
+            result.map_err(tunnel_error)?;
             if closed {
-                return Ok(());
+                return Ok(("local_stream_ended", None));
             }
         }
     };
     let receiving = async {
         while let Some(msg) = incoming.next().await {
-            match msg.map_err(websocket_error)? {
+            if matches!(
+                msg,
+                Err(WebSocketError::Protocol(
+                    ProtocolError::ResetWithoutClosingHandshake
+                ))
+            ) {
+                return Ok(("missing_close_frame", None));
+            }
+            match msg.map_err(tunnel_error)? {
                 Message::Binary(bytes) => writer.write_all(&bytes).await?,
-                Message::Close(_) => break,
+                Message::Close(frame) => {
+                    return Ok(("peer_close", frame.map(|f| u16::from(f.code))));
+                }
                 Message::Pong(bytes) => {
                     if let Ok(nonce) = <[u8; 8]>::try_from(bytes.as_ref()) {
                         let _matched = outstanding.compare_exchange(
@@ -223,10 +251,17 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-        Ok(())
+        Ok(("peer_eof", None))
     };
     tokio::select! {
         result = sending => result,
         result = receiving => result,
+    }
+}
+
+fn tunnel_error(error: WebSocketError) -> Error {
+    match error {
+        WebSocketError::Io(error) => Error::Io(error),
+        other => websocket_error(other),
     }
 }
