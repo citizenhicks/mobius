@@ -39,6 +39,11 @@ pub(super) trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Whether a configured model ID accepts native image input.
+    fn supports_image_input(_model: &str) -> bool {
+        true
+    }
+
     /// Encodes one message payload.
     /// # Errors
     /// Returns content the provider cannot represent.
@@ -65,6 +70,7 @@ pub struct ChatCompletions<D> {
     service_tier: Option<String>,
     max_tokens: Option<u64>,
     search_tool: Option<&'static str>,
+    image_input: bool,
 }
 
 impl<D> ChatCompletions<D> {
@@ -106,7 +112,15 @@ impl<D> ChatCompletions<D> {
             service_tier: None,
             max_tokens: None,
             search_tool: None,
+            image_input: true,
         }
+    }
+
+    /// Sets whether this model accepts native image input.
+    #[must_use]
+    pub(super) const fn with_image_input(mut self, enabled: bool) -> Self {
+        self.image_input = enabled;
+        self
     }
 
     /// Selects an operator-configured reasoning effort.
@@ -191,11 +205,11 @@ impl<D: Dialect> Model for ChatCompletions<D> {
     }
 
     fn supports_image_input(&self) -> bool {
-        true
+        self.image_input
     }
 
     fn supports_tool_image_input(&self) -> bool {
-        D::TOOL_IMAGES
+        self.image_input && D::TOOL_IMAGES
     }
 
     fn prompt_cache_capability(&self) -> PromptCacheMode {
@@ -228,13 +242,15 @@ pub(super) fn build<D: Dialect>(
     _tool_discovery: ToolDiscoveryMode,
 ) -> Result<Arc<dyn Model>> {
     let api_key = config.credential.into_optional_api_key(D::ID)?;
+    let image_input = D::supports_image_input(&config.model);
     let mut provider = ChatCompletions::<D>::from_config(ApiKeyModel::new(
         api_key,
         base_url,
         config.model,
         config.http,
         config.transport,
-    )?);
+    )?)
+    .with_image_input(image_input);
     if let Some(effort) = config.reasoning_effort {
         provider = provider.with_reasoning_effort(effort)?;
     }

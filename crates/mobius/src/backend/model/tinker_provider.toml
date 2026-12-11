@@ -1,0 +1,10 @@
+language_apis = ["chat_completions"]
+supported_tool_discovery = ["rebuild"]
+symbol = "tinker"
+label = "Tinker"
+description = "Tinker Serving Chat Completions API"
+base_url = "https://serving.thinkingmachines.dev/prod/oai/api/v1"
+tool_discovery = "rebuild"
+search = ["off"]
+credential_env = "TINKER_API_KEY"
+# No `required_tool_choice`: non-default tool_choice violations return HTTP 422; Tinker recommends `auto`.

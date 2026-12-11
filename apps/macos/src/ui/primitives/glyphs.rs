@@ -99,6 +99,7 @@ pub fn known_symbol_icon(symbol: Option<&FrontendSymbol>) -> Option<&'static str
         ("settings_01", "hi.gear"),
         ("a2agent", "provider.a2agent"),
         ("aimlapi", "provider.aimlapi"),
+        ("tinker", "provider.tinker"),
         ("agent", "bot.face"),
         ("brain", "hi.stickyNote02"),
         ("branch", "hi.gitBranch"),

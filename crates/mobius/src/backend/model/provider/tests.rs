@@ -112,6 +112,7 @@ fn required_tool_choice_is_each_manifest_s_documented_wire_value() {
     );
     // No documented way to force a tool: the request stays on `auto`.
     assert_eq!(choice(&super::super::kimi::MANIFEST), "auto");
+    assert_eq!(choice(&super::super::tinker::MANIFEST), "auto");
     assert_eq!(
         serde_json::to_value(ToolChoice::new(
             super::super::mistral::MANIFEST
@@ -131,6 +132,7 @@ fn configured_discovery_is_applied_by_each_api_key_transport() {
         "responses",
         "openrouter",
         "aimlapi",
+        "tinker",
         "a2agent",
         "anthropic",
         "deepseek",
@@ -223,7 +225,8 @@ fn credentialless_providers_build_without_a_credential() {
             "kimi",
             "mistral",
             "openrouter",
-            "responses"
+            "responses",
+            "tinker",
         ])
     );
     let proxy = BaseUrl::new("https://proxy.example/v1").expect("proxy URL");

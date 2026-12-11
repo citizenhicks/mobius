@@ -45,6 +45,7 @@ mod responses;
 mod responses_socket;
 mod responses_wire;
 mod router;
+mod tinker;
 pub use cancellation::{ModelCancellation, ModelCancellationReason};
 pub(crate) use image_generation::MAX_IMAGE_PROMPT_CHARS;
 pub use image_generation::{
