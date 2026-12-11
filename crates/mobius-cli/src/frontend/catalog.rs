@@ -338,12 +338,12 @@ impl UiCatalog {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "Keys: Enter send · Ctrl-J newline · Alt+Enter alternate delivery while working · Esc/Ctrl-C stop · Ctrl-T transcript · Ctrl-P/N history · Ctrl-R recover draft\nEdit: Ctrl-A/E line ends · Ctrl-U clear line · Ctrl-W delete word\n\n{commands}"
+            "Keys: Enter send · Ctrl-J newline · Alt+Enter alternate delivery while working · Esc/Ctrl-C stop · Ctrl-P/N history · Ctrl-R recover draft\nEdit: Ctrl-A/E line ends · Ctrl-U clear line · Ctrl-W delete word\n\n{commands}"
         )
     }
 
     pub(crate) const COMPOSER_HINT: &'static str =
-        "Enter send · / commands · @ files · Ctrl-J newline · Ctrl-T transcript";
+        "Enter send · / commands · @ files · Ctrl-J newline";
 
     pub(crate) fn dispatch(
         &self,

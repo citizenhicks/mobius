@@ -69,6 +69,13 @@ fn snapshot_preview_only_prepends_pages_for_the_current_preview() {
         (&*unchanged.id, preview_messages(unchanged)),
         ("/root/agent", vec!["› latest"])
     );
+    assert_eq!(
+        state.handle_key(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE),
+            &default_catalog()
+        ),
+        UiAction::submit(preview_continuation("older")),
+    );
     gateway_event(
         &mut state,
         preview_record(
@@ -94,31 +101,29 @@ fn snapshot_preview_only_prepends_pages_for_the_current_preview() {
 }
 
 #[test]
-fn escape_clears_status_without_blocking_live_preview_close() {
+fn ctrl_t_leaves_the_chat_draft_and_historical_preview_alone() {
     let mut state = state();
-    state.push("hello world", TranscriptTone::Assistant);
-    state.preview = Some(PreviewState {
-        title: "Transcript".into(),
-        subtitle: String::new(),
-        content: PreviewContent::LiveTranscript,
-        viewport: Viewport::default(),
-    });
     let catalog = default_catalog();
-    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
-    terminal
-        .draw(|frame| view::render_preview(frame, &mut state))
-        .unwrap();
+    let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    state.insert_text("draft");
+    assert_eq!(state.handle_key(ctrl_t, &catalog), UiAction::None);
+    assert!(state.preview.is_none());
 
-    // First start a keyboard selection, set copy status, then press Esc: clears selection & status, keeps preview open.
-    state.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT), &catalog);
-    assert!(state.reader.has_selection());
-    state.reader.status("Copied".into());
-    state.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &catalog);
-    assert!(!state.reader.has_selection());
-    assert!(state.preview.is_some());
-
-    // With only status set (no active selection), a single Esc clears status and closes the preview.
-    state.reader.status("Copied".into());
+    state.preview_request_id = Some("preview-request".into());
+    gateway_event(
+        &mut state,
+        preview_record(
+            "saved",
+            "latest",
+            FrontendPreviewUpdate::Replace,
+            &["saved message"],
+            None,
+        ),
+        true,
+    );
+    assert_eq!(state.handle_key(ctrl_t, &catalog), UiAction::None);
+    assert_eq!(preview_messages(snapshot(&state)), ["› saved message"]);
     state.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &catalog);
     assert!(state.preview.is_none());
+    assert_eq!(state.composer.text, "draft");
 }

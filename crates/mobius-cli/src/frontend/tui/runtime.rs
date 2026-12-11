@@ -76,12 +76,10 @@ async fn copy_status(receiver: &mut Option<super::clipboard::CopyResult>) -> Str
 }
 
 fn captures_mouse(state: &TuiState) -> bool {
-    state.preview.as_ref().is_none_or(|preview| {
-        matches!(
-            preview.content,
-            super::PreviewContent::Diff(_) | super::PreviewContent::LiveTranscript
-        )
-    })
+    state
+        .preview
+        .as_ref()
+        .is_none_or(|preview| matches!(preview.content, super::PreviewContent::Diff(_)))
 }
 
 async fn restore_opening(
@@ -855,8 +853,8 @@ fn draw(terminal: &mut Screen, state: &mut TuiState, catalog: &UiCatalog) -> Res
     io::stdout().sync_update(|_| -> Result<()> {
         terminal.draw(|frame| {
             super::view::render(frame, state, catalog);
-            if state.preview.is_some() {
-                render_preview(frame, state);
+            if let Some(preview) = state.preview.as_mut() {
+                render_preview(frame, preview);
             } else if let Some(overlay) = state.capability_overlay.as_mut() {
                 render_capability_overlay(frame, overlay);
             }

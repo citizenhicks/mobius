@@ -50,7 +50,7 @@ fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TranscriptTone {
     Assistant,
     Reasoning,
@@ -99,7 +99,7 @@ struct RenderedTranscript {
     spinner: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockKey {
     capability: Arc<str>,
     value: String,
@@ -189,7 +189,7 @@ impl PickerState {
             .filter_map(|index| self.options.get(*index))
     }
 
-    fn match_count(&self) -> usize {
+    const fn match_count(&self) -> usize {
         self.matches.len()
     }
 
@@ -239,7 +239,7 @@ impl Viewport {
         self.scroll.min(self.max_scroll())
     }
 
-    fn max_scroll(&self) -> usize {
+    const fn max_scroll(&self) -> usize {
         self.content_height.saturating_sub(self.view_height)
     }
 
@@ -253,11 +253,11 @@ impl Viewport {
         }
     }
 
-    fn top(&mut self) {
+    const fn top(&mut self) {
         self.scroll = 0;
     }
 
-    fn bottom(&mut self) {
+    const fn bottom(&mut self) {
         self.scroll = usize::MAX;
     }
 }
@@ -270,11 +270,11 @@ struct PreviewState {
 }
 
 impl PreviewState {
-    fn new(title: &str, content: PreviewContent) -> Self {
+    fn diff(title: &str, text: &str) -> Self {
         Self {
             title: bounded_title(title),
             subtitle: String::new(),
-            content,
+            content: PreviewContent::Diff(Box::new(diff::DiffBrowser::new(text))),
             viewport: Viewport::default(),
         }
     }
@@ -300,7 +300,6 @@ impl PreviewState {
 
 enum PreviewContent {
     Diff(Box<diff::DiffBrowser>),
-    LiveTranscript,
     Snapshot(Box<SnapshotPreview>),
 }
 
@@ -901,22 +900,10 @@ impl TuiState {
         self.restore_draft();
     }
 
-    fn open_transcript_preview(&mut self) {
-        self.picker = None;
-        self.capability_overlay = None;
-        self.preview = Some(PreviewState::new(
-            "Transcript",
-            PreviewContent::LiveTranscript,
-        ));
-    }
-
     fn open_diff_preview(&mut self, title: &str, text: &str) {
         self.picker = None;
         self.capability_overlay = None;
-        self.preview = Some(PreviewState::new(
-            title,
-            PreviewContent::Diff(Box::new(diff::DiffBrowser::new(text))),
-        ));
+        self.preview = Some(PreviewState::diff(title, text));
     }
 }
 

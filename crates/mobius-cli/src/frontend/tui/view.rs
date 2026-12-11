@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::{
-    PreviewContent, RenderedTranscript, TranscriptEntry, TranscriptTone, TuiState,
+    PreviewContent, PreviewState, RenderedTranscript, TranscriptEntry, TranscriptTone, TuiState,
     attachment_label, cards, dither, highlight, markdown, motion,
 };
 use crate::frontend::catalog::{MenuItem, UiCatalog};
@@ -27,8 +27,6 @@ use ratatui::symbols::border;
 const MAX_MENU_ROWS: usize = 6;
 const COMPOSER_PROMPT: &str = "» ";
 const AGENT_MARKER: &str = "• ";
-/// The reasoning marker: dense braille, read as a thought rather than a statement.
-const REASONING_MARKER: &str = "⠿ ";
 /// A finished tool row, and one that failed.
 const DONE_MARKER: &str = "■ ";
 const FAILED_MARKER: &str = "✕ ";
@@ -148,57 +146,19 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
 }
 
 fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
-    if matches!(
-        state.preview.as_ref().map(|p| &p.content),
-        Some(PreviewContent::LiveTranscript)
-    ) {
-        return;
-    }
-    render_reader(frame, state, area, false);
-}
-
-fn render_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, preview: bool) {
     let mut tail = Vec::new();
     append_live_decorations(&mut tail, state, !state.transcript.is_empty(), area.width);
     if state.transcript.is_empty() && tail.is_empty() {
         tail = welcome_lines(state, area.width);
     }
-    let viewport = match (preview, state.preview.as_mut()) {
-        (true, Some(preview)) => &mut preview.viewport,
-        _ => &mut state.transcript_viewport,
-    };
     state.reader.render(
         frame,
         area,
         &state.transcript,
-        viewport,
+        &mut state.transcript_viewport,
         tail,
         motion::enabled(),
     );
-}
-
-#[cfg(test)]
-pub(super) fn live_transcript_lines(
-    state: &mut TuiState,
-    start: usize,
-    width: u16,
-) -> Vec<Line<'static>> {
-    let previous_group = start
-        .checked_sub(1)
-        .and_then(|index| state.transcript.get(index))
-        .and_then(|entry| entry.group.clone());
-    let mut lines = transcript_lines(
-        state.transcript.iter_mut().skip(start),
-        width,
-        previous_group,
-        start > 0,
-    );
-    let has_content = !lines.is_empty();
-    append_live_decorations(&mut lines, state, has_content, width);
-    if lines.is_empty() {
-        lines = welcome_lines(state, width);
-    }
-    lines
 }
 
 fn append_live_decorations(
@@ -405,11 +365,7 @@ fn ensure_rendered(entry: &mut TranscriptEntry, width: u16) {
         && entry.format != FrontendBlockFormat::UnifiedDiff
         && let Some(cache) = entry.stream.as_deref_mut()
     {
-        let (first, role) = if matches!(entry.tone, TranscriptTone::Reasoning) {
-            (REASONING_MARKER, Role::Reasoning)
-        } else {
-            (AGENT_MARKER, Role::Accent)
-        };
+        let (first, role) = snapshot_mark(entry.tone);
         let prefix = markdown::LinePrefix {
             first,
             rest: "  ",
@@ -503,47 +459,47 @@ fn separator_line(width: u16) -> Line<'static> {
     Line::styled(dither::fading_rule(width), current().style(Role::Neutral))
 }
 
-pub(super) fn render_preview(frame: &mut Frame<'_>, state: &mut TuiState) {
-    if let Some(preview) = state.preview.as_mut()
-        && let PreviewContent::Diff(browser) = &mut preview.content
-    {
-        browser.render(frame, frame.area(), &preview.title);
-        return;
-    }
+pub(super) fn render_preview(frame: &mut Frame<'_>, preview: &mut PreviewState) {
+    let snapshot = match &mut preview.content {
+        PreviewContent::Diff(browser) => {
+            browser.render(frame, frame.area(), &preview.title);
+            return;
+        }
+        PreviewContent::Snapshot(snapshot) => snapshot,
+    };
     let theme = current();
     let area = centered_area(frame.area(), 92, 88);
     if area.width < 3 || area.height < 3 {
         return;
     }
     frame.render_widget(Clear, area);
-    let (title, live) = {
-        let Some(preview) = state.preview.as_ref() else {
-            return;
-        };
-        let has_older = matches!(&preview.content, PreviewContent::Snapshot(snapshot) if snapshot.next.is_some());
-        let older_hint = if has_older { " · O older" } else { "" };
-        let title = if preview.subtitle.is_empty() {
-            format!("{}{older_hint}", preview.title)
-        } else {
-            format!("{}{older_hint} · {}", preview.title, preview.subtitle)
-        };
-        let live = matches!(&preview.content, PreviewContent::LiveTranscript);
-        (title, live)
-    };
+    let mut title_spans = vec![Span::styled(
+        format!(" {}", preview.title),
+        theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+    )];
+    if snapshot.next.is_some() {
+        title_spans.push(Span::styled(
+            " · O older",
+            theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !preview.subtitle.is_empty() {
+        title_spans.push(Span::styled(
+            format!(" · {}", preview.subtitle),
+            theme.style(Role::Info).add_modifier(Modifier::BOLD),
+        ));
+    }
+    title_spans.push(Span::styled(
+        " · ↑↓/PgUp/PgDn scroll · drag to copy · Esc close ",
+        theme.style(Role::Muted),
+    ));
     let block = Block::bordered()
         .style(theme.style(Role::Canvas))
         .border_style(theme.style(Role::Info))
-        .title(Line::styled(
-            format!(" {title} · ↑↓/PgUp/PgDn scroll · drag to copy · Esc/Ctrl+T close "),
-            theme.style(Role::Accent).add_modifier(Modifier::BOLD),
-        ));
+        .title(Line::from(title_spans));
     let inner = block.inner(area);
-    if live {
-        frame.render_widget(block, area);
-        render_reader(frame, state, inner, true);
-        return;
-    }
-    let (lines, scroll) = snapshot_preview_window(state, inner.width, inner.height);
+    let (lines, scroll) =
+        snapshot_preview_window(&mut snapshot.transcript, &mut preview.viewport, inner);
     let paragraph = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
         .block(block)
@@ -552,14 +508,12 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, state: &mut TuiState) {
     frame.render_widget(paragraph, area);
 }
 
-fn snapshot_preview_window(state: &mut TuiState, width: u16, height: u16) -> (Vec<Line<'_>>, u16) {
-    let Some(preview) = state.preview.as_mut() else {
-        return (Vec::new(), 0);
-    };
-    let PreviewContent::Snapshot(snapshot) = &mut preview.content else {
-        return (Vec::new(), 0);
-    };
-    let (content_height, has_transcript) = transcript_height(&mut snapshot.transcript, width);
+fn snapshot_preview_window<'a>(
+    transcript: &'a mut VecDeque<TranscriptEntry>,
+    viewport: &mut super::Viewport,
+    area: Rect,
+) -> (Vec<Line<'a>>, u16) {
+    let (content_height, has_transcript) = transcript_height(transcript, area.width);
     let mut tail = Vec::new();
     if !has_transcript {
         tail.push(Line::styled(
@@ -568,10 +522,10 @@ fn snapshot_preview_window(state: &mut TuiState, width: u16, height: u16) -> (Ve
         ));
     }
     render_transcript_window(
-        &mut snapshot.transcript,
-        width,
-        &mut preview.viewport,
-        height,
+        transcript,
+        area.width,
+        viewport,
+        area.height,
         tail,
         content_height,
     )
@@ -581,9 +535,9 @@ fn snapshot_preview_window(state: &mut TuiState, width: u16, height: u16) -> (Ve
 pub(super) fn transcript_lines<'a>(
     entries: impl Iterator<Item = &'a mut TranscriptEntry>,
     width: u16,
-    mut previous_group: Option<super::BlockKey>,
-    mut has_previous: bool,
 ) -> Vec<Line<'static>> {
+    let mut previous_group = None;
+    let mut has_previous = false;
     let mut lines = Vec::new();
     for entry in entries {
         let grouped = entry.group.is_some() && entry.group == previous_group;
@@ -749,16 +703,20 @@ fn markdown_width(width: u16) -> usize {
     usize::from(width.saturating_sub(2))
 }
 
+const fn snapshot_mark(tone: TranscriptTone) -> (&'static str, Role) {
+    if matches!(tone, TranscriptTone::Reasoning) {
+        (motion::HALF_MOON, Role::ThinkingSand)
+    } else {
+        (AGENT_MARKER, Role::Accent)
+    }
+}
+
 fn push_markdown(
     lines: &mut Vec<Line<'static>>,
     rendered: impl IntoIterator<Item = Line<'static>>,
     tone: TranscriptTone,
 ) {
-    let (first, role) = if matches!(tone, TranscriptTone::Reasoning) {
-        (REASONING_MARKER, Role::Reasoning)
-    } else {
-        (AGENT_MARKER, Role::Accent)
-    };
+    let (first, role) = snapshot_mark(tone);
     let marker = current().style(role);
     for (index, mut line) in rendered.into_iter().enumerate() {
         line.spans.insert(
@@ -806,7 +764,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
         .filter(|path| *path != "/dev/null")
         .or_else(|| patch.original())
         .unwrap_or("file");
-    let path = crate::frontend::terminal::terminal_line(raw_path);
+    let display_path = crate::frontend::terminal::terminal_line(raw_path);
     let (added, removed, max_line_number) =
         patch
             .hunks()
@@ -844,7 +802,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
             "Edited ",
             theme.style(Role::Text).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(path, theme.style(Role::Code)),
+        Span::styled(display_path, theme.style(Role::Code)),
         Span::raw(" ("),
         Span::styled(format!("+{added}"), theme.style(Role::Success)),
         Span::raw(" "),
@@ -877,7 +835,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
         let mut syntax = highlight::lines(&hunk_text, raw_path)
             .filter(|syntax| syntax.len() == hunk.lines().len());
         for (index, line) in hunk.lines().iter().enumerate() {
-            let (old_number, new_number, sign, sign_role, background, content) = match line {
+            let (old_number, new_number, sign, sign_role, content) = match line {
                 DiffLine::Insert(content) => {
                     let number = new_line;
                     new_line += 1;
@@ -886,27 +844,19 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
                         number.to_string(),
                         "+",
                         Role::Success,
-                        None,
                         content,
                     )
                 }
                 DiffLine::Delete(content) => {
                     let number = old_line;
                     old_line += 1;
-                    (
-                        number.to_string(),
-                        String::new(),
-                        "-",
-                        Role::Error,
-                        None,
-                        content,
-                    )
+                    (number.to_string(), String::new(), "-", Role::Error, content)
                 }
                 DiffLine::Context(content) => {
                     let numbers = (old_line.to_string(), new_line.to_string());
                     old_line += 1;
                     new_line += 1;
-                    (numbers.0, numbers.1, " ", Role::Text, None, content)
+                    (numbers.0, numbers.1, " ", Role::Text, content)
                 }
             };
             let mut spans = vec![
@@ -932,9 +882,6 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
             if padding > 0 {
                 line.push_span(Span::raw(" ".repeat(padding)));
             }
-            if let Some(background) = background {
-                line = line.style(Style::default().bg(background));
-            }
             lines.push(line);
             if !content.ends_with('\n') {
                 lines.push(Line::styled(
@@ -947,7 +894,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
     true
 }
 
-fn transcript_role(tone: TranscriptTone) -> Role {
+const fn transcript_role(tone: TranscriptTone) -> Role {
     match tone {
         TranscriptTone::Assistant | TranscriptTone::User => Role::Text,
         TranscriptTone::Reasoning => Role::Reasoning,
@@ -993,10 +940,15 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     top.push(name);
     top.push(Span::styled(
         format!("  {heading}"),
-        theme.style(Role::Muted),
+        theme.style(Role::Info),
     ));
     let mut bottom = mark(&LOGO[1]);
-    bottom.push(Span::styled(details, theme.style(Role::Muted)));
+    if let Some(model) = details.strip_prefix("model: ") {
+        bottom.push(Span::styled("model: ", theme.style(Role::Muted)));
+        bottom.push(Span::styled(model.to_owned(), theme.style(Role::Reasoning)));
+    } else {
+        bottom.push(Span::styled(details, theme.style(Role::Muted)));
+    }
     vec![
         Line::from(top),
         Line::from(bottom),
@@ -1008,7 +960,7 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     ]
 }
 
-fn tone_role(tone: FrontendTone) -> Role {
+const fn tone_role(tone: FrontendTone) -> Role {
     match tone {
         FrontendTone::Neutral => Role::Neutral,
         FrontendTone::Success => Role::Success,
@@ -1183,7 +1135,7 @@ fn composer_title(state: &TuiState) -> Line<'static> {
     } else if state.disconnected {
         ("disconnected", Role::Error)
     } else if state.is_working() {
-        ("working", Role::Accent)
+        ("working", Role::Warm)
     } else {
         ("ready", Role::Accent)
     };

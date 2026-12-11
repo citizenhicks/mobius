@@ -168,6 +168,7 @@ fn a_snapshot_answer_continues_under_the_same_item_id() {
         },
         Evict::Oldest,
     );
+    assert!(state.transcript.front().unwrap().pending);
     events::handle_gateway_event(
         &mut state,
         recorded(
@@ -219,6 +220,7 @@ fn a_snapshot_answer_continues_under_the_same_item_id() {
     );
     assert_eq!(state.transcript.len(), 1);
     assert_eq!(state.transcript.front().unwrap().text, "Hello!");
+    assert!(!state.transcript.front().unwrap().pending);
 }
 
 #[test]
@@ -256,4 +258,57 @@ fn an_authentication_failure_shows_once_with_the_login_hint() {
         texts,
         [message, "set up or switch the provider with /login"]
     );
+}
+
+#[test]
+fn control_only_assistant_item_does_not_overwrite_previous_entry() {
+    use mobius::protocol::ModelStepContentPhase;
+    use mobius_gateway::wire::{TranscriptItem, TranscriptItemContent, TranscriptItemState};
+
+    let mut state = state();
+    state.transcript.clear();
+    state.push("existing reply", TranscriptTone::Assistant);
+    let original_id = BlockKey {
+        capability: "assistant".into(),
+        value: "keep-id".into(),
+    };
+    state.transcript[0].id = Some(original_id.clone());
+
+    let control_only = TranscriptItem {
+        id: "empty-after-strip".into(),
+        turn_id: Some("turn".into()),
+        recorded_at_ms: 0,
+        state: TranscriptItemState::Streaming,
+        terminal: false,
+        starts_turn: false,
+        resumed: false,
+        inherited: false,
+        target: None,
+        content: TranscriptItemContent::Assistant {
+            phase: ModelStepContentPhase::Reasoning,
+            text: "\x1b\x00\x07".into(),
+            annotations: Vec::new(),
+        },
+    };
+    events::handle_gateway_event(
+        &mut state,
+        recorded(
+            EventMsg::AssistantContentDelta(mobius::protocol::AssistantContentDeltaEvent {
+                session_id: mobius::SessionId::new("session").unwrap(),
+                turn_id: "turn".into(),
+                model_step_id: "step".into(),
+                phase: ModelStepContentPhase::Reasoning,
+                delta: "\x1b\x00\x07".into(),
+            }),
+            None,
+        ),
+        vec![mobius_gateway::wire::TranscriptOp::Item {
+            item: Arc::new(control_only),
+        }],
+        true,
+    );
+    assert_eq!(state.transcript.len(), 1);
+    assert_eq!(state.transcript[0].text, "existing reply");
+    assert_eq!(state.transcript[0].id.as_ref(), Some(&original_id));
+    assert!(!state.transcript[0].pending);
 }

@@ -94,14 +94,6 @@ fn user_markdown_is_literal_for_display_and_partial_copy() {
     assert_eq!(cell.text, source);
     assert_eq!(reader.copy().as_deref(), None);
     assert_eq!(cell.payload(), source);
-    assert!(
-        cell.rows[0]
-            .line
-            .style
-            .add_modifier
-            .contains(Modifier::BOLD)
-    );
-    assert_eq!(cell.rows[0].line.style.bg, current().style(Role::Text).bg);
     reader.selection = Some(Selection {
         cells: reader.cells.iter().map(Arc::clone).collect(),
         start: Anchor {
@@ -115,6 +107,87 @@ fn user_markdown_is_literal_for_display_and_partial_copy() {
         dragging: false,
     });
     assert_eq!(reader.copy().as_deref(), Some("**bold**"));
+}
+
+#[test]
+fn prompt_shade_fills_its_wrapped_rows_and_tools_stay_flush_and_secondary() {
+    let mut state = TuiState::default();
+    state.push("› alpha beta gamma delta\n\nend", TranscriptTone::User);
+    state.push("reply", TranscriptTone::Assistant);
+    state.push_titled("Read file", "contents", TranscriptTone::Neutral);
+    state.transcript.back_mut().unwrap().role = Some(FrontendBlockRole::Tool);
+    let mut reader = Reader::default();
+    let mut terminal = Terminal::new(TestBackend::new(14, 10)).unwrap();
+    terminal
+        .draw(|frame| {
+            reader.render(
+                frame,
+                frame.area(),
+                &state.transcript,
+                &mut Viewport::default(),
+                Vec::new(),
+                false,
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let shade = current().style(Role::UserMessage).bg.unwrap();
+    for y in 0..4 {
+        for x in 0..14 {
+            assert_eq!(buffer[(x, y)].bg, shade);
+        }
+    }
+    assert_eq!(buffer[(0, 0)].symbol(), "›");
+    assert_eq!(buffer[(0, 0)].fg, current().color(Role::Accent));
+    assert_eq!(buffer[(0, 5)].symbol(), "•");
+    assert_eq!(buffer[(0, 5)].fg, current().color(Role::Accent));
+    assert_ne!(buffer[(0, 5)].bg, shade);
+    assert_eq!(buffer[(0, 6)].symbol(), "▸");
+    assert_eq!(buffer[(0, 6)].fg, current().color(Role::AccentStrong));
+    assert_eq!(buffer[(2, 6)].fg, current().color(Role::Info));
+    assert_ne!(buffer[(2, 6)].fg, buffer[(2, 5)].fg);
+}
+
+#[test]
+fn assistant_payload_preserves_leading_prompt_chevron() {
+    let mut state = TuiState::default();
+    state.push("› quoted arrow", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    paint(&mut reader, &state, &mut Viewport::default(), 40, 6);
+    assert_eq!(reader.cells[0].payload(), "› quoted arrow");
+    assert_eq!(reader.copy().as_deref(), Some("› quoted arrow"));
+}
+
+#[test]
+fn group_heading_reports_warning_counts_and_nord_roles() {
+    let mut state = TuiState::default();
+    state.push_titled("Read · a.rs", "warn 1", TranscriptTone::Warning);
+    state.transcript[0].role = Some(FrontendBlockRole::Tool);
+    state.push_titled("Bash · check", "ok", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::Tool);
+    let mut reader = Reader::default();
+    let single_warning = paint(&mut reader, &state, &mut Viewport::default(), 70, 6);
+    assert!(single_warning.starts_with("▸ 2 tool calls · 1 warning · Bash · check"));
+
+    state.push_titled("Read · b.rs", "warn 2", TranscriptTone::Warning);
+    state.transcript[2].role = Some(FrontendBlockRole::Tool);
+    let plural_warnings = paint(&mut reader, &state, &mut Viewport::default(), 70, 6);
+    assert!(plural_warnings.starts_with("▸ 3 tool calls · 2 warnings · Read · b.rs"));
+}
+
+#[test]
+fn completed_reasoning_uses_the_resting_sand_moon_without_changing_its_payload() {
+    let mut state = TuiState::default();
+    state.push("Checking the area", TranscriptTone::Reasoning);
+    let mut reader = Reader::default();
+    let screen = paint(&mut reader, &state, &mut Viewport::default(), 32, 4);
+    let cell = &reader.cells[0];
+    let resting = motion::thinking_marker(false);
+    assert!(screen.starts_with(resting));
+    let marker = cell.marker(true);
+    assert_eq!(marker.content, resting);
+    assert_eq!(marker.style.fg, Some(current().color(Role::ThinkingSand)));
+    assert_eq!(cell.payload(), "Checking the area");
 }
 
 #[test]
@@ -179,8 +252,10 @@ fn shift_vertical_selection_skips_tool_disclosure() {
     let mut reader = Reader::default();
     let mut viewport = Viewport::default();
     paint(&mut reader, &state, &mut viewport, 40, 10);
-    assert!(reader.rows.iter().any(|row| !row.toggle.is_empty()));
-    for _ in 0..4 {
+    reader.toggle_latest();
+    paint(&mut reader, &state, &mut viewport, 40, 10);
+    assert!(reader.rows.iter().any(|row| row.disclosure.is_some()));
+    for _ in 0..6 {
         assert!(reader.selection_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT),
             &mut viewport
@@ -201,7 +276,7 @@ fn shift_vertical_selection_skips_tool_disclosure() {
         reader.selection.as_ref().unwrap().end,
         Anchor {
             entry: reader.cells[0].id,
-            offset: 21
+            offset: 35
         }
     );
 }
@@ -291,8 +366,8 @@ fn generic_tool_arguments_and_results_are_bounded_but_expand_and_copy_in_full() 
     let mut reader = Reader::default();
     let mut viewport = Viewport::default();
     let compact = paint(&mut reader, &state, &mut viewport, 60, 20);
-    assert!(compact.contains("more rows"));
-    assert!(reader.rows.len() <= 5);
+    assert!(compact.starts_with("▸ write_handoff"));
+    assert_eq!(reader.rows.len(), 1);
     let copy = reader.cells[0].payload();
     assert!(copy.contains(&"large handoff ".repeat(500)));
     reader.toggle_latest();
@@ -323,7 +398,8 @@ fn unchanged_cells_reuse_layout_and_adjacent_tools_group_without_reordering() {
     let mut reader = Reader::default();
     let mut viewport = Viewport::default();
     let screen = paint(&mut reader, &state, &mut viewport, 70, 20);
-    assert!(screen.contains("2 calls"));
+    assert!(screen.starts_with("▸ 2 tool calls · second"));
+    assert!(!screen.contains("output"));
     let cell = Arc::clone(&reader.cells[0]);
     paint(&mut reader, &state, &mut viewport, 70, 20);
     assert!(Arc::ptr_eq(&cell, &reader.cells[0]));
@@ -332,6 +408,112 @@ fn unchanged_cells_reuse_layout_and_adjacent_tools_group_without_reordering() {
     paint(&mut reader, &state, &mut viewport, 70, 20);
     assert!(!Arc::ptr_eq(&cell, &reader.cells[0]));
     assert!(reader.cells[0].payload().contains("update"));
+}
+
+#[test]
+fn folded_runs_report_status_and_open_one_call_without_reordering_the_chat() {
+    let mut state = TuiState::default();
+    state.push_titled("Read file", "read failed", TranscriptTone::Error);
+    state.transcript[0].role = Some(FrontendBlockRole::Tool);
+    state.push_titled("Search", "search details", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::WebSearch);
+    state.transcript[1].pending = true;
+    state.push("reply", TranscriptTone::Assistant);
+    state.push_titled("Next call", "last output", TranscriptTone::Neutral);
+    state.transcript[3].role = Some(FrontendBlockRole::Tool);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let click = |reader: &mut Reader, viewport: &mut Viewport, row| {
+        reader.mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            viewport,
+        );
+    };
+    let closed = paint(&mut reader, &state, &mut viewport, 70, 12);
+    assert!(closed.starts_with("▸ 2 tool calls · 1 failed · 1 running · Search"));
+    assert!(closed.contains("▸ Next call"));
+    click(&mut reader, &mut viewport, 0);
+    let open = paint(&mut reader, &state, &mut viewport, 70, 12);
+    assert!(open.find("▸ failed · Read file").unwrap() < open.find("▸ running · Search").unwrap());
+    assert!(!open.contains("read failed"));
+    click(&mut reader, &mut viewport, 1);
+    let details = paint(&mut reader, &state, &mut viewport, 70, 12);
+    assert!(details.contains("read failed"));
+    assert!(!details.contains("search details"));
+    assert_eq!(reader.copy().as_deref(), Some("Read file\nread failed"));
+    click(&mut reader, &mut viewport, 0);
+    assert_eq!(paint(&mut reader, &state, &mut viewport, 70, 12), closed);
+}
+
+#[test]
+fn selection_across_folded_tools_copies_only_visible_entries() {
+    let mut state = TuiState::default();
+    state.push("before", TranscriptTone::Assistant);
+    state.push_titled("Read", "folded output", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::Tool);
+    state.push("after", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    paint(&mut reader, &state, &mut Viewport::default(), 40, 10);
+    reader.selection = Some(Selection {
+        cells: reader.cells.iter().map(Arc::clone).collect(),
+        start: Anchor {
+            entry: reader.cells[0].id,
+            offset: 0,
+        },
+        end: Anchor {
+            entry: reader.cells[2].id,
+            offset: 5,
+        },
+        dragging: false,
+    });
+    assert_eq!(reader.copy().as_deref(), Some("before\n\nafter"));
+}
+
+#[test]
+fn opening_a_call_survives_adjacent_calls_arriving_above_or_below() {
+    let mut state = TuiState::default();
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let add = |state: &mut TuiState, title| {
+        state.push_titled(title, "payload", TranscriptTone::Neutral);
+        state.transcript.back_mut().unwrap().role = Some(FrontendBlockRole::Tool);
+    };
+    add(&mut state, "first");
+    paint(&mut reader, &state, &mut viewport, 60, 20);
+    reader.toggle_latest();
+    add(&mut state, "last");
+    assert!(paint(&mut reader, &state, &mut viewport, 60, 20).contains("payload"));
+    reader.toggle_disclosure(Disclosure::Group(reader.cells[0].id));
+    reader.toggle_disclosure(Disclosure::Group(reader.cells[0].id));
+    add(&mut state, "older");
+    state.transcript.rotate_right(1);
+    let screen = paint(&mut reader, &state, &mut viewport, 60, 20);
+    assert!(screen.starts_with("▾ 3 tool calls"));
+    assert!(screen.contains("▸ older"));
+}
+
+#[test]
+fn scrolling_to_the_disclosure_footer_does_not_jump_to_the_start_of_the_call() {
+    let mut state = TuiState::default();
+    state.push_titled("Read", "one\ntwo\nthree", TranscriptTone::Neutral);
+    state.transcript[0].role = Some(FrontendBlockRole::Tool);
+    state.push("next reply", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    paint(&mut reader, &state, &mut viewport, 50, 2);
+    reader.toggle_latest();
+    paint(&mut reader, &state, &mut viewport, 50, 2);
+    viewport.scroll = reader
+        .rows
+        .iter()
+        .position(|r| r.line.to_string().contains("Hide details"))
+        .unwrap();
+    assert!(paint(&mut reader, &state, &mut viewport, 50, 2).starts_with("▾ Hide details"));
 }
 
 #[test]
@@ -403,7 +585,7 @@ fn repeated_resize_preserves_original_logical_anchor() {
         paint(&mut reader, &state, &mut viewport, width, 3);
         let row = &reader.rows[reader.scroll];
         assert_eq!(reader.anchor, Some(anchor));
-        assert!(row.range.contains(&anchor.offset));
+        assert!(anchor.matches(row));
     }
 }
 
