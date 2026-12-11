@@ -270,11 +270,11 @@ struct PreviewState {
 }
 
 impl PreviewState {
-    fn new(title: &str, content: PreviewContent) -> Self {
+    fn diff(title: &str, text: &str) -> Self {
         Self {
             title: bounded_title(title),
             subtitle: String::new(),
-            content,
+            content: PreviewContent::Diff(Box::new(diff::DiffBrowser::new(text))),
             viewport: Viewport::default(),
         }
     }
@@ -300,7 +300,6 @@ impl PreviewState {
 
 enum PreviewContent {
     Diff(Box<diff::DiffBrowser>),
-    LiveTranscript,
     Snapshot(Box<SnapshotPreview>),
 }
 
@@ -901,22 +900,10 @@ impl TuiState {
         self.restore_draft();
     }
 
-    fn open_transcript_preview(&mut self) {
-        self.picker = None;
-        self.capability_overlay = None;
-        self.preview = Some(PreviewState::new(
-            "Transcript",
-            PreviewContent::LiveTranscript,
-        ));
-    }
-
     fn open_diff_preview(&mut self, title: &str, text: &str) {
         self.picker = None;
         self.capability_overlay = None;
-        self.preview = Some(PreviewState::new(
-            title,
-            PreviewContent::Diff(Box::new(diff::DiffBrowser::new(text))),
-        ));
+        self.preview = Some(PreviewState::diff(title, text));
     }
 }
 

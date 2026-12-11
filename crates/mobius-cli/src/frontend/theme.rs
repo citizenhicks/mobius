@@ -6,12 +6,14 @@ use ratatui::widgets::{HighlightSpacing, List, ListItem};
 pub(crate) enum Role {
     Canvas,
     Text,
+    UserMessage,
     Muted,
     Border,
     Accent,
     AccentStrong,
     Info,
     Reasoning,
+    ThinkingSand,
     Code,
     Neutral,
     Success,
@@ -59,13 +61,14 @@ pub(crate) const fn current() -> &'static Theme {
 impl Theme {
     pub(crate) const fn color(&self, role: Role) -> Color {
         match role {
-            Role::Canvas | Role::Text => self.foreground,
+            Role::Canvas | Role::Text | Role::UserMessage => self.foreground,
             Role::Muted => self.muted,
             Role::Border => self.border,
             Role::Accent => self.accent,
             Role::AccentStrong | Role::Selection => self.accent_strong,
             Role::Info => self.info,
             Role::Reasoning => self.reasoning,
+            Role::ThinkingSand => Color::Rgb(214, 184, 116),
             Role::Code => self.code,
             Role::Neutral => self.neutral,
             Role::Success => self.success,
@@ -75,13 +78,11 @@ impl Theme {
     }
 
     pub(crate) fn style(&self, role: Role) -> Style {
-        if matches!(role, Role::Selection) {
-            Style::default()
-                .fg(self.color(role))
-                .bg(self.surface)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(self.color(role))
+        let style = Style::default().fg(self.color(role));
+        match role {
+            Role::UserMessage => style.bg(self.surface),
+            Role::Selection => style.bg(self.surface).add_modifier(Modifier::BOLD),
+            _ => style,
         }
     }
 

@@ -139,7 +139,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         );
     }
 
-    fn compare_preview(
+    fn compare_snapshot(
         actual: &mut TuiState,
         reference: &mut TuiState,
         width: u16,
@@ -147,53 +147,23 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         scroll: usize,
         label: &str,
     ) {
-        actual
-            .preview
-            .as_mut()
-            .expect("actual preview")
-            .viewport
-            .scroll = scroll;
-        reference
-            .preview
-            .as_mut()
-            .expect("reference preview")
-            .viewport
-            .scroll = scroll;
+        let actual_preview = actual.preview.as_mut().expect("actual preview");
+        let preview = reference.preview.as_mut().expect("reference preview");
+        actual_preview.viewport.scroll = scroll;
+        preview.viewport.scroll = scroll;
         let mut actual_terminal =
             Terminal::new(TestBackend::new(width, height)).expect("actual preview terminal");
         actual_terminal
-            .draw(|frame| view::render_preview(frame, actual))
+            .draw(|frame| view::render_preview(frame, actual_preview))
             .expect("actual preview draw");
 
         let area =
             crate::frontend::dashboard::centered_area(Rect::new(0, 0, width, height), 92, 88);
         let inner = Block::bordered().inner(area);
-        let live = matches!(
-            reference
-                .preview
-                .as_ref()
-                .expect("reference preview")
-                .content,
-            PreviewContent::LiveTranscript
-        );
-        if live {
-            reference.reader.invalidate_layouts();
-            let mut cold = Terminal::new(TestBackend::new(width, height)).unwrap();
-            cold.draw(|frame| view::render_preview(frame, reference))
-                .unwrap();
-            assert_cells(&actual_terminal, &cold, inner, label);
-            return;
-        }
-        let mut lines = if let PreviewContent::Snapshot(snapshot) = &mut reference
-            .preview
-            .as_mut()
-            .expect("reference preview")
-            .content
-        {
-            view::transcript_lines(snapshot.transcript.iter_mut(), inner.width, None, false)
-        } else {
-            Vec::new()
+        let PreviewContent::Snapshot(snapshot) = &mut preview.content else {
+            panic!("expected historical snapshot");
         };
+        let mut lines = view::transcript_lines(snapshot.transcript.iter_mut(), inner.width);
         if lines.is_empty() {
             lines.push(Line::styled(
                 "No transcript events.",
@@ -202,7 +172,6 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         }
         let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
         let rendered_lines = paragraph.line_count(inner.width);
-        let preview = reference.preview.as_mut().expect("reference preview");
         preview
             .viewport
             .update(rendered_lines, usize::from(inner.height));
@@ -222,7 +191,6 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .expect("reference preview draw");
 
         assert_cells(&actual_terminal, &reference_terminal, inner, label);
-        let actual_preview = actual.preview.as_ref().expect("actual preview");
         assert_eq!(
             actual_preview.viewport.content_height, preview.viewport.content_height,
             "preview content height mismatch, {label}"
@@ -316,19 +284,6 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
     }
 
     for (width, height, scroll) in [(40, 20, 0), (67, 24, 3), (67, 24, usize::MAX)] {
-        let mut live_actual = populated_state();
-        let mut live_reference = populated_state();
-        live_actual.open_transcript_preview();
-        live_reference.open_transcript_preview();
-        compare_preview(
-            &mut live_actual,
-            &mut live_reference,
-            width,
-            height,
-            scroll,
-            "live preview",
-        );
-
         let mut snapshot_actual = state();
         let mut snapshot_reference = state();
         for snapshot in [&mut snapshot_actual, &mut snapshot_reference] {
@@ -345,7 +300,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
                 true,
             );
         }
-        compare_preview(
+        compare_snapshot(
             &mut snapshot_actual,
             &mut snapshot_reference,
             width,

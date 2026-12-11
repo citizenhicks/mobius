@@ -37,22 +37,14 @@ impl TuiState {
     }
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Option<UiAction> {
-        if self.picker.is_some()
-            || self.capability_overlay.is_some()
-            || self
-                .preview
-                .as_ref()
-                .is_some_and(|preview| !matches!(preview.content, PreviewContent::LiveTranscript))
-        {
+        if self.picker.is_some() || self.capability_overlay.is_some() || self.preview.is_some() {
             return None;
         }
-        let viewport = self
-            .preview
-            .as_mut()
-            .map_or(&mut self.transcript_viewport, |preview| {
-                &mut preview.viewport
-            });
-        if self.composer.text.is_empty() && self.reader.selection_key(key, viewport) {
+        if self.composer.text.is_empty()
+            && self
+                .reader
+                .selection_key(key, &mut self.transcript_viewport)
+        {
             return Some(UiAction::None);
         }
         if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -83,9 +75,6 @@ impl TuiState {
             self.reader.clear_selection();
             self.reader.clear_status();
             self.transcript_viewport.bottom();
-            if let Some(preview) = &mut self.preview {
-                preview.viewport.bottom();
-            }
             return Some(UiAction::None);
         }
         None
@@ -370,10 +359,6 @@ impl TuiState {
                 self.insert_text("\n");
                 UiAction::None
             }
-            KeyCode::Char('t') => {
-                self.open_transcript_preview();
-                UiAction::None
-            }
             KeyCode::Char('r') if self.approval().is_none() => {
                 self.recover_saved_message();
                 UiAction::None
@@ -492,17 +477,8 @@ impl TuiState {
 
     fn handle_preview_key(&mut self, key: KeyEvent) -> UiAction {
         if matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
-            || (key.modifiers.contains(KeyModifiers::CONTROL)
-                && matches!(key.code, KeyCode::Char('c' | 't')))
+            || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
-            if self
-                .preview
-                .as_ref()
-                .is_some_and(|preview| matches!(preview.content, PreviewContent::LiveTranscript))
-            {
-                self.reader.clear_selection();
-                self.reader.clear_status();
-            }
             self.preview = None;
             return UiAction::None;
         }
@@ -573,20 +549,18 @@ impl TuiState {
         {
             return (browser.handle_mouse(mouse), UiAction::None);
         }
-        let scrolling_live_transcript = self.preview.is_none();
-        let reader_active = self
-            .preview
-            .as_ref()
-            .is_none_or(|preview| matches!(preview.content, PreviewContent::LiveTranscript));
+        let scrolling_chat = self.preview.is_none();
+        if scrolling_chat
+            && let Some(action) = self.reader.mouse(mouse, &mut self.transcript_viewport)
+        {
+            return (true, action);
+        }
         let viewport = self
             .preview
             .as_mut()
             .map_or(&mut self.transcript_viewport, |preview| {
                 &mut preview.viewport
             });
-        if reader_active && let Some(action) = self.reader.mouse(mouse, viewport) {
-            return (true, action);
-        }
         let before = viewport.effective_scroll();
         match mouse.kind {
             MouseEventKind::ScrollUp => viewport.scroll_up(SCROLL_ROWS),
@@ -594,7 +568,7 @@ impl TuiState {
             _ => {}
         }
         let changed = viewport.effective_scroll() != before;
-        let action = if scrolling_live_transcript
+        let action = if scrolling_chat
             && matches!(mouse.kind, MouseEventKind::ScrollUp)
             && viewport.effective_scroll() == 0
             && self.history_cursor.is_some()

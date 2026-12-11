@@ -168,6 +168,7 @@ fn a_snapshot_answer_continues_under_the_same_item_id() {
         },
         Evict::Oldest,
     );
+    assert!(state.transcript.front().unwrap().pending);
     events::handle_gateway_event(
         &mut state,
         recorded(
@@ -219,6 +220,7 @@ fn a_snapshot_answer_continues_under_the_same_item_id() {
     );
     assert_eq!(state.transcript.len(), 1);
     assert_eq!(state.transcript.front().unwrap().text, "Hello!");
+    assert!(!state.transcript.front().unwrap().pending);
 }
 
 #[test]

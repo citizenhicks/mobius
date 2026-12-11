@@ -12,8 +12,8 @@ use mobius::protocol::{
     RenderedBlock, TokenUsageInfo,
 };
 use mobius_gateway::wire::{
-    RecordedEvent, RenderedPreview, TranscriptItem, TranscriptItemContent, TranscriptOp,
-    TranscriptPage,
+    RecordedEvent, RenderedPreview, TranscriptItem, TranscriptItemContent, TranscriptItemState,
+    TranscriptOp, TranscriptPage,
 };
 
 impl TuiState {
@@ -155,26 +155,28 @@ impl TuiState {
                 },
                 &text,
                 tone,
+                false,
             );
         } else {
             self.push(text, tone);
         }
     }
 
-    fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone) {
+    fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone, pending: bool) {
         if let Some(entry) = self
             .transcript
             .iter_mut()
             .find(|entry| entry.id.as_ref() == Some(&id))
         {
             entry.text = bounded_terminal_text(text, MAX_ENTRY_BYTES);
-            entry.pending = false;
+            entry.pending = pending;
             entry.rendered = None;
             entry.stream = None;
         } else if !text.is_empty() {
             self.push(text, tone);
             if let Some(entry) = self.transcript.back_mut() {
                 entry.id = Some(id);
+                entry.pending = pending;
             }
         }
     }
@@ -500,6 +502,7 @@ impl TuiState {
                     },
                     &text,
                     narrative_tone(phase),
+                    item.state == TranscriptItemState::Streaming,
                 );
             }
             TranscriptItemContent::Block {

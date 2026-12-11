@@ -204,6 +204,8 @@ fn attachment(name: &str) -> mobius::protocol::SessionFileReference {
 #[test]
 fn queued_approvals_keep_the_draft_until_the_last_decision() {
     let mut state = state();
+    let catalog = default_catalog();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     state.composer.text = "continue after both approvals".into();
     state.composer.cursor = state.composer.text.len();
     for suffix in ["a", "b"] {
@@ -219,12 +221,11 @@ fn queued_approvals_keep_the_draft_until_the_last_decision() {
     }
     for suffix in ["a", "b"] {
         assert_eq!(*state.approval().unwrap().id, format!("approval-{suffix}"));
-        let detail = view::live_transcript_lines(&mut state, 0, 100)
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(detail.contains(&format!("@bot-{suffix}: approve work")));
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains(&format!("@bot-{suffix}: approve work")));
         assert!(state.composer.text.is_empty());
         let approved = UiAction::submit(Op::ExecApproval {
             id: format!("approval-{suffix}").into(),
@@ -233,18 +234,15 @@ fn queued_approvals_keep_the_draft_until_the_last_decision() {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         if suffix == "a" {
             assert_eq!(
-                state.handle_key(key(KeyCode::Char('y')), &default_catalog()),
+                state.handle_key(key(KeyCode::Char('y')), &catalog),
                 UiAction::None,
             );
             assert_eq!(state.composer.text, "y");
-            assert_eq!(
-                state.handle_key(key(KeyCode::Enter), &default_catalog()),
-                approved
-            );
+            assert_eq!(state.handle_key(key(KeyCode::Enter), &catalog), approved);
         } else {
             // A digit picks a card choice at once; letters would have typed a reason.
             assert_eq!(
-                state.handle_key(key(KeyCode::Char('1')), &default_catalog()),
+                state.handle_key(key(KeyCode::Char('1')), &catalog),
                 approved
             );
         }

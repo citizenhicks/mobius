@@ -66,7 +66,32 @@ struct Row {
     line: Line<'static>,
     /// Display columns and logical byte ranges, including wide/combining graphemes.
     hits: Vec<(u16, Range<usize>)>,
-    toggle: Vec<u64>,
+    disclosure: Option<Disclosure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Disclosure {
+    Group(u64),
+    Call(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollAnchor {
+    Text(Anchor),
+    Disclosure(Disclosure),
+}
+
+impl ScrollAnchor {
+    fn matches(self, row: &Row) -> bool {
+        match self {
+            Self::Disclosure(control) => row.disclosure == Some(control),
+            Self::Text(anchor) => {
+                row.disclosure.is_none()
+                    && row.entry == anchor.entry
+                    && (row.range.contains(&anchor.offset) || row.range.start == anchor.offset)
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -87,15 +112,13 @@ struct Cell {
     pending: bool,
     tool: bool,
     width: u16,
-    expanded: bool,
     text: String,
     rows: Vec<Arc<Row>>,
 }
 
 impl Cell {
-    fn matches(&self, entry: &TranscriptEntry, width: u16, expanded: bool) -> bool {
+    fn matches(&self, entry: &TranscriptEntry, width: u16) -> bool {
         self.width == width
-            && self.expanded == expanded
             && self.source.as_ref() == entry.text.as_str()
             && self.title.as_deref() == entry.title.as_deref()
             && self.detail.as_deref() == entry.detail.as_deref()
@@ -108,7 +131,6 @@ impl Cell {
     fn build(
         entry: &TranscriptEntry,
         width: u16,
-        expanded: bool,
         previous: Option<&Self>,
         streams: &mut HashMap<u64, StreamLayout>,
     ) -> Self {
@@ -117,13 +139,9 @@ impl Cell {
             TranscriptTone::Reasoning => Role::Reasoning,
             TranscriptTone::Error => Role::Error,
             TranscriptTone::Warning => Role::Warning,
+            _ if tool => Role::Neutral,
             _ => Role::Text,
         });
-        let base = if entry.tone == TranscriptTone::User {
-            base.add_modifier(Modifier::BOLD)
-        } else {
-            base
-        };
         let source = if matches!(entry.tone, TranscriptTone::User) {
             entry.text.strip_prefix("› ").unwrap_or(&entry.text)
         } else {
@@ -145,14 +163,13 @@ impl Cell {
                 source,
                 base,
                 width,
-                expanded,
                 wrap_width,
                 previous,
                 streams.entry(entry.serial).or_default(),
             )
         } else {
             streams.remove(&entry.serial);
-            build_static_content(entry, source, base, tool, width, wrap_width)
+            build_static_content(entry, source, base, tool, wrap_width)
         };
         Self {
             id: entry.serial,
@@ -164,40 +181,49 @@ impl Cell {
             pending: entry.pending,
             tool,
             width,
-            expanded,
             text,
             rows,
         }
     }
 
-    fn row_limit(&self, full_height: usize) -> usize {
-        if self.tool && !self.expanded {
-            4
-        } else {
-            full_height
-        }
+    fn tool_label(&self) -> &str {
+        self.title
+            .as_deref()
+            .or_else(|| self.source.lines().next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Tool call")
     }
 
-    fn marker(&self, animated: bool) -> &'static str {
-        if self.tool {
-            if self.pending {
-                if animated {
-                    motion::spinner_marker()
-                } else {
-                    "◌ "
-                }
-            } else if self.tone == TranscriptTone::Error {
-                "✕ "
-            } else {
-                "■ "
-            }
-        } else if self.tone == TranscriptTone::User {
-            "▍ "
-        } else if self.tone == TranscriptTone::Reasoning {
-            "⠿ "
-        } else {
-            "• "
-        }
+    fn call_heading(&self) -> Arc<Row> {
+        let (status, role) = match self.tone {
+            TranscriptTone::Error => ("failed · ", Role::Error),
+            TranscriptTone::Warning => ("warning · ", Role::Warning),
+            _ if self.pending => ("running · ", Role::Neutral),
+            _ => ("", Role::Neutral),
+        };
+        disclosure_row(
+            Disclosure::Call(self.id),
+            Line::styled(
+                format!("▸ {status}{}", self.tool_label()),
+                current().style(role),
+            ),
+        )
+    }
+
+    fn marker(&self, animated: bool) -> Span<'static> {
+        let (symbol, role) = match (self.tool, self.tone) {
+            (true, _) if self.pending && animated => (motion::spinner_marker(), Role::Neutral),
+            (true, _) if self.pending => ("◌ ", Role::Neutral),
+            (true, TranscriptTone::Error) => ("✕ ", Role::Error),
+            (true, _) => ("■ ", Role::Neutral),
+            (false, TranscriptTone::User) => ("› ", Role::Neutral),
+            (false, TranscriptTone::Reasoning) => (
+                motion::thinking_marker(animated && self.pending),
+                Role::ThinkingSand,
+            ),
+            (false, _) => ("• ", Role::Neutral),
+        };
+        Span::styled(symbol, current().style(role))
     }
 
     fn payload(&self) -> String {
@@ -215,23 +241,17 @@ impl Cell {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "incremental streaming layout keeps previous cell and cache inputs explicit"
-)]
 fn build_streaming_markdown(
     entry: &TranscriptEntry,
     source: &str,
     base: ratatui::style::Style,
     width: u16,
-    expanded: bool,
     wrap_width: u16,
     previous: Option<&Cell>,
     stream: &mut StreamLayout,
 ) -> (String, Vec<Arc<Row>>) {
     let can_reuse = previous.is_some_and(|prev| {
         prev.width == width
-            && prev.expanded == expanded
             && prev.tone == entry.tone
             && prev.format == entry.format
             && !prev.tool
@@ -289,7 +309,6 @@ fn build_static_content(
     source: &str,
     base: ratatui::style::Style,
     tool: bool,
-    width: u16,
     wrap_width: u16,
 ) -> (String, Vec<Arc<Row>>) {
     let mut logical = Vec::new();
@@ -300,19 +319,20 @@ fn build_static_content(
         ));
     }
     if let Some(detail) = &entry.detail {
+        let style = if tool {
+            base
+        } else {
+            current().style(Role::Code)
+        };
         logical.extend(
             detail
                 .split('\n')
-                .map(|s| Line::styled(s.to_owned(), current().style(Role::Code))),
+                .map(|s| Line::styled(s.to_owned(), style)),
         );
     }
     if !source.is_empty() {
         if entry.format == FrontendBlockFormat::UnifiedDiff {
-            if !super::view::push_unified_diff(
-                &mut logical,
-                source,
-                usize::from(width.saturating_sub(2)),
-            ) {
+            if !super::view::push_unified_diff(&mut logical, source, usize::from(wrap_width)) {
                 logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
             }
         } else if !tool
@@ -423,7 +443,7 @@ fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>>
             range: start_byte..end_byte,
             line: result,
             hits,
-            toggle: Vec::new(),
+            disclosure: None,
         }));
         start = end;
         start_byte = end_byte;
@@ -440,31 +460,19 @@ fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>>
             range: offset..offset,
             line: empty,
             hits: Vec::new(),
-            toggle: Vec::new(),
+            disclosure: None,
         }));
     }
     rows
 }
 
 const fn is_selectable_row(row: &Row) -> bool {
-    row.entry != 0 && !row.hits.is_empty() && row.toggle.is_empty()
+    row.entry != 0 && !row.hits.is_empty() && row.disclosure.is_none()
 }
 
-fn toggle_expanded(
-    expanded: &mut BTreeSet<u64>,
-    selection: &mut Option<Selection>,
-    drag_origin: &mut Option<(Anchor, Anchor)>,
-    ids: &[u64],
-) {
-    *selection = None;
-    *drag_origin = None;
-    let expand = ids.iter().any(|id| !expanded.contains(id));
-    for id in ids {
-        if expand {
-            expanded.insert(*id);
-        } else {
-            expanded.remove(id);
-        }
+fn toggle(set: &mut BTreeSet<u64>, id: u64) {
+    if !set.remove(&id) {
+        set.insert(id);
     }
 }
 
@@ -475,12 +483,13 @@ pub(super) struct Reader {
     cache: HashMap<u64, Arc<Cell>>,
     streams: HashMap<u64, StreamLayout>,
     expanded: BTreeSet<u64>,
+    listed_calls: BTreeSet<u64>,
     selection: Option<Selection>,
     drag_origin: Option<(Anchor, Anchor)>,
     rows: Vec<Arc<Row>>,
     area: Rect,
     scroll: usize,
-    anchor: Option<Anchor>,
+    anchor: Option<ScrollAnchor>,
     focused: Option<u64>,
     status: Option<String>,
 }
@@ -698,6 +707,9 @@ impl Reader {
                 .take(end.0 + 1)
                 .skip(start.0)
             {
+                if cell.tool && !self.expanded.contains(&cell.id) {
+                    continue;
+                }
                 let from = if index == start.0 { start.1 } else { 0 };
                 let to = if index == end.0 {
                     end.1
@@ -732,12 +744,32 @@ impl Reader {
             .filter(|id| self.cells.iter().any(|cell| cell.id == *id && cell.tool))
             .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
         if let Some(id) = target {
-            toggle_expanded(
-                &mut self.expanded,
-                &mut self.selection,
-                &mut self.drag_origin,
-                &[id],
-            );
+            self.clear_selection();
+            toggle(&mut self.expanded, id);
+        }
+    }
+
+    fn toggle_disclosure(&mut self, disclosure: Disclosure) {
+        self.clear_selection();
+        match disclosure {
+            Disclosure::Group(id) => {
+                if let Some(run) = transcript_runs(&self.cells)
+                    .find(|run| run.first().is_some_and(|cell| cell.id == id))
+                {
+                    if self.run_open(run) {
+                        for cell in run {
+                            self.listed_calls.remove(&cell.id);
+                            self.expanded.remove(&cell.id);
+                        }
+                    } else {
+                        self.listed_calls.extend(run.iter().map(|cell| cell.id));
+                    }
+                }
+            }
+            Disclosure::Call(id) => {
+                self.focused = Some(id);
+                toggle(&mut self.expanded, id);
+            }
         }
     }
 
@@ -746,7 +778,7 @@ impl Reader {
             .saturating_sub(self.area.y)
             .min(self.area.height.saturating_sub(1));
         let row = self.rows.get(self.scroll.saturating_add(usize::from(y)))?;
-        if row.entry == 0 || !row.toggle.is_empty() {
+        if row.entry == 0 || row.disclosure.is_some() {
             return None;
         }
         let x = column.saturating_sub(self.area.x);
@@ -800,13 +832,8 @@ impl Reader {
             MouseEventKind::Down(MouseButton::Left) => {
                 let y = usize::from(mouse.row.saturating_sub(self.area.y));
                 if let Some(row) = self.rows.get(self.scroll.saturating_add(y)) {
-                    if !row.toggle.is_empty() {
-                        toggle_expanded(
-                            &mut self.expanded,
-                            &mut self.selection,
-                            &mut self.drag_origin,
-                            &row.toggle,
-                        );
+                    if let Some(disclosure) = row.disclosure {
+                        self.toggle_disclosure(disclosure);
                         return Some(UiAction::None);
                     }
                     if row.entry != 0 {
@@ -882,7 +909,7 @@ impl Reader {
         self.paint_latest_badge(frame, area, viewport);
     }
 
-    fn capture_anchor(&self, viewport: &Viewport, following: bool) -> Option<Anchor> {
+    fn capture_anchor(&self, viewport: &Viewport, following: bool) -> Option<ScrollAnchor> {
         if following {
             return None;
         }
@@ -893,9 +920,15 @@ impl Reader {
             .iter()
             .skip(viewport.effective_scroll())
             .find(|r| r.entry != 0)
-            .map(|r| Anchor {
-                entry: r.entry,
-                offset: r.range.start,
+            .map(|r| {
+                if let Some(control) = r.disclosure {
+                    ScrollAnchor::Disclosure(control)
+                } else {
+                    ScrollAnchor::Text(Anchor {
+                        entry: r.entry,
+                        offset: r.range.start,
+                    })
+                }
             })
     }
 
@@ -908,18 +941,16 @@ impl Reader {
                 .iter()
                 .map(|entry| {
                     active.insert(entry.serial);
-                    let expanded = self.expanded.contains(&entry.serial);
                     let cell = {
                         let previous = self.cache.get(&entry.serial);
                         if let Some(cell) = previous
-                            && cell.matches(entry, width, expanded)
+                            && cell.matches(entry, width)
                         {
                             return Arc::clone(cell);
                         }
                         Arc::new(Cell::build(
                             entry,
                             width,
-                            expanded,
                             previous.map(Arc::as_ref),
                             &mut self.streams,
                         ))
@@ -931,6 +962,7 @@ impl Reader {
             self.cache.retain(|id, _| active.contains(id));
             self.streams.retain(|id, _| active.contains(id));
             self.expanded.retain(|id| active.contains(id));
+            self.listed_calls.retain(|id| active.contains(id));
             self.cells = cells;
         }
         self.cell_index.clear();
@@ -940,82 +972,38 @@ impl Reader {
         }
     }
 
+    fn run_open(&self, run: &[Arc<Cell>]) -> bool {
+        run.iter()
+            .any(|cell| self.listed_calls.contains(&cell.id) || self.expanded.contains(&cell.id))
+    }
+
     fn build_rows(&mut self, width: u16, tail: Vec<Line<'static>>) {
         self.rows.clear();
-        let mut index = 0;
-        while let Some(cell) = self.cells.get(index) {
-            let group_end = if cell.tool {
-                self.cells.iter().skip(index).take_while(|c| c.tool).count() + index
-            } else {
-                index + 1
-            };
-            if group_end - index > 1 {
-                let group_slice = self.cells.get(index..group_end).unwrap_or_default();
-                let ids: Vec<_> = group_slice.iter().map(|c| c.id).collect();
-                let failures = group_slice
-                    .iter()
-                    .filter(|c| c.tone == TranscriptTone::Error)
-                    .count();
-                self.rows.push(Arc::new(Row {
-                    entry: 0,
-                    range: 0..0,
-                    hits: Vec::new(),
-                    toggle: ids,
-                    line: Line::styled(
-                        format!(
-                            "Tools · {} calls · {failures} failed · click to expand/collapse",
-                            group_end - index
-                        ),
-                        current().style(Role::Muted),
-                    ),
-                }));
+        for run in transcript_runs(&self.cells) {
+            if let [first, .., last] = run {
+                let open = self.run_open(run);
+                self.rows
+                    .push(group_heading(run, first.id, last.tool_label(), open));
+                if !open {
+                    continue;
+                }
             }
-            for cell in self.cells.get(index..group_end).unwrap_or_default() {
+            for cell in run {
+                if cell.tool && !self.expanded.contains(&cell.id) {
+                    self.rows.push(cell.call_heading());
+                    continue;
+                }
                 if !self.rows.is_empty() && !cell.tool {
                     self.rows.push(Arc::new(blank()));
                 }
-                let rewrapped;
-                let rows = if cell.width == width {
-                    &cell.rows
-                } else {
-                    // Rewrap pinned text rather than reading a newer canonical revision.
-                    rewrapped = cell
-                        .text
-                        .split('\n')
-                        .scan(0_usize, |offset, text| {
-                            let start = *offset;
-                            *offset = offset.saturating_add(text.len().saturating_add(1));
-                            Some(wrap(
-                                &Line::from(text),
-                                width.saturating_sub(2).max(1),
-                                cell.id,
-                                start,
-                            ))
-                        })
-                        .flatten()
-                        .collect::<Vec<_>>();
-                    &rewrapped
-                };
-                let limit = cell.row_limit(rows.len());
-                self.rows.extend(rows.iter().take(limit).map(Arc::clone));
-                if cell.tool && rows.len() > 4 {
-                    self.rows.push(Arc::new(Row {
-                        entry: 0,
-                        range: 0..0,
-                        hits: Vec::new(),
-                        toggle: vec![cell.id],
-                        line: Line::styled(
-                            if cell.expanded {
-                                "  − Hide details".into()
-                            } else {
-                                format!("  + {} more rows · click or Alt+Enter", rows.len() - 4)
-                            },
-                            current().style(Role::Muted),
-                        ),
-                    }));
+                append_cell_rows(&mut self.rows, cell, width);
+                if cell.tool {
+                    self.rows.push(disclosure_row(
+                        Disclosure::Call(cell.id),
+                        Line::styled("▾ Hide details", current().style(Role::Neutral)),
+                    ));
                 }
             }
-            index = group_end;
         }
         for line in tail {
             self.rows.extend(wrap(&line, width.max(1), 0, 0));
@@ -1027,7 +1015,7 @@ impl Reader {
         viewport: &mut Viewport,
         height: u16,
         following: bool,
-        anchor: Option<Anchor>,
+        anchor: Option<ScrollAnchor>,
     ) {
         let total_rows = self
             .rows
@@ -1036,10 +1024,7 @@ impl Reader {
         viewport.update(total_rows, usize::from(height));
         if !following
             && let Some(anchor) = anchor
-            && let Some(row) = self.rows.iter().position(|r| {
-                r.entry == anchor.entry
-                    && (r.range.contains(&anchor.offset) || r.range.start == anchor.offset)
-            })
+            && let Some(row) = self.rows.iter().position(|row| anchor.matches(row))
         {
             viewport.scroll = row;
         }
@@ -1085,15 +1070,17 @@ impl Reader {
     ) {
         let cell_index = self.cell_index.get(&row.entry).copied();
         let mut spans = Vec::with_capacity(row.line.spans.len().saturating_add(3));
-        if let Some(cell) = cell_index.and_then(|index| self.cells.get(index)) {
-            spans.push(Span::styled(
-                if row.range.start == 0 {
-                    cell.marker(animated)
-                } else {
-                    "  "
-                },
-                current().style(Role::Accent),
-            ));
+        let cell = cell_index.and_then(|index| self.cells.get(index));
+        if row.disclosure.is_none()
+            && let Some(cell) = cell
+        {
+            spans.push(if row.range.start == 0 {
+                // A reasoning item can remain streaming on the wire after the answer begins.
+                let active = cell.tool || self.cells.last().is_some_and(|last| last.id == cell.id);
+                cell.marker(animated && active && self.selection.is_none())
+            } else {
+                Span::raw("  ")
+            });
         }
         let highlight = selection_bounds.and_then(|(start, end)| {
             let idx = cell_index?;
@@ -1118,7 +1105,11 @@ impl Reader {
         }
         let mut line = Line::from(spans).style(row.line.style);
         line.alignment = row.line.alignment;
-        frame.render_widget(Paragraph::new(line), target);
+        let mut paragraph = Paragraph::new(line);
+        if cell.is_some_and(|cell| cell.tone == TranscriptTone::User) {
+            paragraph = paragraph.style(current().style(Role::UserMessage));
+        }
+        frame.render_widget(paragraph, target);
     }
 
     fn paint_latest_badge(&self, frame: &mut Frame<'_>, area: Rect, viewport: &Viewport) {
@@ -1140,6 +1131,72 @@ impl Reader {
             ),
         );
     }
+}
+
+fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
+    if cell.width == width {
+        rows.extend(cell.rows.iter().map(Arc::clone));
+        return;
+    }
+    // Rewrap pinned text rather than reading a newer canonical revision.
+    let mut offset = 0;
+    for text in cell.text.split('\n') {
+        rows.extend(wrap(
+            &Line::from(text),
+            width.saturating_sub(2).max(1),
+            cell.id,
+            offset,
+        ));
+        offset += text.len() + 1;
+    }
+}
+
+fn transcript_runs(cells: &[Arc<Cell>]) -> impl Iterator<Item = &[Arc<Cell>]> {
+    cells.chunk_by(|a, b| a.tool && b.tool)
+}
+
+fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {
+    let (Disclosure::Group(entry) | Disclosure::Call(entry)) = disclosure;
+    Arc::new(Row {
+        entry,
+        line,
+        disclosure: Some(disclosure),
+        ..blank()
+    })
+}
+
+fn group_heading(run: &[Arc<Cell>], id: u64, latest: &str, open: bool) -> Arc<Row> {
+    let arrow = if open { "▾" } else { "▸" };
+    let mut line = Line::styled(
+        format!("{arrow} {} tool calls", run.len()),
+        current().style(Role::Neutral),
+    );
+    let failures = run
+        .iter()
+        .filter(|cell| cell.tone == TranscriptTone::Error)
+        .count();
+    if failures > 0 {
+        line.push_span(Span::styled(
+            format!(" · {failures} failed"),
+            current().style(Role::Error),
+        ));
+    }
+    let warnings = run
+        .iter()
+        .filter(|cell| cell.tone == TranscriptTone::Warning)
+        .count();
+    if warnings > 0 {
+        line.push_span(Span::styled(
+            format!(" · warnings: {warnings}"),
+            current().style(Role::Warning),
+        ));
+    }
+    let pending = run.iter().filter(|cell| cell.pending).count();
+    if pending > 0 {
+        line.push_span(format!(" · {pending} running"));
+    }
+    line.push_span(format!(" · {latest}"));
+    disclosure_row(Disclosure::Group(id), line)
 }
 
 fn push_highlighted_spans<'a>(
@@ -1182,7 +1239,7 @@ fn blank() -> Row {
         range: 0..0,
         line: Line::default(),
         hits: Vec::new(),
-        toggle: Vec::new(),
+        disclosure: None,
     }
 }
 
