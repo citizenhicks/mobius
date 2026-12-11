@@ -37,6 +37,11 @@ SOURCE = """Source-aware transcript 界 é
 READER-END
 """
 
+COMMANDS = ("pwd", r"printf 'row-%080d\n' 1 2 3 4")
+FOLDED = "▸ 2 tool calls · "
+OPEN = "▾ 2 tool calls · "
+FOLLOWUP = "Stream again"
+
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -49,12 +54,16 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         if not self.server.used_tool and body.get("tools"):
             self.server.used_tool = True
-            command = "printf '" + "tool-result-line\\n" * 90 + "'"
-            delta = {"tool_calls": [{"index": 0, "id": "reader-tool", "function": {
-                "name": "bash", "arguments": json.dumps({"command": command})}}]}
-            chunks = [delta]
+            chunks = [{"tool_calls": [
+                {"index": i, "id": f"reader00{i}", "function": {
+                    "name": "bash", "arguments": json.dumps({"command": command})}}
+                for i, command in enumerate(COMMANDS)
+            ]}]
         else:
-            chunks = [{"content": SOURCE[i:i + 9]} for i in range(0, len(SOURCE), 9)]
+            text = SOURCE
+            if FOLLOWUP in json.dumps(body.get("messages", [])):
+                text += "STREAM-END\n"
+            chunks = [{"content": text[i:i + 9]} for i in range(0, len(text), 9)]
         for delta in chunks:
             packet = json.dumps({"choices": [{"index": 0, "delta": delta}]})
             self.wfile.write(f"data: {packet}\n\n".encode())
@@ -62,8 +71,41 @@ class Provider(BaseHTTPRequestHandler):
             time.sleep(.005)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
-        if "content" in chunks[0]:
-            self.server.completed_responses += 1
+
+
+def click(ui, screen, label):
+    row, line = next((i, s) for i, s in enumerate(screen.splitlines(), 1) if label in s)
+    column = line.index(label) + 1
+    ui.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
+
+
+def assert_tool_rows(screen, header, calls):
+    # From the flush-left heading up to the assistant message: no preview or wrapped rows.
+    lines = screen.splitlines()
+    start = next(i for i, line in enumerate(lines) if header in line)
+    end = next(i for i, line in enumerate(lines) if "Source-aware" in line)
+    assert lines[start].startswith(header) and lines[start][len(header):].strip(), lines[start]
+    assert [line.strip() for line in lines[start + 1:end] if line.strip()] == calls
+
+
+def exercise_tool_group(ui):
+    calls = [f"▸ Bash · {command}" for command in COMMANDS]
+    folded = ui.wait(FOLDED)
+    assert_tool_rows(folded, FOLDED, [])
+    click(ui, folded, FOLDED)
+    opened = ui.wait(calls[1])
+    assert_tool_rows(opened, OPEN, calls)
+    click(ui, opened, calls[1])
+    details = ui.wait("Hide details")
+    assert calls[0] in details, "Opening the second call expanded its sibling"
+    assert [s.strip() for s in details.splitlines() if s.strip().startswith("row-")] == [
+        f"row-{i:080d}" for i in range(1, 5)
+    ], "Expanded call did not display its full output"
+    click(ui, details, "Hide details")
+    opened = ui.wait(calls[1])
+    assert_tool_rows(opened, OPEN, calls)
+    click(ui, opened, OPEN)
+    assert_tool_rows(ui.wait(FOLDED), FOLDED, [])
 
 
 def copied(path):
@@ -90,7 +132,6 @@ def main(root, binaries):
     project.mkdir()
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     upstream.used_tool = False
-    upstream.completed_responses = 0
     worker = threading.Thread(target=upstream.serve_forever, daemon=True)
     worker.start()
     with tempfile.TemporaryDirectory(prefix="reader-ui-", dir="/tmp") as sockets, (root / "gateway.log").open("w") as log:
@@ -106,16 +147,14 @@ def main(root, binaries):
             task = project / "task.txt"
             task.write_text("Exercise transcript reading and copying.")
             with (root / "seed.log").open("w") as seed:
-                subprocess.run([cli, "run", "mobius", task], cwd=project, env=env,
+                subprocess.run([cli, "run", task], cwd=project, env=env,
                                check=True, timeout=45, stdout=seed, stderr=subprocess.STDOUT)
             with sqlite3.connect(f"file:{state}/checkpoints.sqlite3?mode=ro", uri=True) as db:
                 [(session,)] = db.execute("SELECT session_id FROM sessions WHERE first_user_message = ?",
                                          (task.read_text(),)).fetchall()
             ui.launch("resume", session)
-            screen = ui.wait("READER-END")
+            ui.wait("READER-END")
             ui.wait("/ commands")
-            assert sum("tool-result-line" in line for line in screen.splitlines()) <= 4, "Tool preview is not bounded"
-            assert "more rows" in screen
             raw = root / "terminal.raw"
             ui.command("set-option", "-g", "allow-passthrough", "on")
             ui.command("pipe-pane", "-t", "ui", f"cat > {raw}")
@@ -132,17 +171,7 @@ def main(root, binaries):
             column = line.index("界") + 1
             ui.type(f"\x1b[<0;{column};{row}M\x1b[<32;{column + 3};{row}M\x1b[<0;{column + 3};{row}m")
             wait_copied(raw, "界 é")
-            ui.key("M-Enter")
-            expanded = ui.wait("Hide details")
-            assert sum("tool-result-line" in line for line in expanded.splitlines()) > 4
-            ui.key("M-Enter", "C-End")
-            ui.wait("READER-END")
-            ui.key("C-t")
-            ui.wait("READER-END")
-            ui.key("C-y")
-            ui.wait("Copy requested from terminal")
-            assert copied(raw) == SOURCE
-            ui.key("Escape")
+            exercise_tool_group(ui)
             ui.command("resize-window", "-t", "ui", "-x", "52", "-y", "35")
             ui.wait("READER-END")
             ui.key("M-Enter")
@@ -150,21 +179,17 @@ def main(root, binaries):
             ui.type("\x1b[<64;5;5M")
             ui.wait("latest · Ctrl+End")
             ui.key("C-End", "M-Enter")
-            ui.wait("READER-END")
+            click(ui, ui.wait("READER-END"), "Source-aware")
             ui.key("C-y")
             ui.wait("Copy requested from terminal")
-            assert copied(raw) == SOURCE
-            ui.type("Stream again")
+            wait_copied(raw, SOURCE)
+            # The retired Ctrl-T shortcut must leave the main composer usable.
+            ui.key("C-t")
+            ui.type(FOLLOWUP)
+            ui.wait(FOLLOWUP)
             ui.key("Enter")
-            deadline = time.monotonic() + 15
-            while True:
-                screen = ui.command("capture-pane", "-p", "-t", "ui")
-                if upstream.completed_responses >= 2 and "READER-END" in screen and "ready" in screen:
-                    break
-                if time.monotonic() > deadline:
-                    raise AssertionError("Streamed response did not finish")
-                time.sleep(.03)
-            ui.trace.append({"observed": "narrow streamed transcript", "screen": screen})
+            ui.wait("STREAM-END")
+            assert "STREAM-END" in ui.wait("ready")
             outcome = "passed"
         finally:
             ui.command("kill-server", check=False)
@@ -179,7 +204,7 @@ def main(root, binaries):
                     hashes[binary.name] = hashlib.file_digest(source, "sha256").hexdigest()
             (root / "terminal-trace.json").write_text(json.dumps(
                 {"outcome": outcome, "sha256": hashes, "actions": ui.trace}, indent=2))
-    print("PASS: bounded tools, full-source OSC52, Unicode mouse copy, disclosure, resize, streaming")
+    print("PASS: folded group and calls, mouse disclosure, full-source OSC52, Unicode copy, resize, streaming")
 
 
 if __name__ == "__main__":

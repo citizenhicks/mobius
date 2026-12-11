@@ -178,11 +178,11 @@ it lists chats across every workspace. Bot → Conversations opens the same chat
 
 The Nord-themed TUI uses the full terminal. Type in any picker to filter it. The mouse wheel and
 Page Up/Page Down scroll the chat; Page Up at the oldest loaded event fetches earlier history.
-Ctrl-T opens a full-screen live transcript view. Up/Down and Ctrl-P/Ctrl-N navigate composer history.
+Up/Down and Ctrl-P/Ctrl-N navigate composer history.
 `/files` downloads the selected chat file without overwriting an existing local file; Delete in the
 file picker removes it from the gateway after confirmation.
 
-In the chat and live transcript view, drag to select and copy while retaining wheel scrolling.
+In the chat, drag to select and copy while retaining wheel scrolling.
 With an empty composer, Shift+arrows extend selection. Ctrl-Y copies the selection, focused entry,
 or latest assistant response; Ctrl-C copies a nonempty selection and otherwise keeps its interrupt
 behavior. Esc clears selection; Ctrl-End clears it and follows new output. Selection pins the
@@ -190,12 +190,14 @@ displayed revision while streaming continues, and copied prose excludes soft wra
 Whole-entry copies preserve original Markdown tables; partial table selections copy displayed
 logical text, not reconstructed table cells.
 
-All tools, including `write_handoff`, have compact argument/result previews. Click a disclosure
-to expand a call or group; Alt-Enter with an empty composer toggles the focused or latest tool.
-Folding does not delete stored history. Full-entry copying retains the payload within the existing
-transcript loading bounds. Tables allocate columns by content and use record layout when narrow.
-Set `MOBIUS_REDUCED_MOTION=1` (or `true`/`yes`) before launch for static progress glyphs; tool labels
-remain stable in either mode. Redraws coalesce during streaming without delaying text in a queue.
+Your prompts have a shaded background. Tool calls sit flush left in muted text. Adjacent calls fold
+into one row showing the count and the latest call’s label. Click the run to list one call per row,
+then click a call to show its full payload. Alt-Enter with an empty composer toggles the focused or
+latest tool. Folding does not delete stored history. Copying a full entry retains its payload within
+the transcript loading bounds. Tables allocate columns by content and use record layout when narrow.
+Streaming reasoning is marked by the sand-gold ThinkingSand moon. It rests when the reasoning
+finishes. Set `MOBIUS_REDUCED_MOTION=1` (or `true`/`yes`) before launch to keep the moon and other
+progress marks still. Redraws coalesce during streaming without delaying text in a queue.
 
 Clipboard work runs off the render thread. SSH uses a bounded OSC 52 request (up to 100,000 UTF-8
 bytes), including tmux passthrough. The CLI reports this as requested, not confirmed, because the
