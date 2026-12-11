@@ -45,6 +45,7 @@ const MAX_TOOL_DETAIL_BYTES: usize = 512;
 const MAX_TOOL_DETAIL_LINES: usize = 3;
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_TRANSCRIPT_ENTRIES: usize = 512;
+const BACKGROUND_COMMAND_LABEL: &str = "Background command";
 
 fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
@@ -55,6 +56,7 @@ enum TranscriptTone {
     Assistant,
     Reasoning,
     User,
+    BackgroundCommand,
     Neutral,
     Success,
     Warning,
@@ -696,6 +698,12 @@ impl TuiState {
     fn apply_block(&mut self, rendered: RenderedBlock) {
         let capability = Arc::<str>::from(rendered.capability);
         let mut block = rendered.block;
+        if let Some(id) = block.id.take_if(|id| {
+            mobius::middleware::messages::is_background_command_block(&capability, id)
+        }) {
+            self.upsert_background_command(id, &block.text);
+            return;
+        }
         let title = bounded_title(&std::mem::take(&mut block.title));
         let mut text = bounded_terminal_text(&super::block_text(&block), MAX_ENTRY_BYTES);
         let detail = (block.state == FrontendBlockState::Pending

@@ -111,6 +111,11 @@ impl TuiState {
     }
 
     fn handle_message(&mut self, message: MessageEvent, submission_id: Option<Arc<str>>) {
+        if let Some(id) = mobius::middleware::messages::background_command_block_id(&message.author)
+        {
+            self.upsert_background_command(id, &message.text);
+            return;
+        }
         let (mut text, tone, submission_id) = match message.author {
             MessageAuthor::User => {
                 let text = if message.text.is_empty() {
@@ -160,6 +165,18 @@ impl TuiState {
         } else {
             self.push(text, tone);
         }
+    }
+
+    pub(super) fn upsert_background_command(&mut self, value: String, text: &str) {
+        self.upsert_text(
+            BlockKey {
+                capability: mobius::middleware::messages::MANIFEST.id.into(),
+                value,
+            },
+            text,
+            TranscriptTone::BackgroundCommand,
+            false,
+        );
     }
 
     fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone, pending: bool) {

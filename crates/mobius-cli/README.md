@@ -190,11 +190,14 @@ displayed revision while streaming continues, and copied prose excludes soft wra
 Whole-entry copies preserve original Markdown tables; partial table selections copy displayed
 logical text, not reconstructed table cells.
 
-Your prompts have a shaded background. Tool calls sit flush left in muted text. Adjacent calls fold
+Your prompts have a padded, shaded background. The composer also leaves space inside its border
+when the terminal has room. Tool calls sit flush left in muted text. Adjacent calls fold
 into one row showing the count and the latest call’s label. Click the run to list one call per row,
-then click a call to show its full payload. Alt-Enter with an empty composer toggles the focused or
-latest tool. Folding does not delete stored history. Copying a full entry retains its payload within
-the transcript loading bounds. Tables allocate columns by content and use record layout when narrow.
+then click a call to show its full payload. Background-command notices have their own blue
+`▸ Background command` row. Click it to show or hide the notice. Alt-Enter with an empty composer
+toggles the focused or latest tool or background notice. Folding does not delete stored history.
+Copying a full entry retains its payload within the transcript loading bounds. Tables allocate
+columns by content and use record layout when narrow.
 Streaming reasoning is marked by the sand-gold ThinkingSand moon. It rests when the reasoning
 finishes. Set `MOBIUS_REDUCED_MOTION=1` (or `true`/`yes`) before launch to keep the moon and other
 progress marks still. Redraws coalesce during streaming without delaying text in a queue.

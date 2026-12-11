@@ -1,6 +1,103 @@
 use super::support::*;
 use super::*;
 
+fn source_notice(source_id: &str) -> (MessageEvent, RenderedBlock) {
+    use mobius::middleware::{Middleware, messages::Messages};
+
+    let message = MessageEvent {
+        author: MessageAuthor::Source {
+            source: mobius::protocol::MessageSource::External {
+                source_id: source_id.into(),
+                event_id: "command-1".into(),
+            },
+            message_id: "notice-1".into(),
+            handle: "background-command".into(),
+            cause_id: None,
+            ancestry: Vec::new(),
+            symbol: None,
+        },
+        delivery: MessageDelivery::Steer,
+        text: "Background command `make`\nexited 7.\x07".into(),
+        attachments: Vec::new(),
+        reply: None,
+        message_target: None,
+    };
+    let messages = Messages::default();
+    let block = messages
+        .render(&EventMsg::Message(message.clone()), "session")
+        .expect("external message block");
+    (
+        message,
+        RenderedBlock {
+            capability: messages.name().into(),
+            block,
+        },
+    )
+}
+
+#[test]
+fn background_command_notice_is_one_sanitized_row_across_history_and_live_blocks() {
+    let (message, rendered) = source_notice("background-command");
+    let mut page = message_page(&[""]);
+    let item = Arc::make_mut(&mut page.items[0]);
+    item.content = TranscriptItemContent::Message {
+        message: message.clone(),
+    };
+    let mut live = item.clone();
+    let id = rendered.block.id.as_deref().expect("stable block ID");
+    live.id = format!("block:{}:{id}", rendered.capability).into();
+    live.content = TranscriptItemContent::Block {
+        capability: rendered.capability.into(),
+        block: rendered.block,
+        group_title: None,
+    };
+    let live = Arc::new(live);
+    for history in [None, Some(page)] {
+        let mut state = state();
+        let serial = history.map(|page| {
+            events::handle_gateway_history(&mut state, page, Evict::Oldest);
+            state.transcript.front().expect("raw history notice").serial
+        });
+        events::handle_gateway_event(
+            &mut state,
+            recorded(EventMsg::Message(message.clone()), None),
+            vec![mobius_gateway::wire::TranscriptOp::Item {
+                item: Arc::clone(&live),
+            }],
+            true,
+        );
+
+        assert_eq!(state.transcript.len(), 1);
+        let entry = &state.transcript[0];
+        if let Some(serial) = serial {
+            assert_eq!(entry.serial, serial);
+        }
+        assert_eq!(entry.tone, TranscriptTone::BackgroundCommand);
+        assert_eq!(entry.text, "Background command `make`\nexited 7.");
+        assert_eq!(entry.title, None);
+        assert_eq!(entry.role, None);
+    }
+}
+
+#[test]
+fn background_command_label_is_not_inferred_from_text_handle_or_foreign_block_id() {
+    let mut state = state();
+    let (_, ordinary) = source_notice("background-command:external");
+    let (_, mut foreign) = source_notice("background-command");
+    foreign.capability = "other".into();
+    state.apply_block(ordinary);
+    state.apply_block(foreign);
+
+    assert_eq!(state.transcript.len(), 2);
+    for entry in &state.transcript {
+        assert_eq!(entry.tone, TranscriptTone::Neutral);
+        assert_eq!(
+            entry.title.as_deref(),
+            Some("Message received from @background-command")
+        );
+    }
+}
+
 #[test]
 fn transcript_keeps_a_bounded_recent_window() {
     let mut state = state();

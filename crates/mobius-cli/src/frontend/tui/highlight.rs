@@ -7,7 +7,9 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
-use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
+use two_face::theme::EmbeddedLazyThemeSet;
+
+use crate::frontend::theme::current;
 
 const MAX_LINE_BYTES: usize = 4 * 1024;
 
@@ -20,7 +22,7 @@ fn theme() -> &'static Theme {
     static THEMES: OnceLock<EmbeddedLazyThemeSet> = OnceLock::new();
     THEMES
         .get_or_init(two_face::theme::extra)
-        .get(EmbeddedThemeName::Nord)
+        .get(current().syntax_theme)
 }
 
 /// Preloads syntax definitions and the color theme off the UI thread so the first code block

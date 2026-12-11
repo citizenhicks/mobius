@@ -13,11 +13,13 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Padding, Paragraph};
 
-use super::{TranscriptEntry, TranscriptTone, Viewport, markdown, motion};
+use super::{
+    BACKGROUND_COMMAND_LABEL, TranscriptEntry, TranscriptTone, Viewport, markdown, motion,
+};
 use crate::frontend::catalog::UiAction;
-use crate::frontend::theme::{Role, current};
+use crate::frontend::theme::{MESSAGE_INSET, Role, current};
 use mobius::protocol::{FrontendBlockFormat, FrontendBlockRole};
 
 pub(super) fn next_serial() -> u64 {
@@ -64,50 +66,81 @@ struct Row {
     entry: u64,
     range: Range<usize>,
     line: Line<'static>,
-    /// Display columns and logical byte ranges, including wide/combining graphemes.
+    /// Exclusive end columns relative to the text and logical byte ranges for each grapheme.
     hits: Vec<(u16, Range<usize>)>,
-    disclosure: Option<Disclosure>,
+    kind: RowKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Text,
+    Padding,
+    Disclosure(Disclosure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Disclosure {
     Group(u64),
-    Call(u64),
+    Entry(u64),
 }
 
 impl Disclosure {
     const fn entry(self) -> u64 {
         match self {
-            Self::Group(entry) | Self::Call(entry) => entry,
+            Self::Group(entry) | Self::Entry(entry) => entry,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScrollAnchor {
-    Text(Anchor),
-    Disclosure(Disclosure),
+struct ScrollAnchor {
+    start: Anchor,
+    kind: RowKind,
 }
 
 impl ScrollAnchor {
     const fn from_row(row: &Row) -> Self {
-        match row.disclosure {
-            Some(control) => Self::Disclosure(control),
-            None => Self::Text(Anchor {
+        Self {
+            start: Anchor {
                 entry: row.entry,
                 offset: row.range.start,
-            }),
+            },
+            kind: row.kind,
         }
     }
 
     fn matches(self, row: &Row) -> bool {
-        match self {
-            Self::Disclosure(control) => row.disclosure == Some(control),
-            Self::Text(anchor) => {
-                row.disclosure.is_none()
-                    && row.entry == anchor.entry
-                    && (row.range.contains(&anchor.offset) || row.range.start == anchor.offset)
-            }
+        row.kind == self.kind
+            && row.entry == self.start.entry
+            && (row.range.start == self.start.offset || row.range.contains(&self.start.offset))
+    }
+}
+
+struct CellColumns {
+    inset: u16,
+    marker: u16,
+    body: u16,
+}
+
+impl CellColumns {
+    fn new(tone: TranscriptTone, width: u16) -> Self {
+        const MARKER: u16 = 2;
+        // A narrow prompt drops decoration before it crowds out a double-width grapheme.
+        let user = tone == TranscriptTone::User;
+        let marker = if user && width < MARKER + 2 {
+            0
+        } else {
+            MARKER
+        };
+        let inset = if user && width >= MARKER + 2 * MESSAGE_INSET + 2 {
+            MESSAGE_INSET
+        } else {
+            0
+        };
+        Self {
+            inset,
+            marker,
+            body: width.saturating_sub(marker + 2 * inset).max(1),
         }
     }
 }
@@ -155,6 +188,7 @@ impl Cell {
         let tool = is_tool(entry.role);
         let base = current().style(match entry.tone {
             TranscriptTone::Reasoning => Role::Reasoning,
+            TranscriptTone::BackgroundCommand => Role::BackgroundCommand,
             TranscriptTone::Error => Role::Error,
             TranscriptTone::Warning => Role::Warning,
             _ if tool => Role::Neutral,
@@ -165,7 +199,7 @@ impl Cell {
         } else {
             &entry.text
         };
-        let wrap_width = width.saturating_sub(2).max(1);
+        let wrap_width = CellColumns::new(entry.tone, width).body;
         let streamable = !tool
             && matches!(
                 entry.tone,
@@ -236,7 +270,53 @@ impl Cell {
             }
             (None, None) => spans.push(Span::styled(label.to_owned(), theme.style(Role::Info))),
         }
-        disclosure_row(Disclosure::Call(self.id), Line::from(spans))
+        disclosure_row(Disclosure::Entry(self.id), Line::from(spans))
+    }
+
+    fn foldable(&self) -> bool {
+        self.tool || self.tone == TranscriptTone::BackgroundCommand
+    }
+
+    fn append_rows(&self, rows: &mut Vec<Arc<Row>>, area: Rect, expanded: bool) {
+        if self.tone == TranscriptTone::BackgroundCommand {
+            let arrow = if expanded { '▾' } else { '▸' };
+            rows.push(disclosure_row(
+                Disclosure::Entry(self.id),
+                Line::styled(
+                    format!("{arrow} {BACKGROUND_COMMAND_LABEL}"),
+                    current().style(Role::BackgroundCommand),
+                ),
+            ));
+            if expanded {
+                append_cell_rows(rows, self, area.width);
+            }
+            return;
+        }
+        if self.tool && !expanded {
+            rows.push(self.call_heading());
+            return;
+        }
+        if !rows.is_empty() && !self.tool {
+            rows.push(Arc::new(blank()));
+        }
+        let padded = self.tone == TranscriptTone::User && area.height >= 3 && !self.rows.is_empty();
+        if padded {
+            rows.push(padding_row(self.id, 0));
+        }
+        append_cell_rows(rows, self, area.width);
+        if padded {
+            rows.push(padding_row(self.id, self.text.len()));
+        }
+        if self.tool {
+            let theme = current();
+            rows.push(disclosure_row(
+                Disclosure::Entry(self.id),
+                Line::from(vec![
+                    Span::styled("▾ ", theme.style(Role::AccentStrong)),
+                    Span::styled("Hide details", theme.style(Role::Neutral)),
+                ]),
+            ));
+        }
     }
 
     fn marker(&self, animated: bool) -> Span<'static> {
@@ -247,6 +327,7 @@ impl Cell {
             (true, TranscriptTone::Warning) => ("■ ", Role::Warning),
             (true, _) => ("■ ", Role::AccentStrong),
             (false, TranscriptTone::User) => ("› ", Role::Accent),
+            (false, TranscriptTone::BackgroundCommand) => ("  ", Role::BackgroundCommand),
             (false, TranscriptTone::Reasoning) => (
                 motion::thinking_marker(animated && self.pending),
                 Role::ThinkingSand,
@@ -463,13 +544,13 @@ fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>>
         let mut result = Line::default().style(line.style);
         result.alignment = line.alignment;
         let mut hits = Vec::with_capacity(end.saturating_sub(start));
-        let mut column: u16 = 2;
+        let mut column: u16 = 0;
         let mut byte = start_byte;
         for glyph in glyphs.get(start..end).unwrap_or_default() {
             let next_byte = byte.saturating_add(glyph.symbol.len());
-            hits.push((column, byte..next_byte));
             let glyph_width = u16::try_from(Span::raw(glyph.symbol).width()).unwrap_or(2);
             column = column.saturating_add(glyph_width);
+            hits.push((column, byte..next_byte));
             if let Some(last) = result.spans.last_mut()
                 && last.style == glyph.style
             {
@@ -485,7 +566,7 @@ fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>>
             range: start_byte..end_byte,
             line: result,
             hits,
-            disclosure: None,
+            kind: RowKind::Text,
         }));
         start = end;
         start_byte = end_byte;
@@ -502,14 +583,14 @@ fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>>
             range: offset..offset,
             line: empty,
             hits: Vec::new(),
-            disclosure: None,
+            kind: RowKind::Text,
         }));
     }
     rows
 }
 
 const fn is_selectable_row(row: &Row) -> bool {
-    row.entry != 0 && !row.hits.is_empty() && row.disclosure.is_none()
+    row.entry != 0 && !row.hits.is_empty()
 }
 
 fn toggle(set: &mut BTreeSet<u64>, id: u64) {
@@ -755,7 +836,7 @@ impl Reader {
                 .take(end.0 + 1)
                 .skip(start.0)
             {
-                if cell.tool && !self.expanded.contains(&cell.id) {
+                if cell.foldable() && !self.expanded.contains(&cell.id) {
                     continue;
                 }
                 let from = if index == start.0 { start.1 } else { 0 };
@@ -787,8 +868,8 @@ impl Reader {
     pub(super) fn toggle_latest(&mut self) {
         let target = self
             .focused
-            .filter(|&id| self.cell(id).is_some_and(|cell| cell.tool))
-            .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
+            .filter(|&id| self.cell(id).is_some_and(|cell| cell.foldable()))
+            .or_else(|| self.cells.iter().rev().find(|c| c.foldable()).map(|c| c.id));
         if let Some(id) = target {
             self.clear_selection();
             toggle(&mut self.expanded, id);
@@ -812,7 +893,7 @@ impl Reader {
                     }
                 }
             }
-            Disclosure::Call(id) => {
+            Disclosure::Entry(id) => {
                 self.focused = Some(id);
                 toggle(&mut self.expanded, id);
             }
@@ -824,19 +905,23 @@ impl Reader {
             .saturating_sub(self.area.y)
             .min(self.area.height.saturating_sub(1));
         let row = self.rows.get(self.scroll.saturating_add(usize::from(y)))?;
-        if row.entry == 0 || row.disclosure.is_some() {
+        if matches!(row.kind, RowKind::Disclosure(_)) {
             return None;
         }
+        let columns = CellColumns::new(self.cell(row.entry)?.tone, self.area.width);
         let x = column.saturating_sub(self.area.x);
-        let offset = row
-            .hits
-            .iter()
-            .rev()
-            .find(|(column, _)| *column <= x)
-            .map_or(
-                row.range.start,
-                |(_, range)| if end { range.end } else { range.start },
-            );
+        let offset = match x.checked_sub(columns.inset + columns.marker) {
+            None => row.range.start,
+            Some(x) => {
+                let hit = row.hits.iter().find(|(right, _)| x < *right);
+                // Padded rows end at a byte boundary; flush rows keep their last-glyph target.
+                hit.or_else(|| row.hits.last().filter(|_| columns.inset == 0))
+                    .map_or(
+                        row.range.end,
+                        |(_, range)| if end { range.end } else { range.start },
+                    )
+            }
+        };
         Some(Anchor {
             entry: row.entry,
             offset,
@@ -878,7 +963,7 @@ impl Reader {
             MouseEventKind::Down(MouseButton::Left) => {
                 let y = usize::from(mouse.row.saturating_sub(self.area.y));
                 if let Some(row) = self.rows.get(self.scroll.saturating_add(y)) {
-                    if let Some(disclosure) = row.disclosure {
+                    if let RowKind::Disclosure(disclosure) = row.kind {
                         self.toggle_disclosure(disclosure);
                         return Some(UiAction::None);
                     }
@@ -949,7 +1034,7 @@ impl Reader {
         self.anchor = anchor;
         self.area = area;
         self.sync_cells(entries, area.width);
-        self.build_rows(area.width, tail);
+        self.build_rows(tail);
         self.restore_scroll(viewport, area.height, following, anchor);
         self.paint_rows(frame, area, animated);
         self.paint_latest_badge(frame, area, viewport);
@@ -1014,7 +1099,7 @@ impl Reader {
             .any(|cell| self.listed_calls.contains(&cell.id) || self.expanded.contains(&cell.id))
     }
 
-    fn build_rows(&mut self, width: u16, tail: Vec<Line<'static>>) {
+    fn build_rows(&mut self, tail: Vec<Line<'static>>) {
         self.rows.clear();
         for run in transcript_runs(&self.cells) {
             if let [first, .., last] = run {
@@ -1026,28 +1111,11 @@ impl Reader {
                 }
             }
             for cell in run {
-                if cell.tool && !self.expanded.contains(&cell.id) {
-                    self.rows.push(cell.call_heading());
-                    continue;
-                }
-                if !self.rows.is_empty() && !cell.tool {
-                    self.rows.push(Arc::new(blank()));
-                }
-                append_cell_rows(&mut self.rows, cell, width);
-                if cell.tool {
-                    let theme = current();
-                    self.rows.push(disclosure_row(
-                        Disclosure::Call(cell.id),
-                        Line::from(vec![
-                            Span::styled("▾ ", theme.style(Role::AccentStrong)),
-                            Span::styled("Hide details", theme.style(Role::Neutral)),
-                        ]),
-                    ));
-                }
+                cell.append_rows(&mut self.rows, self.area, self.expanded.contains(&cell.id));
             }
         }
         for line in tail {
-            self.rows.extend(wrap(&line, width.max(1), 0, 0));
+            self.rows.extend(wrap(&line, self.area.width.max(1), 0, 0));
         }
     }
 
@@ -1112,8 +1180,10 @@ impl Reader {
         let cell_index = self.cell_index.get(&row.entry).copied();
         let mut spans = Vec::with_capacity(row.line.spans.len().saturating_add(3));
         let cell = cell_index.and_then(|index| self.cells.get(index));
-        if row.disclosure.is_none()
+        let columns = cell.map(|cell| CellColumns::new(cell.tone, target.width));
+        if row.kind == RowKind::Text
             && let Some(cell) = cell
+            && columns.as_ref().is_some_and(|columns| columns.marker != 0)
         {
             spans.push(if row.range.start == 0 {
                 // A reasoning item can remain streaming on the wire after the answer begins.
@@ -1123,9 +1193,7 @@ impl Reader {
                 Span::raw("  ")
             });
         }
-        let highlight = row
-            .disclosure
-            .is_none()
+        let highlight = (row.kind == RowKind::Text)
             .then_some(selection_bounds)
             .flatten()
             .and_then(|(start, end)| {
@@ -1151,10 +1219,16 @@ impl Reader {
         }
         let mut line = Line::from(spans).style(row.line.style);
         line.alignment = row.line.alignment;
-        let mut paragraph = Paragraph::new(line);
-        if cell.is_some_and(|cell| cell.tone == TranscriptTone::User) {
-            paragraph = paragraph.style(current().style(Role::UserMessage));
-        }
+        let paragraph = Paragraph::new(line);
+        let paragraph = match cell.map(|cell| cell.tone) {
+            Some(TranscriptTone::User) => paragraph
+                .style(current().style(Role::UserMessage))
+                .block(Block::new().padding(Padding::horizontal(columns.map_or(0, |c| c.inset)))),
+            Some(TranscriptTone::BackgroundCommand) => {
+                paragraph.style(current().style(Role::BackgroundCommand))
+            }
+            _ => paragraph,
+        };
         frame.render_widget(paragraph, target);
     }
 
@@ -1186,13 +1260,9 @@ fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
     }
     // Rewrap pinned text rather than reading a newer canonical revision.
     let mut offset = 0_usize;
+    let body_width = CellColumns::new(cell.tone, width).body;
     for text in cell.text.split('\n') {
-        rows.extend(wrap(
-            &Line::from(text),
-            width.saturating_sub(2).max(1),
-            cell.id,
-            offset,
-        ));
+        rows.extend(wrap(&Line::from(text), body_width, cell.id, offset));
         offset = offset.saturating_add(text.len()).saturating_add(1);
     }
 }
@@ -1205,7 +1275,16 @@ fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {
     Arc::new(Row {
         entry: disclosure.entry(),
         line,
-        disclosure: Some(disclosure),
+        kind: RowKind::Disclosure(disclosure),
+        ..blank()
+    })
+}
+
+fn padding_row(entry: u64, offset: usize) -> Arc<Row> {
+    Arc::new(Row {
+        entry,
+        range: offset..offset,
+        kind: RowKind::Padding,
         ..blank()
     })
 }
@@ -1292,7 +1371,7 @@ fn blank() -> Row {
         range: 0..0,
         line: Line::default(),
         hits: Vec::new(),
-        disclosure: None,
+        kind: RowKind::Text,
     }
 }
 

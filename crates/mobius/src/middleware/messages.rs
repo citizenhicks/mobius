@@ -52,6 +52,34 @@ super::manifest::middleware_manifest! {
 
 const EDIT_COMMAND: &str = "edit";
 
+fn received_block_id(source: &str, message_id: &str) -> String {
+    format!("message_received:{}:{source}:{message_id}", source.len())
+}
+
+/// The same block ID for a sandbox notice read from history without its middleware.
+#[must_use]
+pub fn background_command_block_id(author: &MessageAuthor) -> Option<String> {
+    if let MessageAuthor::Source {
+        source: crate::protocol::MessageSource::External { source_id, .. },
+        message_id,
+        ..
+    } = author
+        && source_id == crate::protocol::BACKGROUND_COMMAND_SOURCE
+    {
+        return Some(received_block_id(source_id, message_id));
+    }
+    None
+}
+
+/// Recognizes a rendered sandbox notice by its capability and length-delimited source ID.
+#[must_use]
+pub fn is_background_command_block(capability: &str, id: &str) -> bool {
+    static PREFIX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        received_block_id(crate::protocol::BACKGROUND_COMMAND_SOURCE, "")
+    });
+    capability == MANIFEST.id && id.starts_with(PREFIX.as_str())
+}
+
 fn rejected(message: &str) -> SubmissionResult {
     SubmissionResult::Rejected(message.into())
 }
@@ -263,11 +291,7 @@ impl Middleware for Messages {
             return None;
         }
         Some(FrontendBlock {
-            id: Some(format!(
-                "message_received:{}:{session_id}:{message_id}",
-                source.id().len(),
-                session_id = source.id()
-            )),
+            id: Some(received_block_id(source.id(), message_id)),
             title: text::DEFINITION.received_title.replace("{handle}", handle),
             text: message.text.clone(), // rules-allow: the block owns text rendered from a borrowed event
             symbol: Some(symbol.clone().unwrap_or(FrontendSymbol::Chat)), // rules-allow: the block owns a symbol from a borrowed event

@@ -19,6 +19,24 @@ fn gateway_history_prepends_earlier_messages() {
 }
 
 #[test]
+fn historical_background_notice_is_labeled_and_fully_visible() {
+    let mut state = state();
+    state.push(
+        "command finished\n**literal notice**",
+        TranscriptTone::BackgroundCommand,
+    );
+    let lines = view::transcript_lines(state.transcript.iter_mut(), 80);
+    assert_eq!(
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "Background command",
+            "command finished",
+            "**literal notice**"
+        ]
+    );
+}
+
+#[test]
 fn transcript_text_strips_terminal_control_characters() {
     let mut state = state();
     state.push("unsafe \u{1b}[31mred\u{1b}[0m", TranscriptTone::Warning);
@@ -116,7 +134,12 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .draw(|frame| view::render(frame, actual, catalog))
             .expect("actual draw");
 
-        let area = Rect::new(0, 0, width, height - 5);
+        let area = Rect::new(
+            0,
+            0,
+            width,
+            actual.transcript_viewport.page_height().try_into().unwrap(),
+        );
         // Rebuild every cached entry without discarding the logical reading position.
         reference.reader.invalidate_layouts();
         let mut reference_terminal =
