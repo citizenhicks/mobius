@@ -161,6 +161,34 @@ async fn reassigning_chat_preserves_history_and_binds_the_target_bot() {
 }
 
 #[tokio::test]
+async fn chat_starts_when_workspace_instructions_are_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, gateway, bot) = gateway_with_bot().await;
+    let workspace = test_workspace(&root);
+    let mut config = (**bot.config.config.mobius().unwrap()).clone();
+    config.middleware.set_enabled("instructions", true);
+    let bots = Arc::clone(&gateway.state.lock().await.bots);
+    let target = bots
+        .create_bot("Instructions", "Read workspace instructions", config.into())
+        .unwrap();
+    let path = workspace.join("AGENTS.md");
+    std::fs::write(&path, [0xff]).unwrap();
+    gateway
+        .create_session(&workspace, &target.id)
+        .await
+        .unwrap();
+
+    std::fs::write(&path, "Workspace guidance").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    gateway
+        .create_session(&workspace, &target.id)
+        .await
+        .unwrap();
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
 async fn failed_reassignment_restores_the_owner_and_running_chat() {
     let (root, gateway, bot) = gateway_with_bot().await;
     let workspace = test_workspace(&root);
@@ -171,12 +199,15 @@ async fn failed_reassignment_restores_the_owner_and_running_chat() {
     };
     let before = checkpoints.load(host.session_id()).await.unwrap().unwrap();
     let mut config = (**bot.config.config.mobius().unwrap()).clone();
-    config.middleware.set_enabled("instructions", true);
+    config.middleware.set_enabled("extensions", true);
     let target = bots
-        .create_bot("Instructions", "Read workspace instructions", config.into())
+        .create_bot("Skills", "Load workspace skills", config.into())
         .unwrap();
-    // Only the target Bot loads this file, so assembly fails after ownership is saved.
-    std::fs::write(workspace.join("AGENTS.md"), [0xff]).unwrap();
+    // Only the target Bot loads this skill, so assembly fails after ownership is saved.
+    let skill = workspace.join(".agents/skills/broken");
+    std::fs::create_dir_all(&skill).unwrap();
+    let manifest = skill.join("SKILL.md");
+    std::fs::write(&manifest, [0xff]).unwrap();
     gateway
         .reassign_session(host.session_id(), &target.id)
         .await
@@ -195,7 +226,7 @@ async fn failed_reassignment_restores_the_owner_and_running_chat() {
             .owner_id,
         bot.id
     );
-    std::fs::remove_file(workspace.join("AGENTS.md")).unwrap();
+    std::fs::remove_file(manifest).unwrap();
     gateway
         .reassign_session(host.session_id(), &target.id)
         .await
