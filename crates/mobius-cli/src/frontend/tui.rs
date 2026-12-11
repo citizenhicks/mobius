@@ -50,7 +50,7 @@ fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TranscriptTone {
     Assistant,
     Reasoning,
@@ -99,7 +99,7 @@ struct RenderedTranscript {
     spinner: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockKey {
     capability: Arc<str>,
     value: String,
@@ -189,7 +189,7 @@ impl PickerState {
             .filter_map(|index| self.options.get(*index))
     }
 
-    fn match_count(&self) -> usize {
+    const fn match_count(&self) -> usize {
         self.matches.len()
     }
 
@@ -239,7 +239,7 @@ impl Viewport {
         self.scroll.min(self.max_scroll())
     }
 
-    fn max_scroll(&self) -> usize {
+    const fn max_scroll(&self) -> usize {
         self.content_height.saturating_sub(self.view_height)
     }
 
@@ -253,11 +253,11 @@ impl Viewport {
         }
     }
 
-    fn top(&mut self) {
+    const fn top(&mut self) {
         self.scroll = 0;
     }
 
-    fn bottom(&mut self) {
+    const fn bottom(&mut self) {
         self.scroll = usize::MAX;
     }
 }

@@ -20,7 +20,7 @@ fn theme() -> &'static Theme {
     static THEMES: OnceLock<EmbeddedLazyThemeSet> = OnceLock::new();
     THEMES
         .get_or_init(two_face::theme::extra)
-        .get(EmbeddedThemeName::CatppuccinMocha)
+        .get(EmbeddedThemeName::Nord)
 }
 
 /// Preloads syntax definitions and the color theme off the UI thread so the first code block

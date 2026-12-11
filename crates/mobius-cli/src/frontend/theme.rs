@@ -2,7 +2,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{HighlightSpacing, List, ListItem};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
     Canvas,
     Text,
@@ -12,6 +12,7 @@ pub(crate) enum Role {
     Accent,
     AccentStrong,
     Info,
+    Warm,
     Reasoning,
     ThinkingSand,
     Code,
@@ -22,6 +23,7 @@ pub(crate) enum Role {
     Selection,
 }
 
+#[derive(Debug)]
 pub(crate) struct Theme {
     surface: Color,
     foreground: Color,
@@ -30,7 +32,9 @@ pub(crate) struct Theme {
     accent: Color,
     accent_strong: Color,
     info: Color,
+    warm: Color,
     reasoning: Color,
+    thinking_sand: Color,
     code: Color,
     neutral: Color,
     success: Color,
@@ -41,12 +45,14 @@ pub(crate) struct Theme {
 const NORD: Theme = Theme {
     surface: Color::Rgb(59, 66, 82),
     foreground: Color::Rgb(216, 222, 233),
-    muted: Color::Rgb(76, 86, 106),
+    muted: Color::Rgb(118, 131, 154),
     border: Color::Rgb(67, 76, 94),
     accent: Color::Rgb(136, 192, 208),
     accent_strong: Color::Rgb(143, 188, 187),
     info: Color::Rgb(129, 161, 193),
+    warm: Color::Rgb(208, 135, 112),
     reasoning: Color::Rgb(180, 142, 173),
+    thinking_sand: Color::Rgb(214, 184, 116),
     code: Color::Rgb(163, 190, 140),
     neutral: Color::Rgb(94, 129, 172),
     success: Color::Rgb(163, 190, 140),
@@ -67,8 +73,9 @@ impl Theme {
             Role::Accent => self.accent,
             Role::AccentStrong | Role::Selection => self.accent_strong,
             Role::Info => self.info,
+            Role::Warm => self.warm,
             Role::Reasoning => self.reasoning,
-            Role::ThinkingSand => Color::Rgb(214, 184, 116),
+            Role::ThinkingSand => self.thinking_sand,
             Role::Code => self.code,
             Role::Neutral => self.neutral,
             Role::Success => self.success,
@@ -77,8 +84,8 @@ impl Theme {
         }
     }
 
-    pub(crate) fn style(&self, role: Role) -> Style {
-        let style = Style::default().fg(self.color(role));
+    pub(crate) const fn style(&self, role: Role) -> Style {
+        let style = Style::new().fg(self.color(role));
         match role {
             Role::UserMessage => style.bg(self.surface),
             Role::Selection => style.bg(self.surface).add_modifier(Modifier::BOLD),
@@ -87,8 +94,8 @@ impl Theme {
     }
 
     /// A small filled label, such as a mode or a card's kind: dark text on the role's colour.
-    pub(crate) fn chip(&self, role: Role) -> Style {
-        Style::default()
+    pub(crate) const fn chip(&self, role: Role) -> Style {
+        Style::new()
             .fg(CHIP_TEXT)
             .bg(self.color(role))
             .add_modifier(Modifier::BOLD)

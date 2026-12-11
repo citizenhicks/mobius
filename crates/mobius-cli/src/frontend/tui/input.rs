@@ -482,27 +482,24 @@ impl TuiState {
             self.preview = None;
             return UiAction::None;
         }
+        let Some(preview) = self.preview.as_mut() else {
+            return UiAction::None;
+        };
+        let snapshot = match &mut preview.content {
+            PreviewContent::Diff(browser) => {
+                browser.handle_key(key);
+                return UiAction::None;
+            }
+            PreviewContent::Snapshot(snapshot) => snapshot,
+        };
         if key.kind == KeyEventKind::Press
             && matches!(key.code, KeyCode::Char('o' | 'O'))
             && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
         {
-            return self
-                .preview
-                .as_ref()
-                .and_then(|preview| {
-                    let PreviewContent::Snapshot(snapshot) = &preview.content else {
-                        return None;
-                    };
-                    snapshot.next.clone() // rules-allow: the preview keeps offering the next page until the gateway replaces it
-                })
+            return snapshot
+                .next
+                .clone() // rules-allow: the preview keeps offering the next page until the gateway replaces it
                 .map_or(UiAction::None, UiAction::submit);
-        }
-        let Some(preview) = self.preview.as_mut() else {
-            return UiAction::None;
-        };
-        if let PreviewContent::Diff(browser) = &mut preview.content {
-            browser.handle_key(key);
-            return UiAction::None;
         }
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1077,7 +1074,7 @@ impl TuiState {
         true
     }
 
-    fn slash_input_changed(&mut self) {
+    const fn slash_input_changed(&mut self) {
         self.input_limit_reached = false;
         self.slash_selection = 0;
         self.slash_menu_dismissed = false;

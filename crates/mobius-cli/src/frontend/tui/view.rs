@@ -473,23 +473,30 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, preview: &mut PreviewState) 
         return;
     }
     frame.render_widget(Clear, area);
-    let older_hint = if snapshot.next.is_some() {
-        " · O older"
-    } else {
-        ""
-    };
-    let title = if preview.subtitle.is_empty() {
-        format!("{}{older_hint}", preview.title)
-    } else {
-        format!("{}{older_hint} · {}", preview.title, preview.subtitle)
-    };
+    let mut title_spans = vec![Span::styled(
+        format!(" {}", preview.title),
+        theme.style(Role::Accent).add_modifier(Modifier::BOLD),
+    )];
+    if snapshot.next.is_some() {
+        title_spans.push(Span::styled(
+            " · O older",
+            theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !preview.subtitle.is_empty() {
+        title_spans.push(Span::styled(
+            format!(" · {}", preview.subtitle),
+            theme.style(Role::Info).add_modifier(Modifier::BOLD),
+        ));
+    }
+    title_spans.push(Span::styled(
+        " · ↑↓/PgUp/PgDn scroll · drag to copy · Esc close ",
+        theme.style(Role::Muted),
+    ));
     let block = Block::bordered()
         .style(theme.style(Role::Canvas))
         .border_style(theme.style(Role::Info))
-        .title(Line::styled(
-            format!(" {title} · ↑↓/PgUp/PgDn scroll · drag to copy · Esc close "),
-            theme.style(Role::Accent).add_modifier(Modifier::BOLD),
-        ));
+        .title(Line::from(title_spans));
     let inner = block.inner(area);
     let (lines, scroll) =
         snapshot_preview_window(&mut snapshot.transcript, &mut preview.viewport, inner);
@@ -696,9 +703,9 @@ fn markdown_width(width: u16) -> usize {
     usize::from(width.saturating_sub(2))
 }
 
-fn snapshot_mark(tone: TranscriptTone) -> (&'static str, Role) {
-    if tone == TranscriptTone::Reasoning {
-        (motion::thinking_marker(false), Role::ThinkingSand)
+const fn snapshot_mark(tone: TranscriptTone) -> (&'static str, Role) {
+    if matches!(tone, TranscriptTone::Reasoning) {
+        (motion::HALF_MOON, Role::ThinkingSand)
     } else {
         (AGENT_MARKER, Role::Accent)
     }
@@ -757,7 +764,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
         .filter(|path| *path != "/dev/null")
         .or_else(|| patch.original())
         .unwrap_or("file");
-    let path = crate::frontend::terminal::terminal_line(raw_path);
+    let display_path = crate::frontend::terminal::terminal_line(raw_path);
     let (added, removed, max_line_number) =
         patch
             .hunks()
@@ -795,7 +802,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
             "Edited ",
             theme.style(Role::Text).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(path, theme.style(Role::Code)),
+        Span::styled(display_path, theme.style(Role::Code)),
         Span::raw(" ("),
         Span::styled(format!("+{added}"), theme.style(Role::Success)),
         Span::raw(" "),
@@ -828,7 +835,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
         let mut syntax = highlight::lines(&hunk_text, raw_path)
             .filter(|syntax| syntax.len() == hunk.lines().len());
         for (index, line) in hunk.lines().iter().enumerate() {
-            let (old_number, new_number, sign, sign_role, background, content) = match line {
+            let (old_number, new_number, sign, sign_role, content) = match line {
                 DiffLine::Insert(content) => {
                     let number = new_line;
                     new_line += 1;
@@ -837,27 +844,19 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
                         number.to_string(),
                         "+",
                         Role::Success,
-                        None,
                         content,
                     )
                 }
                 DiffLine::Delete(content) => {
                     let number = old_line;
                     old_line += 1;
-                    (
-                        number.to_string(),
-                        String::new(),
-                        "-",
-                        Role::Error,
-                        None,
-                        content,
-                    )
+                    (number.to_string(), String::new(), "-", Role::Error, content)
                 }
                 DiffLine::Context(content) => {
                     let numbers = (old_line.to_string(), new_line.to_string());
                     old_line += 1;
                     new_line += 1;
-                    (numbers.0, numbers.1, " ", Role::Text, None, content)
+                    (numbers.0, numbers.1, " ", Role::Text, content)
                 }
             };
             let mut spans = vec![
@@ -883,9 +882,6 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
             if padding > 0 {
                 line.push_span(Span::raw(" ".repeat(padding)));
             }
-            if let Some(background) = background {
-                line = line.style(Style::default().bg(background));
-            }
             lines.push(line);
             if !content.ends_with('\n') {
                 lines.push(Line::styled(
@@ -898,7 +894,7 @@ pub(super) fn push_diff_patch(lines: &mut Vec<Line<'static>>, text: &str, width:
     true
 }
 
-fn transcript_role(tone: TranscriptTone) -> Role {
+const fn transcript_role(tone: TranscriptTone) -> Role {
     match tone {
         TranscriptTone::Assistant | TranscriptTone::User => Role::Text,
         TranscriptTone::Reasoning => Role::Reasoning,
@@ -944,10 +940,15 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     top.push(name);
     top.push(Span::styled(
         format!("  {heading}"),
-        theme.style(Role::Muted),
+        theme.style(Role::Info),
     ));
     let mut bottom = mark(&LOGO[1]);
-    bottom.push(Span::styled(details, theme.style(Role::Muted)));
+    if let Some(model) = details.strip_prefix("model: ") {
+        bottom.push(Span::styled("model: ", theme.style(Role::Muted)));
+        bottom.push(Span::styled(model.to_owned(), theme.style(Role::Reasoning)));
+    } else {
+        bottom.push(Span::styled(details, theme.style(Role::Muted)));
+    }
     vec![
         Line::from(top),
         Line::from(bottom),
@@ -959,7 +960,7 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     ]
 }
 
-fn tone_role(tone: FrontendTone) -> Role {
+const fn tone_role(tone: FrontendTone) -> Role {
     match tone {
         FrontendTone::Neutral => Role::Neutral,
         FrontendTone::Success => Role::Success,
@@ -1134,7 +1135,7 @@ fn composer_title(state: &TuiState) -> Line<'static> {
     } else if state.disconnected {
         ("disconnected", Role::Error)
     } else if state.is_working() {
-        ("working", Role::Accent)
+        ("working", Role::Warm)
     } else {
         ("ready", Role::Accent)
     };

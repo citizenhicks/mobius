@@ -163,17 +163,18 @@ impl TuiState {
     }
 
     fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone, pending: bool) {
+        let text = bounded_terminal_text(text, MAX_ENTRY_BYTES);
         if let Some(entry) = self
             .transcript
             .iter_mut()
             .find(|entry| entry.id.as_ref() == Some(&id))
         {
-            entry.text = bounded_terminal_text(text, MAX_ENTRY_BYTES);
+            entry.text = text;
             entry.pending = pending;
             entry.rendered = None;
             entry.stream = None;
         } else if !text.is_empty() {
-            self.push(text, tone);
+            self.push_entry(text, tone);
             if let Some(entry) = self.transcript.back_mut() {
                 entry.id = Some(id);
                 entry.pending = pending;
@@ -528,7 +529,7 @@ impl TuiState {
     }
 }
 
-fn narrative_tone(phase: ModelStepContentPhase) -> TranscriptTone {
+const fn narrative_tone(phase: ModelStepContentPhase) -> TranscriptTone {
     match phase {
         ModelStepContentPhase::Reasoning => TranscriptTone::Reasoning,
         ModelStepContentPhase::Commentary | ModelStepContentPhase::FinalAnswer => {

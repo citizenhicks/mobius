@@ -69,7 +69,7 @@ impl StreamCache {
     }
 
     #[cfg(test)]
-    pub(super) fn prefix_bytes(&self) -> usize {
+    pub(super) const fn prefix_bytes(&self) -> usize {
         self.prefix_bytes
     }
 
@@ -123,10 +123,7 @@ impl StreamCache {
             self.soft_wrap = soft_wrap;
         }
         let tail = source.get(self.prefix_bytes..);
-        let (tail_has_ref_defs, split) = match tail.filter(|_| !reset) {
-            Some(tail) => inspect_tail(tail),
-            None => (false, 0),
-        };
+        let (tail_has_ref_defs, split) = tail.filter(|_| !reset).map_or((false, 0), inspect_tail);
         // Only a newly parsed CommonMark link reference definition or raw HTML can alter an
         // earlier finished block's inline links or block spacing.
         let invalidates_prefix = tail.is_none_or(|tail| {
@@ -150,7 +147,7 @@ impl StreamCache {
             Some(tail) => {
                 let keep = self.prefix_lines;
                 target.truncate(keep);
-                let (finished, rest) = tail.split_at_checked(split).unwrap_or(("", tail));
+                let (finished, remaining) = tail.split_at_checked(split).unwrap_or(("", tail));
                 if !finished.is_empty() {
                     let (rendered, unresolved_ref, has_html) =
                         render_prefix_chunk(finished, base, width, soft_wrap);
@@ -162,7 +159,7 @@ impl StreamCache {
                 }
                 append_prefixed(
                     target,
-                    render_with_mode(rest, base, width, soft_wrap),
+                    render_with_mode(remaining, base, width, soft_wrap),
                     prefix,
                 );
                 keep
@@ -344,7 +341,14 @@ impl Writer {
                 self.needs_blank = true;
             }
             Event::Html(html) | Event::InlineHtml(html) => self.text(&html),
-            Event::TaskListMarker(checked) => self.push(if checked { "[x] " } else { "[ ] " }),
+            Event::TaskListMarker(checked) => self.push_styled(
+                if checked { "[x] " } else { "[ ] " },
+                current().style(if checked {
+                    Role::Success
+                } else {
+                    Role::Neutral
+                }),
+            ),
             Event::FootnoteReference(_) => {}
         }
     }
@@ -371,7 +375,10 @@ impl Writer {
                     CodeBlockKind::Indented => String::new(),
                 };
                 if !language.is_empty() {
-                    self.push_styled(&language, current().style(Role::Muted));
+                    self.push_styled(
+                        &language,
+                        current().style(Role::Warm).add_modifier(Modifier::ITALIC),
+                    );
                     self.flush();
                 }
                 self.code_language = language;
@@ -566,25 +573,29 @@ impl Writer {
         if self.current.is_some() {
             return;
         }
+        let theme = current();
         let style = if self.blockquote_depth > 0 {
-            self.base.patch(current().style(Role::Muted))
+            self.base
+                .patch(theme.style(Role::Info).add_modifier(Modifier::ITALIC))
         } else {
             self.base
         };
         let mut line = Line::default().style(style);
         for _ in 0..self.blockquote_depth {
-            line.push_span(Span::styled("> ", current().style(Role::Neutral)));
+            line.push_span(Span::styled("> ", theme.style(Role::AccentStrong)));
         }
         if let Some(item) = self.items.last_mut() {
-            let prefix = if std::mem::take(&mut item.first_line) {
-                std::mem::take(&mut item.first_prefix)
+            if std::mem::take(&mut item.first_line) {
+                line.push_span(Span::styled(
+                    std::mem::take(&mut item.first_prefix),
+                    theme.style(Role::Warm),
+                ));
             } else {
-                " ".repeat(item.continuation_width)
-            };
-            line.push_span(Span::raw(prefix));
+                line.push_span(Span::raw(" ".repeat(item.continuation_width)));
+            }
         }
         if self.in_code_block {
-            line.push_span(Span::styled("│ ", current().style(Role::Border)));
+            line.push_span(Span::styled("│ ", theme.style(Role::Neutral)));
         }
         self.current = Some(line);
     }
@@ -671,8 +682,11 @@ impl Writer {
             }
             for (column, cell) in row.iter().enumerate() {
                 if let Some(label) = header_row.and_then(|row| row.get(column)) {
+                    let header_style = current()
+                        .style(Role::AccentStrong)
+                        .add_modifier(Modifier::BOLD);
                     for span in label {
-                        self.push_styled(&span.content, span.style.add_modifier(Modifier::BOLD));
+                        self.push_styled(&span.content, span.style.patch(header_style));
                     }
                     self.push(": ");
                 }
@@ -706,7 +720,7 @@ impl Writer {
                         .map(|width| "─".repeat(*width))
                         .collect::<Vec<_>>()
                         .join("─┼─"),
-                    current().style(Role::Border),
+                    current().style(Role::Neutral),
                 );
                 self.flush();
             }
@@ -721,12 +735,14 @@ impl Writer {
         display_row: usize,
         header: bool,
     ) {
+        let theme = current();
+        let header_style = theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD);
         for (column, wrapped) in cells.iter().enumerate() {
             let cell = wrapped
                 .get(display_row)
                 .map_or(&[][..], |line| line.spans.as_slice());
             if column > 0 {
-                self.push_styled(" │ ", current().style(Role::Border));
+                self.push_styled(" │ ", theme.style(Role::Neutral));
             }
             let padding = widths
                 .get(column)
@@ -741,7 +757,7 @@ impl Writer {
             self.push(&" ".repeat(left));
             for span in cell {
                 let style = if header {
-                    span.style.add_modifier(Modifier::BOLD)
+                    span.style.patch(header_style)
                 } else {
                     span.style
                 };
@@ -903,17 +919,17 @@ fn wrap_line(
     result
 }
 
-fn heading_style(level: HeadingLevel) -> Style {
+const fn heading_style(level: HeadingLevel) -> Style {
+    let theme = current();
     match level {
-        HeadingLevel::H1 => Style::default()
+        HeadingLevel::H1 => theme
+            .style(Role::Accent)
             .add_modifier(Modifier::BOLD)
             .add_modifier(Modifier::UNDERLINED),
-        HeadingLevel::H2 => Style::default().add_modifier(Modifier::BOLD),
-        HeadingLevel::H3 => Style::default()
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::ITALIC),
+        HeadingLevel::H2 => theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+        HeadingLevel::H3 => theme.style(Role::Info).add_modifier(Modifier::BOLD),
         HeadingLevel::H4 | HeadingLevel::H5 | HeadingLevel::H6 => {
-            Style::default().add_modifier(Modifier::ITALIC)
+            theme.style(Role::Info).add_modifier(Modifier::ITALIC)
         }
     }
 }

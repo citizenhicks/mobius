@@ -75,6 +75,14 @@ enum Disclosure {
     Call(u64),
 }
 
+impl Disclosure {
+    const fn entry(self) -> u64 {
+        match self {
+            Self::Group(entry) | Self::Call(entry) => entry,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScrollAnchor {
     Text(Anchor),
@@ -82,6 +90,16 @@ enum ScrollAnchor {
 }
 
 impl ScrollAnchor {
+    const fn from_row(row: &Row) -> Self {
+        match row.disclosure {
+            Some(control) => Self::Disclosure(control),
+            None => Self::Text(Anchor {
+                entry: row.entry,
+                offset: row.range.start,
+            }),
+        }
+    }
+
     fn matches(self, row: &Row) -> bool {
         match self {
             Self::Disclosure(control) => row.disclosure == Some(control),
@@ -195,35 +213,55 @@ impl Cell {
     }
 
     fn call_heading(&self) -> Arc<Row> {
-        let (status, role) = match self.tone {
-            TranscriptTone::Error => ("failed · ", Role::Error),
-            TranscriptTone::Warning => ("warning · ", Role::Warning),
-            _ if self.pending => ("running · ", Role::Neutral),
-            _ => ("", Role::Neutral),
+        let theme = current();
+        let (status, status_role) = match self.tone {
+            TranscriptTone::Error => (Some("failed · "), Role::Error),
+            TranscriptTone::Warning => (Some("warning · "), Role::Warning),
+            _ if self.pending => (Some("running · "), Role::Warm),
+            _ => (None, Role::AccentStrong),
         };
-        disclosure_row(
-            Disclosure::Call(self.id),
-            Line::styled(
-                format!("▸ {status}{}", self.tool_label()),
-                current().style(role),
-            ),
-        )
+        let mut spans = vec![Span::styled("▸ ", theme.style(status_role))];
+        if let Some(status) = status {
+            spans.push(Span::styled(status, theme.style(status_role)));
+        }
+        let label = self.tool_label();
+        match (status, label.split_once(" · ")) {
+            (Some(_), _) => spans.push(Span::styled(label.to_owned(), theme.style(status_role))),
+            (None, Some((name, summary))) => {
+                spans.push(Span::styled(name.to_owned(), theme.style(Role::Info)));
+                spans.push(Span::styled(
+                    format!(" · {summary}"),
+                    theme.style(Role::Neutral),
+                ));
+            }
+            (None, None) => spans.push(Span::styled(label.to_owned(), theme.style(Role::Info))),
+        }
+        disclosure_row(Disclosure::Call(self.id), Line::from(spans))
     }
 
     fn marker(&self, animated: bool) -> Span<'static> {
         let (symbol, role) = match (self.tool, self.tone) {
-            (true, _) if self.pending && animated => (motion::spinner_marker(), Role::Neutral),
-            (true, _) if self.pending => ("◌ ", Role::Neutral),
+            (true, _) if self.pending && animated => (motion::spinner_marker(), Role::Warm),
+            (true, _) if self.pending => ("◌ ", Role::Warm),
             (true, TranscriptTone::Error) => ("✕ ", Role::Error),
-            (true, _) => ("■ ", Role::Neutral),
-            (false, TranscriptTone::User) => ("› ", Role::Neutral),
+            (true, TranscriptTone::Warning) => ("■ ", Role::Warning),
+            (true, _) => ("■ ", Role::AccentStrong),
+            (false, TranscriptTone::User) => ("› ", Role::Accent),
             (false, TranscriptTone::Reasoning) => (
                 motion::thinking_marker(animated && self.pending),
                 Role::ThinkingSand,
             ),
-            (false, _) => ("• ", Role::Neutral),
+            (false, TranscriptTone::Error) => ("• ", Role::Error),
+            (false, TranscriptTone::Warning) => ("• ", Role::Warning),
+            (false, TranscriptTone::Success) => ("• ", Role::Success),
+            (false, _) => ("• ", Role::Accent),
         };
-        Span::styled(symbol, current().style(role))
+        let style = if !self.tool && self.tone == TranscriptTone::User {
+            current().style(role).add_modifier(Modifier::BOLD)
+        } else {
+            current().style(role)
+        };
+        Span::styled(symbol, style)
     }
 
     fn payload(&self) -> String {
@@ -236,7 +274,12 @@ impl Cell {
                 parts.push(detail);
             }
         }
-        parts.push(self.source.strip_prefix("› ").unwrap_or(&self.source));
+        let body = if self.tone == TranscriptTone::User {
+            self.source.strip_prefix("› ").unwrap_or(&self.source)
+        } else {
+            &self.source
+        };
+        parts.push(body);
         parts.join("\n")
     }
 }
@@ -313,17 +356,16 @@ fn build_static_content(
 ) -> (String, Vec<Arc<Row>>) {
     let mut logical = Vec::new();
     if let Some(title) = &entry.title {
-        logical.push(Line::styled(
-            title.as_str().to_owned(),
-            base.add_modifier(Modifier::BOLD),
-        ));
+        let title_style =
+            if tool && !matches!(entry.tone, TranscriptTone::Error | TranscriptTone::Warning) {
+                current().style(Role::Info).add_modifier(Modifier::BOLD)
+            } else {
+                base.add_modifier(Modifier::BOLD)
+            };
+        logical.push(Line::styled(title.as_str().to_owned(), title_style));
     }
     if let Some(detail) = &entry.detail {
-        let style = if tool {
-            base
-        } else {
-            current().style(Role::Code)
-        };
+        let style = current().style(Role::Code);
         logical.extend(
             detail
                 .split('\n')
@@ -693,6 +735,12 @@ impl Reader {
         self.status = Some(message);
     }
 
+    fn cell(&self, id: u64) -> Option<&Arc<Cell>> {
+        self.cell_index
+            .get(&id)
+            .and_then(|&index| self.cells.get(index))
+    }
+
     pub(super) fn copy(&self) -> Option<String> {
         if let Some(selection) = &self.selection {
             let (start, end) = selection.ordered_bounds()?;
@@ -725,10 +773,8 @@ impl Reader {
             }
             return Some(parts.join("\n\n"));
         }
-        self.cells
-            .iter()
-            .rev()
-            .find(|c| Some(c.id) == self.focused)
+        self.focused
+            .and_then(|id| self.cell(id))
             .or_else(|| {
                 self.cells
                     .iter()
@@ -741,7 +787,7 @@ impl Reader {
     pub(super) fn toggle_latest(&mut self) {
         let target = self
             .focused
-            .filter(|id| self.cells.iter().any(|cell| cell.id == *id && cell.tool))
+            .filter(|&id| self.cell(id).is_some_and(|cell| cell.tool))
             .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
         if let Some(id) = target {
             self.clear_selection();
@@ -919,17 +965,8 @@ impl Reader {
         self.rows
             .iter()
             .skip(viewport.effective_scroll())
-            .find(|r| r.entry != 0)
-            .map(|r| {
-                if let Some(control) = r.disclosure {
-                    ScrollAnchor::Disclosure(control)
-                } else {
-                    ScrollAnchor::Text(Anchor {
-                        entry: r.entry,
-                        offset: r.range.start,
-                    })
-                }
-            })
+            .find(|row| row.entry != 0)
+            .map(|row| ScrollAnchor::from_row(row))
     }
 
     fn sync_cells(&mut self, entries: &VecDeque<TranscriptEntry>, width: u16) {
@@ -998,9 +1035,13 @@ impl Reader {
                 }
                 append_cell_rows(&mut self.rows, cell, width);
                 if cell.tool {
+                    let theme = current();
                     self.rows.push(disclosure_row(
                         Disclosure::Call(cell.id),
-                        Line::styled("▾ Hide details", current().style(Role::Neutral)),
+                        Line::from(vec![
+                            Span::styled("▾ ", theme.style(Role::AccentStrong)),
+                            Span::styled("Hide details", theme.style(Role::Neutral)),
+                        ]),
                     ));
                 }
             }
@@ -1082,17 +1123,22 @@ impl Reader {
                 Span::raw("  ")
             });
         }
-        let highlight = selection_bounds.and_then(|(start, end)| {
-            let idx = cell_index?;
-            if idx < start.0 || idx > end.0 {
-                return None;
-            }
-            let sel_from = if idx == start.0 { start.1 } else { 0 };
-            let sel_to = if idx == end.0 { end.1 } else { usize::MAX };
-            let from = sel_from.max(row.range.start);
-            let to = sel_to.min(row.range.end);
-            (from < to).then_some(from..to)
-        });
+        let highlight = row
+            .disclosure
+            .is_none()
+            .then_some(selection_bounds)
+            .flatten()
+            .and_then(|(start, end)| {
+                let idx = cell_index?;
+                if idx < start.0 || idx > end.0 {
+                    return None;
+                }
+                let sel_from = if idx == start.0 { start.1 } else { 0 };
+                let sel_to = if idx == end.0 { end.1 } else { usize::MAX };
+                let from = sel_from.max(row.range.start);
+                let to = sel_to.min(row.range.end);
+                (from < to).then_some(from..to)
+            });
         if let Some(sel) = highlight {
             push_highlighted_spans(&mut spans, &row.line.spans, row.range.start, sel);
         } else {
@@ -1122,7 +1168,7 @@ impl Reader {
             .unwrap_or(0)
             .min(area.width);
         frame.render_widget(
-            Paragraph::new(label).style(current().style(Role::Accent)),
+            Paragraph::new(label).style(current().chip(Role::Accent)),
             Rect::new(
                 area.right().saturating_sub(width),
                 area.bottom().saturating_sub(1),
@@ -1139,7 +1185,7 @@ fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
         return;
     }
     // Rewrap pinned text rather than reading a newer canonical revision.
-    let mut offset = 0;
+    let mut offset = 0_usize;
     for text in cell.text.split('\n') {
         rows.extend(wrap(
             &Line::from(text),
@@ -1147,7 +1193,7 @@ fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
             cell.id,
             offset,
         ));
-        offset += text.len() + 1;
+        offset = offset.saturating_add(text.len()).saturating_add(1);
     }
 }
 
@@ -1156,9 +1202,8 @@ fn transcript_runs(cells: &[Arc<Cell>]) -> impl Iterator<Item = &[Arc<Cell>]> {
 }
 
 fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {
-    let (Disclosure::Group(entry) | Disclosure::Call(entry)) = disclosure;
     Arc::new(Row {
-        entry,
+        entry: disclosure.entry(),
         line,
         disclosure: Some(disclosure),
         ..blank()
@@ -1166,37 +1211,45 @@ fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {
 }
 
 fn group_heading(run: &[Arc<Cell>], id: u64, latest: &str, open: bool) -> Arc<Row> {
-    let arrow = if open { "▾" } else { "▸" };
-    let mut line = Line::styled(
-        format!("{arrow} {} tool calls", run.len()),
-        current().style(Role::Neutral),
-    );
-    let failures = run
-        .iter()
-        .filter(|cell| cell.tone == TranscriptTone::Error)
-        .count();
+    let theme = current();
+    let (failures, warnings, pending) =
+        run.iter()
+            .fold((0_usize, 0_usize, 0_usize), |(err, warn, active), cell| {
+                (
+                    err + usize::from(cell.tone == TranscriptTone::Error),
+                    warn + usize::from(cell.tone == TranscriptTone::Warning),
+                    active + usize::from(cell.pending),
+                )
+            });
+    let arrow = if open { "▾ " } else { "▸ " };
+    let mut spans = vec![
+        Span::styled(arrow, theme.style(Role::AccentStrong)),
+        Span::styled(format!("{} tool calls", run.len()), theme.style(Role::Info)),
+    ];
     if failures > 0 {
-        line.push_span(Span::styled(
+        spans.push(Span::styled(
             format!(" · {failures} failed"),
-            current().style(Role::Error),
+            theme.style(Role::Error),
         ));
     }
-    let warnings = run
-        .iter()
-        .filter(|cell| cell.tone == TranscriptTone::Warning)
-        .count();
     if warnings > 0 {
-        line.push_span(Span::styled(
-            format!(" · warnings: {warnings}"),
-            current().style(Role::Warning),
+        let word = if warnings == 1 { "warning" } else { "warnings" };
+        spans.push(Span::styled(
+            format!(" · {warnings} {word}"),
+            theme.style(Role::Warning),
         ));
     }
-    let pending = run.iter().filter(|cell| cell.pending).count();
     if pending > 0 {
-        line.push_span(format!(" · {pending} running"));
+        spans.push(Span::styled(
+            format!(" · {pending} running"),
+            theme.style(Role::Warm),
+        ));
     }
-    line.push_span(format!(" · {latest}"));
-    disclosure_row(Disclosure::Group(id), line)
+    spans.push(Span::styled(
+        format!(" · {latest}"),
+        theme.style(Role::Neutral),
+    ));
+    disclosure_row(Disclosure::Group(id), Line::from(spans))
 }
 
 fn push_highlighted_spans<'a>(

@@ -1,4 +1,4 @@
-//! The shared animation clock, running spinner, and ThinkingSand moon.
+//! The shared animation clock, running spinner, and `ThinkingSand` moon.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -7,7 +7,16 @@ static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_MARKERS: [&str; 10] = ["⠋ ", "⠙ ", "⠹ ", "⠸ ", "⠼ ", "⠴ ", "⠦ ", "⠧ ", "⠇ ", "⠏ "];
+const SPINNER_FRAMES: u128 = 10;
 const SPINNER_FRAME_MILLIS: u128 = 80;
+const MOON_FRAME_MILLIS: u128 = 125;
+const MOON_CYCLE_FRAMES: u128 = 34;
+
+const _: () = {
+    assert!(SPINNER.len() == SPINNER_MARKERS.len());
+    assert!(SPINNER.len() as u128 == SPINNER_FRAMES);
+};
+
 /// The spinner glyph for now, on the shared clock so every spinner turns together.
 pub(super) fn spinner() -> &'static str {
     if enabled() {
@@ -30,7 +39,7 @@ pub(super) fn spinner_marker() -> &'static str {
 }
 
 fn spinner_index(elapsed: Duration) -> usize {
-    let frame = elapsed.as_millis() / SPINNER_FRAME_MILLIS % SPINNER.len() as u128;
+    let frame = elapsed.as_millis() / SPINNER_FRAME_MILLIS % SPINNER_FRAMES;
     usize::try_from(frame).unwrap_or(0)
 }
 
@@ -38,7 +47,8 @@ fn spinner_at(elapsed: Duration) -> &'static str {
     SPINNER.get(spinner_index(elapsed)).copied().unwrap_or("•")
 }
 
-const HALF_MOON: &str = "⢸ ";
+/// The resting half-moon with its trailing gutter space, matching the logo mark.
+pub(super) const HALF_MOON: &str = "⢸ ";
 
 /// One braille cell and its gutter. Still rows and reduced motion show the logo's half-moon.
 pub(super) fn thinking_marker(active: bool) -> &'static str {
@@ -49,13 +59,15 @@ pub(super) fn thinking_marker(active: bool) -> &'static str {
     }
 }
 
-fn thinking_marker_at(elapsed: Duration) -> &'static str {
+const fn thinking_marker_at(elapsed: Duration) -> &'static str {
     // MobiusLogo.swift and apps/macos/src/ui/primitives/moon.rs: 34 frames at 8 fps.
-    let frame = elapsed.as_millis() / 125 % 34;
+    let frame = elapsed.as_millis() / MOON_FRAME_MILLIS % MOON_CYCLE_FRAMES;
+    let mirror = MOON_CYCLE_FRAMES - frame;
+    let phase = if frame < mirror { frame } else { mirror };
     // Each braille dot covers an 8×4 block of the 16×16 native mask. Light it at these
     // Bayer coverage counts, row by row: (11,19), (27,3), (15,23), (31,7). This keeps
     // the last speck at new moon. Equal consecutive glyphs share a range on both passes.
-    match frame.min(34 - frame) {
+    match phase {
         0..=2 => "⢿ ",
         3..=5 => "⢽ ",
         6 => "⢹ ",
@@ -79,8 +91,10 @@ pub(super) fn enabled() -> bool {
     })
 }
 
-fn reduced(value: &str) -> bool {
-    matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+const fn reduced(value: &str) -> bool {
+    value.eq_ignore_ascii_case("1")
+        || value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("yes")
 }
 
 /// Time on the shared animation clock, so every animated mark moves together.

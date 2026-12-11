@@ -138,11 +138,41 @@ fn prompt_shade_fills_its_wrapped_rows_and_tools_stay_flush_and_secondary() {
         }
     }
     assert_eq!(buffer[(0, 0)].symbol(), "›");
+    assert_eq!(buffer[(0, 0)].fg, current().color(Role::Accent));
     assert_eq!(buffer[(0, 5)].symbol(), "•");
+    assert_eq!(buffer[(0, 5)].fg, current().color(Role::Accent));
     assert_ne!(buffer[(0, 5)].bg, shade);
     assert_eq!(buffer[(0, 6)].symbol(), "▸");
-    assert_eq!(buffer[(2, 6)].fg, current().color(Role::Neutral));
+    assert_eq!(buffer[(0, 6)].fg, current().color(Role::AccentStrong));
+    assert_eq!(buffer[(2, 6)].fg, current().color(Role::Info));
     assert_ne!(buffer[(2, 6)].fg, buffer[(2, 5)].fg);
+}
+
+#[test]
+fn assistant_payload_preserves_leading_prompt_chevron() {
+    let mut state = TuiState::default();
+    state.push("› quoted arrow", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    paint(&mut reader, &state, &mut Viewport::default(), 40, 6);
+    assert_eq!(reader.cells[0].payload(), "› quoted arrow");
+    assert_eq!(reader.copy().as_deref(), Some("› quoted arrow"));
+}
+
+#[test]
+fn group_heading_reports_warning_counts_and_nord_roles() {
+    let mut state = TuiState::default();
+    state.push_titled("Read · a.rs", "warn 1", TranscriptTone::Warning);
+    state.transcript[0].role = Some(FrontendBlockRole::Tool);
+    state.push_titled("Bash · check", "ok", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::Tool);
+    let mut reader = Reader::default();
+    let single_warning = paint(&mut reader, &state, &mut Viewport::default(), 70, 6);
+    assert!(single_warning.starts_with("▸ 2 tool calls · 1 warning · Bash · check"));
+
+    state.push_titled("Read · b.rs", "warn 2", TranscriptTone::Warning);
+    state.transcript[2].role = Some(FrontendBlockRole::Tool);
+    let plural_warnings = paint(&mut reader, &state, &mut Viewport::default(), 70, 6);
+    assert!(plural_warnings.starts_with("▸ 3 tool calls · 2 warnings · Read · b.rs"));
 }
 
 #[test]
