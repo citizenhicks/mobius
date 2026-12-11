@@ -148,7 +148,7 @@ const LIVE_BYTES: usize = 600;
 const LIVE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A running command's newest output lines, published as a transient transcript-tail widget and
-/// removed when the call returns; the call's result row stays the durable record.
+/// removed when the call returns or is cancelled; the result row stays the durable record.
 struct LiveOutput(Arc<LiveTail>);
 
 struct LiveTail {
@@ -161,6 +161,7 @@ struct LiveTail {
 struct LiveState {
     tail: String,
     published: Option<Instant>,
+    closed: bool,
 }
 
 impl LiveOutput {
@@ -178,12 +179,18 @@ impl LiveOutput {
     }
 
     fn finish(self) {
-        let published = self
-            .0
-            .state
-            .lock()
-            .is_ok_and(|state| state.published.is_some());
-        if published {
+        self.close();
+    }
+
+    fn close(&self) {
+        let Ok(mut state) = self.0.state.lock() else {
+            return;
+        };
+        if state.closed {
+            return;
+        }
+        state.closed = true;
+        if state.published.is_some() {
             self.0.publish(FrontendEvent::RemoveWidget {
                 capability: super::MANIFEST.id.into(),
                 id: self.0.id.to_string(),
@@ -192,30 +199,37 @@ impl LiveOutput {
     }
 }
 
+impl Drop for LiveOutput {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl LiveTail {
     fn push(&self, bytes: &[u8]) {
-        let text = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            state.tail.push_str(&String::from_utf8_lossy(bytes));
-            state.tail = live_tail(&state.tail);
-            if state
-                .published
-                .is_some_and(|at| at.elapsed() < LIVE_INTERVAL)
-                || state.tail.trim().is_empty()
-            {
-                return;
-            }
-            state.published = Some(Instant::now());
-            state.tail.trim_end().to_owned()
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
+        if state.closed {
+            return;
+        }
+        state.tail.push_str(&String::from_utf8_lossy(bytes));
+        state.tail = live_tail(&state.tail);
+        if state
+            .published
+            .is_some_and(|at| at.elapsed() < LIVE_INTERVAL)
+            || state.tail.trim().is_empty()
+        {
+            return;
+        }
+        state.published = Some(Instant::now());
+        // Serialize publication with finish so removal is always the final event.
         self.publish(FrontendEvent::Widget {
             capability: super::MANIFEST.id.into(),
             item: Arc::new(FrontendWidget {
                 id: Arc::clone(&self.id),
                 slot: FrontendSlot::TranscriptTail,
-                text,
+                text: state.tail.trim_end().to_owned(),
                 tone: FrontendTone::Neutral,
                 symbol: None,
                 icon_only: false,
@@ -528,6 +542,101 @@ mod tests {
             "line 5\nline 6\nline 7\nline 8\nline 9\nprogress 90%"
         );
         assert!(live_tail(&"x".repeat(5_000)).len() <= LIVE_BYTES);
+    }
+
+    #[test]
+    fn live_output_ignores_retained_sink_after_finish() {
+        assert_live_output_ignores_retained_sink(false);
+    }
+
+    #[test]
+    fn live_output_ignores_retained_sink_after_owner_is_dropped() {
+        assert_live_output_ignores_retained_sink(true);
+    }
+
+    fn assert_live_output_ignores_retained_sink(cancelled: bool) {
+        use crate::backend::sandbox::CommandStream;
+
+        for published in [false, true] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let frontend: FrontendEventSink = {
+                let events = Arc::clone(&events);
+                Arc::new(move |event| {
+                    events.lock().unwrap().push(event);
+                    Ok(())
+                })
+            };
+            let live = LiveOutput::new(&frontend, "call");
+            let sink = live.sink();
+            if published {
+                sink.write(CommandStream::Stdout, b"before finish\n");
+                // Make the next write eligible for publication without sleeping.
+                live.0.state.lock().unwrap().published = Some(Instant::now() - LIVE_INTERVAL);
+            }
+            if cancelled {
+                drop(live);
+            } else {
+                live.finish();
+            }
+            sink.write(CommandStream::Stdout, b"after finish\n");
+            sink.write(CommandStream::Stderr, b"late error\n");
+            let events = events.lock().unwrap();
+            if published {
+                assert!(
+                    matches!(events.as_slice(), [FrontendEvent::Widget { item, .. }, FrontendEvent::RemoveWidget { id, .. }]
+                    if item.id.as_ref() == "live-output:call" && id == "live-output:call")
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+            drop(events);
+        }
+    }
+
+    #[test]
+    fn live_output_finish_waits_for_in_flight_publication() {
+        use crate::backend::sandbox::CommandStream;
+        use std::sync::mpsc;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let frontend: FrontendEventSink = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| {
+                if matches!(&event, FrontendEvent::Widget { .. }) {
+                    entered_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+                events.lock().unwrap().push(event);
+                Ok(())
+            })
+        };
+        let live = LiveOutput::new(&frontend, "call");
+        let sink = live.sink();
+        let writer = std::thread::spawn(move || sink.write(CommandStream::Stdout, b"output\n"));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            live.finish();
+            finished_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let finished_early = finished_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+        closer.join().unwrap();
+        assert!(!finished_early, "finish overtook an in-flight publication");
+        assert!(matches!(
+            events.lock().unwrap().as_slice(),
+            [
+                FrontendEvent::Widget { .. },
+                FrontendEvent::RemoveWidget { .. }
+            ]
+        ));
     }
 
     #[test]
