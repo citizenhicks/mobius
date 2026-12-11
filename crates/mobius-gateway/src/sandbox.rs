@@ -670,6 +670,7 @@ mod tests {
                 "MOONSHOT_API_KEY",
                 "OPENAI_API_KEY",
                 "OPENROUTER_API_KEY",
+                "TINKER_API_KEY",
             ])
         );
     }

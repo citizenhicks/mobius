@@ -41,8 +41,9 @@ On **2026-12-03** the production Rust provider client reached every built-in pro
 | OpenRouter | `openrouter.ai` | 1.3, hybrid, AES-256-GCM |
 | A2Agent | `api.a2agent.me` | 1.3, X25519, AES-256-GCM |
 | AI/ML API | `api.aimlapi.com` | 1.2, X25519, AES-128-GCM |
+| Tinker | `serving.thinkingmachines.dev` | 1.3, hybrid, AES-256-GCM |
 
-Here **hybrid** means X25519MLKEM768. The separate WebPKI probes verified RSA-PSS authentication at Kimi and DeepSeek and ECDSA at the other model hosts. A2Agent and AI/ML API required the provider exception.
+Here **hybrid** means X25519MLKEM768. The separate WebPKI probes verified RSA-PSS authentication at Kimi, DeepSeek and Tinker (probed **2026-12-11**) and ECDSA at the other model hosts. A2Agent and AI/ML API required the provider exception.
 
 | Runtime or Git source | Tested host | Result with the Rust transport for that operation |
 | --- | --- | --- |

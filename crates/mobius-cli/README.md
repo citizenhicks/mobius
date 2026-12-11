@@ -151,6 +151,7 @@ export MOONSHOT_API_KEY=...
 export MISTRAL_API_KEY=...
 export OPENROUTER_API_KEY=...
 export A2AGENT_API_KEY=...
+export TINKER_API_KEY=...
 ```
 
 The CLI stores only an owner-readable selected endpoint and endpoint-token map at
@@ -177,10 +178,28 @@ it lists chats across every workspace. Bot → Conversations opens the same chat
 
 The Nord-themed TUI uses the full terminal. Type in any picker to filter it. The mouse wheel and
 Page Up/Page Down scroll the chat; Page Up at the oldest loaded event fetches earlier history.
-Ctrl-T opens a full-screen transcript view, releases mouse capture for native drag-to-copy, and
-scrolls with Arrow or Page Up/Page Down. Up/Down and Ctrl-P/Ctrl-N navigate composer history.
+Ctrl-T opens a full-screen live transcript view. Up/Down and Ctrl-P/Ctrl-N navigate composer history.
 `/files` downloads the selected chat file without overwriting an existing local file; Delete in the
 file picker removes it from the gateway after confirmation.
+
+In the chat and live transcript view, drag to select and copy while retaining wheel scrolling.
+With an empty composer, Shift+arrows extend selection. Ctrl-Y copies the selection, focused entry,
+or latest assistant response; Ctrl-C copies a nonempty selection and otherwise keeps its interrupt
+behavior. Esc clears selection; Ctrl-End clears it and follows new output. Selection pins the
+displayed revision while streaming continues, and copied prose excludes soft wraps and gutters.
+Whole-entry copies preserve original Markdown tables; partial table selections copy displayed
+logical text, not reconstructed table cells.
+
+All tools, including `write_handoff`, have compact argument/result previews. Click a disclosure
+to expand a call or group; Alt-Enter with an empty composer toggles the focused or latest tool.
+Folding does not delete stored history. Full-entry copying retains the payload within the existing
+transcript loading bounds. Tables allocate columns by content and use record layout when narrow.
+Set `MOBIUS_REDUCED_MOTION=1` (or `true`/`yes`) before launch for static progress glyphs; tool labels
+remain stable in either mode. Redraws coalesce during streaming without delaying text in a queue.
+
+Clipboard work runs off the render thread. SSH uses a bounded OSC 52 request (up to 100,000 UTF-8
+bytes), including tmux passthrough. The CLI reports this as requested, not confirmed, because the
+terminal can reject it. Native historical snapshots retain terminal-native selection.
 
 While a turn works, the row above the composer shows what it is doing and for how long. A running
 command shows its newest output lines under the chat until it finishes. An
@@ -199,6 +218,21 @@ focused pane only. Esc returns to the chat without changing the draft. Mouse cap
 in this browser; use your terminal's selection modifier for native drag-to-copy.
 
 Sandboxing runs on the gateway host and fails closed when its platform sandbox is unavailable.
+
+## Transcript UI regression checks
+
+From a source checkout, with Python 3.11+ and tmux available:
+
+```sh
+cargo build -p mobius-cli -p mobius-gateway --locked
+python3 crates/mobius-cli/tests/ui/transcript_reader.py /tmp/fresh-reader-evidence target/debug
+python3 crates/mobius-cli/tests/ui/tool_tail.py /tmp/fresh-tail-evidence target/debug
+```
+
+Use fresh evidence directories. These scenarios start isolated gateways with deterministic local
+providers and drive the real CLI. They retain terminal traces and binary hashes, test compact and
+expanded tools, Unicode selection, OSC 52 source copying, scrolling, resize and streaming, and
+check that late background output cannot resurrect a completed command's transient tail.
 
 ## License
 

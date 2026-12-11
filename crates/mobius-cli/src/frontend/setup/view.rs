@@ -141,6 +141,10 @@ pub(super) fn page_prompt(state: &SetupState) -> (&'static str, String) {
             "Set up provider access",
             "Credentials are write-only and sent securely to the gateway.".into(),
         ),
+        Page::Models if state.mode == SetupMode::BotModel && state.discard_armed => (
+            "Models & reasoning",
+            "Unsaved changes · Esc again discards them · Ctrl-S applies them".into(),
+        ),
         Page::Models if state.mode == SetupMode::BotModel => (
             "Models & reasoning",
             "Choose from all models available on this gateway.".into(),
@@ -779,7 +783,7 @@ pub(super) fn footer(state: &SetupState) -> &'static str {
         Page::Provider => "  ↑↓ select · enter add · esc cancel",
         Page::Authentication => "  type/paste · tab switch field · enter continue · esc back",
         Page::Models if state.mode == SetupMode::BotModel => {
-            "  ↑↓ move · space select · enter activate · esc cancel"
+            "  ↑↓ move · space select · enter activate · ctrl+s apply · esc cancel"
         }
         Page::Models => "  ↑↓ move · enter open/apply · t test group · esc back",
         Page::Agent => {

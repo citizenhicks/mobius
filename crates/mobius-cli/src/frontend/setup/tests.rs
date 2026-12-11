@@ -445,3 +445,55 @@ fn unsaved_bot_settings_survive_one_escape_and_apply_with_ctrl_s() {
     assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Continue);
     assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Cancel);
 }
+
+#[test]
+fn bot_model_enter_activates_selected_row_and_space_guards_escape() {
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let make_state = || {
+        let mut state = self::state(SetupMode::BotModel, "openai_socket", true);
+        let instance = state.original.provider.instance.clone();
+        state
+            .set_bot_model_routes(
+                &[
+                    route("route-a", "openai_socket", "gpt-6-sol", Some("medium")),
+                    route("route-b", "openai_socket", "gpt-6.2-sol", Some("high")),
+                ],
+                &std::collections::BTreeMap::from([
+                    ("route-a".into(), instance.clone()),
+                    ("route-b".into(), instance),
+                ]),
+            )
+            .expect("Bot model routes");
+        state
+    };
+
+    // Enter on a model row selects and immediately activates it.
+    let mut state = make_state();
+    assert_eq!(state.handle_key(key(KeyCode::Down)), Flow::Continue);
+    assert_eq!(state.handle_key(key(KeyCode::Enter)), Flow::Finish);
+    let updated = state
+        .agent_composition(&state.original)
+        .expect("updated composition");
+    assert_eq!(updated.provider.model, "gpt-6.2-sol");
+    assert_eq!(updated.provider.reasoning_effort.as_deref(), Some("high"));
+
+    // Space marks the selection unsaved; first Esc warns, Ctrl-S applies, second Esc cancels.
+    let mut state = make_state();
+    assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Cancel);
+
+    let mut state = make_state();
+    assert_eq!(state.handle_key(key(KeyCode::Down)), Flow::Continue);
+    assert_eq!(state.handle_key(key(KeyCode::Char(' '))), Flow::Continue);
+    assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Continue);
+    assert!(state.discard_armed);
+    assert_eq!(
+        state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+        Flow::Finish
+    );
+    let updated = state
+        .agent_composition(&state.original)
+        .expect("updated composition");
+    assert_eq!(updated.provider.model, "gpt-6.2-sol");
+    assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Continue);
+    assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Cancel);
+}

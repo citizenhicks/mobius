@@ -30,6 +30,68 @@ impl TuiState {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return UiAction::None;
         }
+        if let Some(action) = self.handle_reader_key(key) {
+            return action;
+        }
+        self.handle_composer_key(key, catalog)
+    }
+
+    fn handle_reader_key(&mut self, key: KeyEvent) -> Option<UiAction> {
+        if self.picker.is_some()
+            || self.capability_overlay.is_some()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| !matches!(preview.content, PreviewContent::LiveTranscript))
+        {
+            return None;
+        }
+        let viewport = self
+            .preview
+            .as_mut()
+            .map_or(&mut self.transcript_viewport, |preview| {
+                &mut preview.viewport
+            });
+        if self.composer.text.is_empty() && self.reader.selection_key(key, viewport) {
+            return Some(UiAction::None);
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && (key.code == KeyCode::Char('y')
+                || (key.code == KeyCode::Char('c') && self.reader.has_selection()))
+        {
+            return Some(
+                self.reader
+                    .copy()
+                    .map_or(UiAction::None, UiAction::CopyTranscript),
+            );
+        }
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && key.code == KeyCode::Enter
+            && self.composer.text.is_empty()
+            && self.approval().is_none()
+        {
+            self.reader.toggle_latest();
+            return Some(UiAction::None);
+        }
+        if key.code == KeyCode::Esc {
+            if self.reader.clear_selection() {
+                return Some(UiAction::None);
+            }
+            self.reader.clear_status();
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::End {
+            self.reader.clear_selection();
+            self.reader.clear_status();
+            self.transcript_viewport.bottom();
+            if let Some(preview) = &mut self.preview {
+                preview.viewport.bottom();
+            }
+            return Some(UiAction::None);
+        }
+        None
+    }
+
+    fn handle_composer_key(&mut self, key: KeyEvent, catalog: &UiCatalog) -> UiAction {
         if let Some(action) = self.handle_open_surface_key(key) {
             return action;
         }
@@ -433,6 +495,14 @@ impl TuiState {
             || (key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('c' | 't')))
         {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| matches!(preview.content, PreviewContent::LiveTranscript))
+            {
+                self.reader.clear_selection();
+                self.reader.clear_status();
+            }
             self.preview = None;
             return UiAction::None;
         }
@@ -504,12 +574,19 @@ impl TuiState {
             return (browser.handle_mouse(mouse), UiAction::None);
         }
         let scrolling_live_transcript = self.preview.is_none();
+        let reader_active = self
+            .preview
+            .as_ref()
+            .is_none_or(|preview| matches!(preview.content, PreviewContent::LiveTranscript));
         let viewport = self
             .preview
             .as_mut()
             .map_or(&mut self.transcript_viewport, |preview| {
                 &mut preview.viewport
             });
+        if reader_active && let Some(action) = self.reader.mouse(mouse, viewport) {
+            return (true, action);
+        }
         let before = viewport.effective_scroll();
         match mouse.kind {
             MouseEventKind::ScrollUp => viewport.scroll_up(SCROLL_ROWS),

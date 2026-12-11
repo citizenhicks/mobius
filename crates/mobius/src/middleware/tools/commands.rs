@@ -145,10 +145,11 @@ impl Tool for Bash {
 /// Newest output lines a running command shows, and how often they refresh.
 const LIVE_LINES: usize = 5;
 const LIVE_BYTES: usize = 600;
+const LIVE_CHUNK_LIMIT: usize = LIVE_BYTES * 16;
 const LIVE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A running command's newest output lines, published as a transient transcript-tail widget and
-/// removed when the call returns; the call's result row stays the durable record.
+/// removed when the call returns or is cancelled; the result row stays the durable record.
 struct LiveOutput(Arc<LiveTail>);
 
 struct LiveTail {
@@ -161,6 +162,7 @@ struct LiveTail {
 struct LiveState {
     tail: String,
     published: Option<Instant>,
+    closed: bool,
 }
 
 impl LiveOutput {
@@ -178,12 +180,18 @@ impl LiveOutput {
     }
 
     fn finish(self) {
-        let published = self
-            .0
-            .state
-            .lock()
-            .is_ok_and(|state| state.published.is_some());
-        if published {
+        drop(self);
+    }
+
+    fn close(&self) {
+        let Ok(mut state) = self.0.state.lock() else {
+            return;
+        };
+        if state.closed {
+            return;
+        }
+        state.closed = true;
+        if state.published.is_some() {
             self.0.publish(FrontendEvent::RemoveWidget {
                 capability: super::MANIFEST.id.into(),
                 id: self.0.id.to_string(),
@@ -192,30 +200,41 @@ impl LiveOutput {
     }
 }
 
+impl Drop for LiveOutput {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl LiveTail {
     fn push(&self, bytes: &[u8]) {
-        let text = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            state.tail.push_str(&String::from_utf8_lossy(bytes));
-            state.tail = live_tail(&state.tail);
-            if state
-                .published
-                .is_some_and(|at| at.elapsed() < LIVE_INTERVAL)
-                || state.tail.trim().is_empty()
-            {
-                return;
-            }
-            state.published = Some(Instant::now());
-            state.tail.trim_end().to_owned()
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
+        if state.closed {
+            return;
+        }
+        let (slice, reset) = recent_chunk(bytes);
+        if reset {
+            state.tail.clear();
+        }
+        state.tail.push_str(&String::from_utf8_lossy(slice));
+        state.tail = live_tail(&state.tail);
+        if state
+            .published
+            .is_some_and(|at| at.elapsed() < LIVE_INTERVAL)
+            || state.tail.trim().is_empty()
+        {
+            return;
+        }
+        state.published = Some(Instant::now());
+        // Serialize publication with finish so removal is always the final event.
         self.publish(FrontendEvent::Widget {
             capability: super::MANIFEST.id.into(),
             item: Arc::new(FrontendWidget {
                 id: Arc::clone(&self.id),
                 slot: FrontendSlot::TranscriptTail,
-                text,
+                text: state.tail.trim_end().to_owned(),
                 tone: FrontendTone::Neutral,
                 symbol: None,
                 icon_only: false,
@@ -235,9 +254,38 @@ impl LiveTail {
     }
 }
 
-/// `line` without control characters or terminal escape sequences such as colours.
-fn printable(line: &str) -> String {
-    let mut text = String::with_capacity(line.len());
+/// Returns the newest slice of an incoming byte chunk that can affect the live tail, plus
+/// whether earlier buffered output is wholly superseded.
+fn recent_chunk(bytes: &[u8]) -> (&[u8], bool) {
+    let mut slice = bytes;
+    let mut reset = false;
+    let mut newlines = 0_usize;
+    for (index, &byte) in bytes.iter().enumerate().rev() {
+        if byte == b'\n' {
+            newlines += 1;
+            if newlines > LIVE_LINES {
+                slice = bytes.get(index + 1..).unwrap_or_default();
+                reset = true;
+                break;
+            }
+        }
+    }
+    if slice.len() > LIVE_CHUNK_LIMIT {
+        let mut start = slice.len() - LIVE_CHUNK_LIMIT;
+        while slice
+            .get(start)
+            .is_some_and(|byte| byte & 0b1100_0000 == 0b1000_0000)
+        {
+            start += 1;
+        }
+        slice = slice.get(start..).unwrap_or_default();
+        reset = true;
+    }
+    (slice, reset)
+}
+
+/// Appends `line` without control characters or terminal escape sequences such as colours.
+fn push_printable(target: &mut String, line: &str) {
     let mut escape = false;
     for character in line.chars() {
         if character == '\x1b' {
@@ -246,26 +294,33 @@ fn printable(line: &str) -> String {
             // A sequence ends at its final letter; `[` and parameters come before it.
             escape = !character.is_ascii_alphabetic();
         } else if !character.is_control() || character == '\t' {
-            text.push(character);
+            target.push(character);
         }
     }
-    text
 }
 
 /// The last lines of `output` as a terminal would show them: a carriage return redraws its
 /// line, control characters drop out, and the tail stays within its line and byte bounds.
 fn live_tail(output: &str) -> String {
-    let lines: Vec<String> = output
-        .split('\n')
-        .map(|line| printable(line.rsplit('\r').next().unwrap_or_default()))
-        .collect();
     // One more than the kept lines: the text after the last newline is the line still being written.
-    let skipped = lines.len().saturating_sub(LIVE_LINES + 1);
-    let mut tail = lines
-        .into_iter()
-        .skip(skipped)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut lines: Vec<&str> = output
+        .rsplit('\n')
+        .take(LIVE_LINES + 1)
+        .map(|line| line.rsplit('\r').next().unwrap_or_default())
+        .collect();
+    lines.reverse();
+    let capacity = lines
+        .iter()
+        .map(|line| line.len().saturating_add(1))
+        .sum::<usize>()
+        .min(LIVE_BYTES.saturating_mul(2));
+    let mut tail = String::with_capacity(capacity);
+    for (index, line) in lines.into_iter().enumerate() {
+        if index > 0 {
+            tail.push('\n');
+        }
+        push_printable(&mut tail, line);
+    }
     if tail.len() > LIVE_BYTES {
         let start = tail.ceil_char_boundary(tail.len() - LIVE_BYTES);
         tail.drain(..start);
@@ -528,6 +583,125 @@ mod tests {
             "line 5\nline 6\nline 7\nline 8\nline 9\nprogress 90%"
         );
         assert!(live_tail(&"x".repeat(5_000)).len() <= LIVE_BYTES);
+    }
+
+    #[test]
+    fn live_tail_bounds_oversized_chunks_without_losing_trailing_lines() {
+        let frontend: FrontendEventSink = Arc::new(|_| Ok(()));
+        let live = LiveOutput::new(&frontend, "oversized");
+        let mut huge = String::new();
+        for index in 0..4_000 {
+            use std::fmt::Write as _;
+            writeln!(huge, "line {index}: {}", "a".repeat(20)).unwrap();
+        }
+        assert!(huge.len() > LIVE_CHUNK_LIMIT);
+        live.0.push(huge.as_bytes());
+        let expected = (3_995..4_000)
+            .map(|index| format!("line {index}: {}", "a".repeat(20)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(live.0.state.lock().unwrap().tail.trim_end(), expected);
+
+        let huge_line = format!("{}tail-marker", "b".repeat(LIVE_CHUNK_LIMIT * 2));
+        live.0.push(huge_line.as_bytes());
+        let tail = live.0.state.lock().unwrap().tail.clone();
+        assert!(tail.len() <= LIVE_BYTES);
+        assert!(tail.ends_with("tail-marker"));
+    }
+
+    #[test]
+    fn live_output_ignores_retained_sink_after_finish() {
+        assert_live_output_ignores_retained_sink(false);
+    }
+
+    #[test]
+    fn live_output_ignores_retained_sink_after_owner_is_dropped() {
+        assert_live_output_ignores_retained_sink(true);
+    }
+
+    fn assert_live_output_ignores_retained_sink(cancelled: bool) {
+        use crate::backend::sandbox::CommandStream;
+
+        for published in [false, true] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let frontend: FrontendEventSink = {
+                let events = Arc::clone(&events);
+                Arc::new(move |event| {
+                    events.lock().unwrap().push(event);
+                    Ok(())
+                })
+            };
+            let live = LiveOutput::new(&frontend, "call");
+            let sink = live.sink();
+            if published {
+                sink.write(CommandStream::Stdout, b"before finish\n");
+                // Make the next write eligible for publication without sleeping.
+                live.0.state.lock().unwrap().published = Some(Instant::now() - LIVE_INTERVAL);
+            }
+            if cancelled {
+                drop(live);
+            } else {
+                live.finish();
+            }
+            sink.write(CommandStream::Stdout, b"after finish\n");
+            sink.write(CommandStream::Stderr, b"late error\n");
+            let events = events.lock().unwrap();
+            if published {
+                assert!(
+                    matches!(events.as_slice(), [FrontendEvent::Widget { item, .. }, FrontendEvent::RemoveWidget { id, .. }]
+                    if item.id.as_ref() == "live-output:call" && id == "live-output:call")
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+            drop(events);
+        }
+    }
+
+    #[test]
+    fn live_output_finish_waits_for_in_flight_publication() {
+        use crate::backend::sandbox::CommandStream;
+        use std::sync::mpsc;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let frontend: FrontendEventSink = {
+            let events = Arc::clone(&events);
+            Arc::new(move |event| {
+                if matches!(&event, FrontendEvent::Widget { .. }) {
+                    entered_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+                events.lock().unwrap().push(event);
+                Ok(())
+            })
+        };
+        let live = LiveOutput::new(&frontend, "call");
+        let sink = live.sink();
+        let writer = std::thread::spawn(move || sink.write(CommandStream::Stdout, b"output\n"));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            live.finish();
+            finished_tx.send(()).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let finished_early = finished_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+        closer.join().unwrap();
+        assert!(!finished_early, "finish overtook an in-flight publication");
+        assert!(matches!(
+            events.lock().unwrap().as_slice(),
+            [
+                FrontendEvent::Widget { .. },
+                FrontendEvent::RemoveWidget { .. }
+            ]
+        ));
     }
 
     #[test]

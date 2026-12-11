@@ -38,7 +38,7 @@ cd /path/to/your/project
 mobius
 ```
 
-First launch starts a local gateway in the background, walks you through connecting a provider (OpenAI, Codex, Anthropic, DeepSeek, Kimi, Mistral, OpenRouter, AI/ML API, A2Agent, or any OpenAI Responses API endpoint), and opens a chat with the default `@mobius` Bot. Use `/login` to switch providers and `/bot` to edit the Bot.
+First launch starts a local gateway in the background, walks you through connecting a provider (OpenAI, Codex, Anthropic, DeepSeek, Kimi, Mistral, OpenRouter, AI/ML API, A2Agent, Tinker, or any OpenAI Responses API endpoint), and opens a chat with the default `@mobius` Bot. Use `/login` to switch providers and `/bot` to edit the Bot.
 
 <details>
 <summary>Other install options &amp; remote pairing</summary>

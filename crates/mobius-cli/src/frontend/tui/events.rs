@@ -468,16 +468,10 @@ pub(super) fn handle_gateway_history(state: &mut TuiState, page: TranscriptPage,
     let reasoning_title = state.reasoning_title.take();
     let mut current = std::mem::take(&mut state.transcript);
     state.apply_page(page);
-    let prepended = state.transcript.len();
     state.transcript.append(&mut current);
     state.trim_transcript(evict);
-    if matches!(evict, Evict::Newest)
-        && prepended > 0
-        && state.transcript_viewport.scroll != usize::MAX
-    {
-        state.pending_prepend_entries = state
-            .pending_prepend_entries
-            .saturating_add(prepended.min(state.transcript.len()));
+    if matches!(evict, Evict::Oldest) {
+        state.reader.reset();
     }
     state.reasoning_title = reasoning_title;
 }

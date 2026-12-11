@@ -6,59 +6,62 @@ use std::time::{Duration, Instant};
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_MARKERS: [&str; 10] = ["⠋ ", "⠙ ", "⠹ ", "⠸ ", "⠼ ", "⠴ ", "⠦ ", "⠧ ", "⠇ ", "⠏ "];
 const SPINNER_FRAME_MILLIS: u128 = 80;
 /// The spinner glyph for now, on the shared clock so every spinner turns together.
 pub(super) fn spinner() -> &'static str {
-    spinner_at(elapsed_since_start())
+    if enabled() {
+        spinner_at(elapsed_since_start())
+    } else {
+        "◌"
+    }
+}
+
+/// The spinner glyph with its trailing gutter space, avoiding per-frame formatting.
+pub(super) fn spinner_marker() -> &'static str {
+    if enabled() {
+        SPINNER_MARKERS
+            .get(spinner_index(elapsed_since_start()))
+            .copied()
+            .unwrap_or("• ")
+    } else {
+        "◌ "
+    }
+}
+
+fn spinner_index(elapsed: Duration) -> usize {
+    let frame = elapsed.as_millis() / SPINNER_FRAME_MILLIS % SPINNER.len() as u128;
+    usize::try_from(frame).unwrap_or(0)
 }
 
 fn spinner_at(elapsed: Duration) -> &'static str {
-    let frame = elapsed.as_millis() / SPINNER_FRAME_MILLIS % SPINNER.len() as u128;
-    usize::try_from(frame)
-        .ok()
-        .and_then(|frame| SPINNER.get(frame))
-        .copied()
-        .unwrap_or("•")
+    SPINNER.get(spinner_index(elapsed)).copied().unwrap_or("•")
 }
 
-/// How long a new title takes to decode into place.
-const SCRAMBLE: Duration = Duration::from_millis(450);
-/// Glyphs a title shows before each character settles.
-const SCRAMBLE_GLYPHS: [char; 12] = ['⣿', '⢿', '⡿', '⣻', '⣽', '⣾', '⣷', '⣯', '░', '▒', '▓', '/'];
+/// A single motion policy applies to tool marks, activity, and reconnect indicators.
+/// Labels never scramble: text remains readable and stable during selection.
+pub(super) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !reduced(
+            std::env::var("MOBIUS_REDUCED_MOTION")
+                .as_deref()
+                .unwrap_or(""),
+        )
+    })
+}
 
-/// `title` part way through decoding `age` after it appeared: characters settle left to right
-/// and the rest show dither glyphs. `None` once it has settled.
-pub(super) fn scramble(title: &str, age: Duration) -> Option<String> {
-    if age >= SCRAMBLE {
-        return None;
-    }
-    let length = title.chars().count();
-    let settled = usize::try_from(
-        age.as_millis() * u128::try_from(length).unwrap_or_default() / SCRAMBLE.as_millis(),
-    )
-    .unwrap_or(length);
-    let frame = usize::try_from(elapsed_since_start().as_millis() / 40).unwrap_or_default();
-    Some(
-        title
-            .chars()
-            .enumerate()
-            .map(|(index, character)| {
-                if index < settled || character == ' ' {
-                    character
-                } else {
-                    SCRAMBLE_GLYPHS
-                        .get((index * 7 + frame) % SCRAMBLE_GLYPHS.len())
-                        .copied()
-                        .unwrap_or(character)
-                }
-            })
-            .collect(),
-    )
+fn reduced(value: &str) -> bool {
+    matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
 }
 
 /// Time on the shared animation clock, so every animated mark moves together.
 pub(super) fn elapsed() -> Duration {
-    elapsed_since_start()
+    if enabled() {
+        elapsed_since_start()
+    } else {
+        Duration::ZERO
+    }
 }
 
 fn elapsed_since_start() -> Duration {
@@ -70,13 +73,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_title_decodes_left_to_right_and_then_settles() {
-        let title = "Bash · ls";
-        let early = scramble(title, Duration::ZERO).expect("still decoding");
-        assert_eq!(early.chars().count(), title.chars().count());
-        assert_ne!(early, title);
-        let late = scramble(title, SCRAMBLE * 9 / 10).expect("still decoding");
-        assert!(late.starts_with("Bash · "), "{late}");
-        assert_eq!(scramble(title, SCRAMBLE), None);
+    fn explicit_reduced_motion_values() {
+        for value in ["1", "TRUE", "yes"] {
+            assert!(reduced(value));
+        }
+        for value in ["", "0", "false"] {
+            assert!(!reduced(value));
+        }
+        assert_eq!(spinner_at(Duration::ZERO), "⠋");
     }
 }
