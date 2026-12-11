@@ -1,5 +1,6 @@
-# Provider-owned model catalog. A model without `reasoning` accepts every listed effort.
-default_model = "gpt-6.1-sol"
+# Provider-owned model catalog, verified 2026-12-11 against developers.openai.com/api/docs/models.
+# A model without `reasoning` accepts every listed effort.
+default_model = "gpt-6.2-sol"
 
 [[reasoning]]
 id = "none"
@@ -30,6 +31,24 @@ description = "Extended reasoning for demanding work"
 id = "max"
 label = "Maximum"
 description = "Maximum reasoning for the hardest work"
+
+[[models]]
+id = "gpt-6.2-sol"
+label = "6.2 Sol"
+description = "Everyday coding and agentic workflows"
+default_reasoning = "medium"
+context_window = 1050000
+tool_discovery = "native"
+reasoning = ["low", "medium", "high", "xhigh", "max"]
+
+[[models]]
+id = "gpt-6.2-astra"
+label = "6.2 Astra"
+description = "Most capable model for the hardest end-to-end work"
+default_reasoning = "medium"
+context_window = 1050000
+tool_discovery = "native"
+reasoning = ["low", "medium", "high", "xhigh", "max"]
 
 [[models]]
 id = "gpt-6.1-sol"

@@ -25,6 +25,14 @@ context_window = 1048576
 tool_discovery = "rebuild"
 
 [[models]]
+id = "kimi-k3.1-pro-highspeed"
+label = "Kimi K3.1 Pro Highspeed"
+description = "Faster serving variant of Kimi K3.1 Pro"
+default_reasoning = "max"
+context_window = 1048576
+tool_discovery = "rebuild"
+
+[[models]]
 id = "kimi-k2.7-code"
 label = "Kimi K2.7 Code"
 description = "Moonshot's coding model"

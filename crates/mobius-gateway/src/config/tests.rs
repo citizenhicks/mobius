@@ -1028,7 +1028,7 @@ fn aimlapi_advertises_its_native_chat_endpoint_and_model_presets() {
     assert!(language.editable && language.test_description.is_some());
     assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
         && f.value == FrontendSettingValue::String("chat/completions".into())));
-    assert!(language.models.iter().any(|m| m.id == "openai/gpt-6.1-sol"));
+    assert!(language.models.iter().any(|m| m.id == "openai/gpt-6.2-sol"));
 }
 
 #[test]

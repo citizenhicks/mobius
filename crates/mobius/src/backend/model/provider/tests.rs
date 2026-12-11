@@ -62,12 +62,38 @@ fn native_image_overrides_preserve_sibling_edit_paths_under_a_prefix() {
 
 #[test]
 fn current_provider_catalogs_advertise_supported_models_and_efforts() {
+    for id in ["openai_socket", "openai_codex"] {
+        let definition = provider(id).unwrap();
+        assert_eq!(definition.default_model(), Some("gpt-6.2-sol"));
+        for model_id in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+            let model = definition
+                .models()
+                .iter()
+                .find(|model| model.id == model_id)
+                .unwrap();
+            assert_eq!(
+                model
+                    .reasoning
+                    .iter()
+                    .map(|effort| effort.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["low", "medium", "high", "xhigh", "max"]
+            );
+            assert_eq!(model.default_reasoning.as_deref(), Some("medium"));
+        }
+        assert!(
+            definition
+                .models()
+                .iter()
+                .any(|model| model.id == "gpt-6.1-terra")
+        );
+    }
     assert!(
-        provider("openai_socket")
+        provider("kimi")
             .unwrap()
             .models()
             .iter()
-            .any(|model| model.id == "gpt-6.1-terra")
+            .any(|model| model.id == "kimi-k3.1-pro-highspeed")
     );
     assert!(
         provider("anthropic")
