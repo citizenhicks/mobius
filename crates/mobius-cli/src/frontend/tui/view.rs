@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
 
 use diffy::Line as DiffLine;
 use diffy::Patch;
@@ -168,7 +167,6 @@ fn render_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, previe
         (true, Some(preview)) => &mut preview.viewport,
         _ => &mut state.transcript_viewport,
     };
-    state.pending_prepend_entries = 0;
     state.reader.render(
         frame,
         area,
@@ -201,58 +199,6 @@ pub(super) fn live_transcript_lines(
         lines = welcome_lines(state, width);
     }
     lines
-}
-
-fn live_window(
-    state: &mut TuiState,
-    width: u16,
-    height: u16,
-    preview: bool,
-) -> (Vec<Line<'_>>, u16) {
-    let (content_height, has_transcript) = transcript_height(&mut state.transcript, width);
-    let mut decorations = Vec::new();
-    let has_content = has_transcript;
-    append_live_decorations(&mut decorations, state, has_content, width);
-    if !has_content && decorations.is_empty() {
-        decorations = welcome_lines(state, width);
-    }
-    if !preview && state.pending_prepend_entries > 0 {
-        let count = state.pending_prepend_entries.min(state.transcript.len());
-        state.pending_prepend_entries = 0;
-        let mut added_rows = 0_usize;
-        for (index, (separator, rendered)) in rendered_entries(&mut state.transcript, width)
-            .take(count + 1)
-            .enumerate()
-        {
-            if index < count {
-                if separator != Separator::None {
-                    added_rows = added_rows.saturating_add(1);
-                }
-                added_rows = added_rows.saturating_add(rendered.height);
-            } else if separator != Separator::None {
-                // The first previously visible entry now has a separator separating it from the
-                // prepended history.
-                added_rows = added_rows.saturating_add(1);
-            }
-        }
-        if state.transcript_viewport.scroll != usize::MAX {
-            state.transcript_viewport.scroll =
-                state.transcript_viewport.scroll.saturating_add(added_rows);
-        }
-    }
-    let tail = decorations;
-    let viewport = match state.preview.as_mut() {
-        Some(open) if preview => &mut open.viewport,
-        Some(_) | None => &mut state.transcript_viewport,
-    };
-    render_transcript_window(
-        &mut state.transcript,
-        width,
-        viewport,
-        height,
-        tail,
-        content_height,
-    )
 }
 
 fn append_live_decorations(
@@ -354,7 +300,7 @@ fn render_transcript_window<'a>(
             .enumerate()
         {
             if index == 0 && rendered.spinner {
-                window.push(*height, || spinning_marker(line, rendered.appeared));
+                window.push(*height, || spinning_marker(line));
             } else {
                 window.push(*height, || borrow_line(line));
             }
@@ -478,7 +424,6 @@ fn ensure_rendered(entry: &mut TranscriptEntry, width: u16) {
                     height: 0,
                     source_bytes: 0,
                     spinner: false,
-                    appeared: None,
                 },
             )
         });
@@ -531,16 +476,15 @@ fn ensure_rendered(entry: &mut TranscriptEntry, width: u16) {
             wrapped_heights: heights,
             source_bytes: entry.text.len(),
             spinner,
-            appeared: entry.appeared.filter(|_| spinner),
         },
     ));
 }
 
 /// A running tool's label stays readable; only its adjacent activity mark animates.
-fn spinning_marker<'a>(line: &'a Line<'_>, _appeared: Option<Instant>) -> Line<'a> {
+fn spinning_marker<'a>(line: &'a Line<'_>) -> Line<'a> {
     let mut line = borrow_line(line);
     if let Some(marker) = line.spans.first_mut() {
-        marker.content = format!("{} ", motion::spinner()).into();
+        marker.content = motion::spinner_marker().into();
     }
     line
 }
@@ -599,11 +543,7 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, state: &mut TuiState) {
         render_reader(frame, state, inner, true);
         return;
     }
-    let (lines, scroll) = if live {
-        live_window(state, inner.width, inner.height, true)
-    } else {
-        snapshot_preview_window(state, inner.width, inner.height)
-    };
+    let (lines, scroll) = snapshot_preview_window(state, inner.width, inner.height);
     let paragraph = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
         .block(block)

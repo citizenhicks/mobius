@@ -190,7 +190,7 @@ pub(in crate::frontend) async fn run(
                             &sender, frame.message, session, &mut catalog, &mut state,
                             !replaying, workspace_reference_open,
                         ).await else {
-                            dirty = true;
+                            mark_dirty(&mut dirty, replaying, &mut next_frame);
                             continue 'ui;
                         };
                         if let Some((next_exit, should_clear)) = handle_incoming_message(
@@ -224,9 +224,10 @@ pub(in crate::frontend) async fn run(
                         events_open = false;
                     }
                 }
-                dirty = true;
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             batch = next_input_batch() => {
+                let mut input_dirty = false;
                 if let Some(next_exit) = handle_terminal_input(
                     batch,
                     &mut terminal,
@@ -240,10 +241,13 @@ pub(in crate::frontend) async fn run(
                     &uploads,
                     &mut pending_session_creation,
                     &mut clipboard_preparation,
-                    &mut dirty,
+                    &mut input_dirty,
                 ).await? {
                     exit = next_exit;
                     break 'ui;
+                }
+                if input_dirty {
+                    mark_dirty(&mut dirty, replaying, &mut next_frame);
                 }
                 request_open_reference_inventory(
                     &sender, session, events_open, &mut workspace_reference_open, &mut state,
@@ -258,15 +262,15 @@ pub(in crate::frontend) async fn run(
                     &mut state,
                     &mut uploads,
                 ).await;
-                dirty = true;
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             _ = animation.tick(), if state.is_animating() => {
-                dirty = true;
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             status = copy_status(&mut state.clipboard_copy), if state.clipboard_copy.is_some() => {
                 state.clipboard_copy = None;
                 state.reader.status(status);
-                dirty = true;
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             () = sleep_until_reconnect(state.reconnect_at), if state.reconnect_at.is_some() => {
                 if let Some(next_exit) =
@@ -820,6 +824,13 @@ fn replay_complete(message: &ServerMessage, session_id: &mobius::SessionId) -> b
     matches!(message, ServerMessage::SessionReplayComplete { session_id: actual, .. } if actual == session_id)
 }
 
+fn mark_dirty(dirty: &mut bool, replaying: bool, next_frame: &mut super::frames::Pacer) {
+    *dirty = true;
+    if !replaying {
+        next_frame.request(Instant::now());
+    }
+}
+
 fn draw_if_dirty(
     terminal: &mut Screen,
     state: &mut TuiState,
@@ -828,10 +839,11 @@ fn draw_if_dirty(
     replaying: bool,
     next_frame: &mut super::frames::Pacer,
 ) -> Result<()> {
-    if *dirty {
-        next_frame.request(Instant::now());
+    if !*dirty || replaying {
+        return Ok(());
     }
-    if *dirty && !replaying && Instant::now() >= next_frame.deadline() {
+    let now = Instant::now();
+    if now >= next_frame.deadline() {
         draw(terminal, state, catalog)?;
         *dirty = false;
         next_frame.presented(Instant::now());

@@ -86,8 +86,6 @@ struct TranscriptEntry {
     rendered: Option<(u16, RenderedTranscript)>,
     /// Incremental Markdown state while gateway text deltas extend this entry.
     stream: Option<Box<markdown::StreamCache>>,
-    /// When a running tool row first appeared, so its title can decode into place.
-    appeared: Option<Instant>,
 }
 
 struct RenderedTranscript {
@@ -99,8 +97,6 @@ struct RenderedTranscript {
     source_bytes: usize,
     /// A running tool whose first line leads with a marker the frame replaces with a spinner.
     spinner: bool,
-    /// When that tool row appeared; its title scrambles for a moment after.
-    appeared: Option<Instant>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -416,8 +412,6 @@ struct TuiState {
     background_approval_count: usize,
     history_cursor: Option<mobius_gateway::wire::HistoryCursor>,
     history_request_id: Option<Arc<str>>,
-    /// Newly prepended history entries whose rendered rows should shift a scrolled-up viewport.
-    pending_prepend_entries: usize,
     deletion_request_id: Option<Arc<str>>,
     file_download: Option<PendingFileDownload>,
     /// Each block item still shown, for the gateway's block appends.
@@ -779,9 +773,6 @@ impl TuiState {
             pending: block.state == FrontendBlockState::Pending,
             rendered: None,
             stream: None,
-            appeared: (block.state == FrontendBlockState::Pending
-                && block.role == FrontendBlockRole::Tool)
-                .then(Instant::now),
         });
         self.trim_transcript(Evict::Oldest);
     }
@@ -875,7 +866,6 @@ impl TuiState {
             pending: false,
             rendered: None,
             stream: None,
-            appeared: None,
         });
         self.trim_transcript(Evict::Oldest);
     }

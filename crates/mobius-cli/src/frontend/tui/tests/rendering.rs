@@ -184,9 +184,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             assert_cells(&actual_terminal, &cold, inner, label);
             return;
         }
-        let mut lines = if live {
-            view::live_transcript_lines(reference, 0, inner.width)
-        } else if let PreviewContent::Snapshot(snapshot) = &mut reference
+        let mut lines = if let PreviewContent::Snapshot(snapshot) = &mut reference
             .preview
             .as_mut()
             .expect("reference preview")

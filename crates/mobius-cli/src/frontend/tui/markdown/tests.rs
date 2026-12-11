@@ -128,3 +128,30 @@ fn streaming_cache_keeps_prefix_across_links_generics_and_fenced_code_blocks() {
         "expected closed code blocks and `[x]:` lines to stay incrementally cached"
     );
 }
+
+#[test]
+fn streaming_cache_logical_mode_matches_full_logical_render() {
+    for source in [
+        "First **paragraph**.\n\nSecond paragraph.\n\n# Heading\n\nTail",
+        "Before\n\n```rust\nfn main() {\n\n}\n```\n\nAfter\n\nTail",
+        "Before\n\n- first\n\n  continuation\n- second\n\nAfter\n\nTail",
+        "Before\n\n> quote\n>\n> continued\n\nAfter\n\nTail",
+        "Before\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter\n\nTail",
+        "界 **λ**\r\n\r\n    indented code\r\n\r\nAfter\r\n\r\nTail",
+        "[text][id]\n\nLater\n\n[id]: https://example.com\n",
+    ] {
+        let mut cache = StreamCache::default();
+        let mut lines = Vec::new();
+        for end in 1..=source.len() {
+            if let Some(prefix) = source.get(..end) {
+                cache.render_logical_into(prefix, Style::default(), 32, &mut lines);
+                assert_eq!(lines, logical(prefix, Style::default(), 32), "{prefix:?}");
+            }
+        }
+        cache.render_logical_into(source, Style::default(), 14, &mut lines);
+        assert_eq!(lines, logical(source, Style::default(), 14));
+        let style = Style::default().fg(ratatui::style::Color::Green);
+        cache.render_logical_into(source, style, 14, &mut lines);
+        assert_eq!(lines, logical(source, style, 14));
+    }
+}

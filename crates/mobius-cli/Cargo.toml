@@ -24,7 +24,7 @@ doc = false
 [dependencies]
 anyhow = "1"
 arboard = { version = "3", features = ["wayland-data-control"] }
-base64 = "0.22"
+base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 diffy.workspace = true

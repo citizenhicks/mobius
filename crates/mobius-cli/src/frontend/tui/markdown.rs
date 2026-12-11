@@ -17,18 +17,23 @@ fn options() -> Options {
 }
 
 pub(super) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
-    let mut writer = Writer::new(base, width);
-    for event in Parser::new_ext(source, options()) {
-        writer.event(event);
-    }
-    writer.finish()
+    render_with_mode(source, base, width, true)
 }
 
 /// Logical lines for the reader: table layout uses the viewport width, but prose soft wraps
 /// are left to the reader so they never become copied hard breaks.
 pub(super) fn logical(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
+    render_with_mode(source, base, width, false)
+}
+
+fn render_with_mode(
+    source: &str,
+    base: Style,
+    width: usize,
+    soft_wrap: bool,
+) -> Vec<Line<'static>> {
     let mut writer = Writer::new(base, width);
-    writer.soft_wrap = false;
+    writer.soft_wrap = soft_wrap;
     for event in Parser::new_ext(source, options()) {
         writer.event(event);
     }
@@ -50,6 +55,7 @@ pub(super) struct StreamCache {
     width: usize,
     base: Style,
     prefix: Option<LinePrefix>,
+    soft_wrap: bool,
     source_bytes: usize,
     prefix_bytes: usize,
     prefix_lines: usize,
@@ -76,7 +82,34 @@ impl StreamCache {
         prefix: Option<LinePrefix>,
         target: &mut Vec<Line<'static>>,
     ) -> usize {
-        let changed_layout = self.width != width || self.base != base || self.prefix != prefix;
+        self.render_into_mode(source, base, width, prefix, target, true)
+    }
+
+    /// Incrementally updates logical (unwrapped prose) lines for the reader and returns the index
+    /// of the first modified line.
+    pub(super) fn render_logical_into(
+        &mut self,
+        source: &str,
+        base: Style,
+        width: usize,
+        target: &mut Vec<Line<'static>>,
+    ) -> usize {
+        self.render_into_mode(source, base, width, None, target, false)
+    }
+
+    fn render_into_mode(
+        &mut self,
+        source: &str,
+        base: Style,
+        width: usize,
+        prefix: Option<LinePrefix>,
+        target: &mut Vec<Line<'static>>,
+        soft_wrap: bool,
+    ) -> usize {
+        let changed_layout = self.width != width
+            || self.base != base
+            || self.prefix != prefix
+            || self.soft_wrap != soft_wrap;
         if !changed_layout && self.source_bytes == source.len() && !target.is_empty() {
             return target.len();
         }
@@ -87,6 +120,7 @@ impl StreamCache {
             self.width = width;
             self.base = base;
             self.prefix = prefix;
+            self.soft_wrap = soft_wrap;
         }
         let tail = source.get(self.prefix_bytes..);
         let (tail_has_ref_defs, split) = match tail.filter(|_| !reset) {
@@ -106,7 +140,11 @@ impl StreamCache {
                 self.prefix_has_unresolved_ref = false;
                 self.prefix_has_html = false;
                 target.clear();
-                append_prefixed(target, render(source, base, width), prefix);
+                append_prefixed(
+                    target,
+                    render_with_mode(source, base, width, soft_wrap),
+                    prefix,
+                );
                 0
             }
             Some(tail) => {
@@ -115,14 +153,18 @@ impl StreamCache {
                 let (finished, rest) = tail.split_at_checked(split).unwrap_or(("", tail));
                 if !finished.is_empty() {
                     let (rendered, unresolved_ref, has_html) =
-                        render_prefix_chunk(finished, base, width);
+                        render_prefix_chunk(finished, base, width, soft_wrap);
                     append_prefixed(target, rendered, prefix);
                     self.prefix_bytes += finished.len();
                     self.prefix_lines = target.len();
                     self.prefix_has_unresolved_ref |= unresolved_ref;
                     self.prefix_has_html |= has_html;
                 }
-                append_prefixed(target, render(rest, base, width), prefix);
+                append_prefixed(
+                    target,
+                    render_with_mode(rest, base, width, soft_wrap),
+                    prefix,
+                );
                 keep
             }
         };
@@ -165,6 +207,7 @@ fn render_prefix_chunk(
     source: &str,
     base: Style,
     width: usize,
+    soft_wrap: bool,
 ) -> (Vec<Line<'static>>, bool, bool) {
     let mut has_unresolved_ref = false;
     let mut has_html = false;
@@ -173,6 +216,7 @@ fn render_prefix_chunk(
         None
     };
     let mut writer = Writer::new(base, width);
+    writer.soft_wrap = soft_wrap;
     for event in Parser::new_with_broken_link_callback(source, options(), Some(&mut callback)) {
         if matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
             has_html = true;
@@ -608,153 +652,174 @@ impl Writer {
         let Some(table) = self.table.take() else {
             return;
         };
-        let mut widths: Vec<usize> = (0..table.alignments.len())
-            .map(|column| {
-                table
-                    .rows
-                    .iter()
-                    .filter_map(|(row, _)| row.get(column))
-                    .map(|cell| cell.iter().map(Span::width).sum())
-                    .max()
-                    .unwrap_or(0)
-            })
-            .collect();
         let prefix_width =
             self.blockquote_depth * 2 + self.items.last().map_or(0, |item| item.continuation_width);
-        let budget = self
-            .width
-            .saturating_sub(prefix_width + widths.len().saturating_sub(1) * 3);
-        // Preserve compact statuses/counts; paths and URLs surrender excess width before prose.
-        let metrics: Vec<_> = widths
-            .iter()
-            .enumerate()
-            .map(|(column, natural)| {
-                let values: Vec<_> = table
-                    .rows
-                    .iter()
-                    .filter_map(|(row, _)| row.get(column))
-                    .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect::<String>())
-                    .collect();
-                let tokens = values.iter().any(|v| v.contains('/') || v.contains("://"));
-                let compact = *natural <= 12;
-                let minimum = if compact {
-                    *natural
-                } else if tokens {
-                    10
-                } else {
-                    14
-                };
-                (
-                    minimum.min(*natural),
-                    if compact {
-                        0
-                    } else if tokens {
-                        2
-                    } else {
-                        1
-                    },
-                )
-            })
-            .collect();
-        while widths.iter().sum::<usize>() > budget {
-            let candidate = widths
-                .iter_mut()
-                .zip(&metrics)
-                .filter(|(w, metric)| **w > metric.0)
-                .max_by_key(|(w, metric)| (metric.1, **w - metric.0))
-                .map(|(width, _)| width);
-            let Some(column) = candidate else {
-                break;
-            };
-            *column -= 1;
-        }
-        let stacked =
-            widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3 + prefix_width
-                > self.width;
+        let (widths, stacked) = allocate_table_widths(&table, self.width, prefix_width);
         if stacked && table.rows.len() > 1 {
-            for (row, header) in &table.rows {
-                if *header {
-                    continue;
-                }
-                for (column, cell) in row.iter().enumerate() {
-                    if let Some(label) = table.rows.first().and_then(|(row, _)| row.get(column)) {
-                        for span in label {
-                            self.push_styled(
-                                &span.content,
-                                span.style.add_modifier(Modifier::BOLD),
-                            );
-                        }
-                        self.push(": ");
-                    }
-                    for span in cell {
-                        self.push_styled(&span.content, span.style);
-                    }
-                    self.flush();
-                }
-                self.push_blank();
-            }
+            self.render_stacked_table(&table);
         } else {
-            for (row, header) in table.rows {
-                let cells: Vec<_> = widths
-                    .iter()
-                    .enumerate()
-                    .map(|(column, width)| {
-                        let cell = row
-                            .get(column)
-                            .into_iter()
-                            .flatten()
-                            .map(|span| Span::styled(span.content.as_ref().to_owned(), span.style))
-                            .collect::<Vec<_>>();
-                        wrap_line(Line::from(cell), (*width).max(1), "", false)
-                    })
-                    .collect();
-                let height = cells.iter().map(Vec::len).max().unwrap_or(1);
-                for display_row in 0..height {
-                    for (column, wrapped) in cells.iter().enumerate() {
-                        let cell = wrapped
-                            .get(display_row)
-                            .map_or(&[][..], |line| line.spans.as_slice());
-                        if column > 0 {
-                            self.push_styled(" │ ", current().style(Role::Border));
-                        }
-                        let padding = widths
-                            .get(column)
-                            .copied()
-                            .unwrap_or_default()
-                            .saturating_sub(cell.iter().map(Span::width).sum());
-                        let left = match table.alignments.get(column) {
-                            Some(Alignment::Right) => padding,
-                            Some(Alignment::Center) => padding / 2,
-                            Some(Alignment::Left | Alignment::None) | None => 0,
-                        };
-                        self.push(&" ".repeat(left));
-                        for span in cell {
-                            let style = if header {
-                                span.style.add_modifier(Modifier::BOLD)
-                            } else {
-                                span.style
-                            };
-                            self.push_styled(&span.content, style);
-                        }
-                        self.push(&" ".repeat(padding - left));
-                    }
-                    self.flush();
-                }
-                if header {
-                    self.push_styled(
-                        &widths
-                            .iter()
-                            .map(|width| "─".repeat(*width))
-                            .collect::<Vec<_>>()
-                            .join("─┼─"),
-                        current().style(Role::Border),
-                    );
-                    self.flush();
-                }
-            }
+            self.render_grid_table(table, &widths);
         }
         self.needs_blank = true;
     }
+
+    fn render_stacked_table(&mut self, table: &Table) {
+        let header_row = table.rows.first().map(|(row, _)| row.as_slice());
+        for (row, header) in &table.rows {
+            if *header {
+                continue;
+            }
+            for (column, cell) in row.iter().enumerate() {
+                if let Some(label) = header_row.and_then(|row| row.get(column)) {
+                    for span in label {
+                        self.push_styled(&span.content, span.style.add_modifier(Modifier::BOLD));
+                    }
+                    self.push(": ");
+                }
+                for span in cell {
+                    self.push_styled(&span.content, span.style);
+                }
+                self.flush();
+            }
+            self.push_blank();
+        }
+    }
+
+    fn render_grid_table(&mut self, table: Table, widths: &[usize]) {
+        for (row, header) in table.rows {
+            let mut row_cells = row.into_iter();
+            let cells: Vec<_> = widths
+                .iter()
+                .map(|width| {
+                    let cell = row_cells.next().unwrap_or_default();
+                    wrap_line(Line::from(cell), (*width).max(1), "", false)
+                })
+                .collect();
+            let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+            for display_row in 0..height {
+                self.render_table_row(&cells, widths, &table.alignments, display_row, header);
+            }
+            if header {
+                self.push_styled(
+                    &widths
+                        .iter()
+                        .map(|width| "─".repeat(*width))
+                        .collect::<Vec<_>>()
+                        .join("─┼─"),
+                    current().style(Role::Border),
+                );
+                self.flush();
+            }
+        }
+    }
+
+    fn render_table_row(
+        &mut self,
+        cells: &[Vec<Line<'static>>],
+        widths: &[usize],
+        alignments: &[Alignment],
+        display_row: usize,
+        header: bool,
+    ) {
+        for (column, wrapped) in cells.iter().enumerate() {
+            let cell = wrapped
+                .get(display_row)
+                .map_or(&[][..], |line| line.spans.as_slice());
+            if column > 0 {
+                self.push_styled(" │ ", current().style(Role::Border));
+            }
+            let padding = widths
+                .get(column)
+                .copied()
+                .unwrap_or_default()
+                .saturating_sub(cell.iter().map(Span::width).sum());
+            let left = match alignments.get(column) {
+                Some(Alignment::Right) => padding,
+                Some(Alignment::Center) => padding / 2,
+                Some(Alignment::Left | Alignment::None) | None => 0,
+            };
+            self.push(&" ".repeat(left));
+            for span in cell {
+                let style = if header {
+                    span.style.add_modifier(Modifier::BOLD)
+                } else {
+                    span.style
+                };
+                self.push_styled(&span.content, style);
+            }
+            self.push(&" ".repeat(padding - left));
+        }
+        self.flush();
+    }
+}
+
+fn allocate_table_widths(
+    table: &Table,
+    max_width: usize,
+    prefix_width: usize,
+) -> (Vec<usize>, bool) {
+    let mut widths: Vec<usize> = (0..table.alignments.len())
+        .map(|column| {
+            table
+                .rows
+                .iter()
+                .filter_map(|(row, _)| row.get(column))
+                .map(|cell| cell.iter().map(Span::width).sum())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let separators = widths.len().saturating_sub(1) * 3;
+    let budget = max_width.saturating_sub(prefix_width + separators);
+    // Preserve compact statuses/counts; paths and URLs surrender excess width before prose.
+    let metrics: Vec<_> = widths
+        .iter()
+        .enumerate()
+        .map(|(column, natural)| {
+            let tokens = table
+                .rows
+                .iter()
+                .filter_map(|(row, _)| row.get(column))
+                .any(|spans| {
+                    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                    text.contains('/') || text.contains("://")
+                });
+            let compact = *natural <= 12;
+            let minimum = if compact {
+                *natural
+            } else if tokens {
+                10
+            } else {
+                14
+            };
+            (
+                minimum.min(*natural),
+                if compact {
+                    0
+                } else if tokens {
+                    2
+                } else {
+                    1
+                },
+            )
+        })
+        .collect();
+    let mut total: usize = widths.iter().sum();
+    while total > budget {
+        let candidate = widths
+            .iter_mut()
+            .zip(&metrics)
+            .filter(|(w, metric)| **w > metric.0)
+            .max_by_key(|(w, metric)| (metric.1, **w - metric.0))
+            .map(|(width, _)| width);
+        let Some(column) = candidate else {
+            break;
+        };
+        *column -= 1;
+        total -= 1;
+    }
+    let stacked = total + separators + prefix_width > max_width;
+    (widths, stacked)
 }
 
 fn wrap_line(

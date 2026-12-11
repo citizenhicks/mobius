@@ -1,7 +1,7 @@
 //! Document-owned scrolling and selection. Screen wrapping is presentation, never source text.
 //! Selection pins the displayed revision, while the gateway continues updating canonical history.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +25,13 @@ pub(super) fn next_serial() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+const fn is_tool(role: Option<FrontendBlockRole>) -> bool {
+    matches!(
+        role,
+        Some(FrontendBlockRole::Tool | FrontendBlockRole::WebSearch)
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Anchor {
     entry: u64,
@@ -38,6 +45,21 @@ struct Selection {
     dragging: bool,
 }
 
+impl Selection {
+    fn position(&self, anchor: Anchor) -> Option<(usize, usize)> {
+        self.cells
+            .iter()
+            .position(|cell| cell.id == anchor.entry)
+            .map(|index| (index, anchor.offset))
+    }
+
+    fn ordered_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
+        let a = self.position(self.start)?;
+        let b = self.position(self.end)?;
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+}
+
 struct Row {
     entry: u64,
     range: Range<usize>,
@@ -47,11 +69,19 @@ struct Row {
     toggle: Vec<u64>,
 }
 
+#[derive(Default)]
+struct StreamLayout {
+    cache: markdown::StreamCache,
+    logical: Vec<Line<'static>>,
+    /// Byte length in `Cell::text` and row index in `Cell::rows` before each logical line.
+    line_starts: Vec<(usize, usize)>,
+}
+
 struct Cell {
     id: u64,
-    source: String,
-    title: Option<String>,
-    detail: Option<String>,
+    source: Arc<str>,
+    title: Option<Arc<str>>,
+    detail: Option<Arc<str>>,
     format: FrontendBlockFormat,
     tone: TranscriptTone,
     pending: bool,
@@ -66,24 +96,23 @@ impl Cell {
     fn matches(&self, entry: &TranscriptEntry, width: u16, expanded: bool) -> bool {
         self.width == width
             && self.expanded == expanded
-            && self.source == entry.text
-            && self.title == entry.title
-            && self.detail == entry.detail
+            && self.source.as_ref() == entry.text.as_str()
+            && self.title.as_deref() == entry.title.as_deref()
+            && self.detail.as_deref() == entry.detail.as_deref()
             && self.format == entry.format
             && self.tone == entry.tone
             && self.pending == entry.pending
-            && self.tool
-                == matches!(
-                    entry.role,
-                    Some(FrontendBlockRole::Tool | FrontendBlockRole::WebSearch)
-                )
+            && self.tool == is_tool(entry.role)
     }
 
-    fn new(entry: &TranscriptEntry, width: u16, expanded: bool) -> Self {
-        let tool = matches!(
-            entry.role,
-            Some(FrontendBlockRole::Tool | FrontendBlockRole::WebSearch)
-        );
+    fn build(
+        entry: &TranscriptEntry,
+        width: u16,
+        expanded: bool,
+        previous: Option<&Self>,
+        streams: &mut HashMap<u64, StreamLayout>,
+    ) -> Self {
+        let tool = is_tool(entry.role);
         let base = current().style(match entry.tone {
             TranscriptTone::Reasoning => Role::Reasoning,
             TranscriptTone::Error => Role::Error,
@@ -95,78 +124,50 @@ impl Cell {
         } else {
             base
         };
-        let mut logical = Vec::new();
-        if let Some(title) = &entry.title {
-            logical.push(Line::styled(
-                title.as_str().to_owned(),
-                base.add_modifier(Modifier::BOLD),
-            ));
-        }
-        if let Some(detail) = &entry.detail {
-            logical.extend(
-                detail
-                    .split('\n')
-                    .map(|s| Line::styled(s.to_owned(), current().style(Role::Code))),
-            );
-        }
         let source = if matches!(entry.tone, TranscriptTone::User) {
             entry.text.strip_prefix("› ").unwrap_or(&entry.text)
         } else {
             &entry.text
         };
-        if !source.is_empty() {
-            if entry.format == FrontendBlockFormat::UnifiedDiff {
-                if !super::view::push_unified_diff(
-                    &mut logical,
-                    source,
-                    usize::from(width.saturating_sub(2)),
-                ) {
-                    logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
-                }
-            } else if !tool
-                && matches!(
-                    entry.tone,
-                    TranscriptTone::Assistant | TranscriptTone::Reasoning
-                )
-            {
-                logical.extend(markdown::logical(
-                    source,
-                    base,
-                    usize::from(width.saturating_sub(2).max(1)),
-                ));
-            } else {
-                logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
-            }
-        }
-        let mut cell = Self {
+        let wrap_width = width.saturating_sub(2).max(1);
+        let streamable = !tool
+            && matches!(
+                entry.tone,
+                TranscriptTone::Assistant | TranscriptTone::Reasoning
+            )
+            && entry.format != FrontendBlockFormat::UnifiedDiff
+            && entry.title.is_none()
+            && entry.detail.is_none()
+            && !source.is_empty();
+        let (text, rows) = if streamable {
+            build_streaming_markdown(
+                entry,
+                source,
+                base,
+                width,
+                expanded,
+                wrap_width,
+                previous,
+                streams.entry(entry.serial).or_default(),
+            )
+        } else {
+            streams.remove(&entry.serial);
+            build_static_content(entry, source, base, tool, width, wrap_width)
+        };
+        Self {
             id: entry.serial,
-            source: entry.text.as_str().to_owned(),
-            title: entry.title.as_deref().map(str::to_owned),
-            detail: entry.detail.as_deref().map(str::to_owned),
+            source: Arc::from(entry.text.as_str()),
+            title: entry.title.as_deref().map(Arc::from),
+            detail: entry.detail.as_deref().map(Arc::from),
             format: entry.format,
             tone: entry.tone,
             pending: entry.pending,
             tool,
             width,
             expanded,
-            text: String::new(),
-            rows: Vec::new(),
-        };
-        for (index, line) in logical.into_iter().enumerate() {
-            // Code fences have a visual gutter; it is not part of the code being copied.
-            let mut line = line;
-            if line.spans.first().is_some_and(|s| s.content == "│ ") {
-                line.spans.remove(0);
-            }
-            if index > 0 {
-                cell.text.push('\n');
-            }
-            let start = cell.text.len();
-            cell.text.push_str(&line.to_string());
-            cell.rows
-                .extend(wrap(line, width.saturating_sub(2).max(1), cell.id, start));
+            text,
+            rows,
         }
-        cell
     }
 
     fn row_limit(&self, full_height: usize) -> usize {
@@ -177,32 +178,36 @@ impl Cell {
         }
     }
 
-    fn marker(&self, animated: bool) -> String {
+    fn marker(&self, animated: bool) -> &'static str {
         if self.tool {
             if self.pending {
-                format!("{} ", if animated { motion::spinner() } else { "◌" })
+                if animated {
+                    motion::spinner_marker()
+                } else {
+                    "◌ "
+                }
             } else if self.tone == TranscriptTone::Error {
-                "✕ ".into()
+                "✕ "
             } else {
-                "■ ".into()
+                "■ "
             }
         } else if self.tone == TranscriptTone::User {
-            "▍ ".into()
+            "▍ "
         } else if self.tone == TranscriptTone::Reasoning {
-            "⠿ ".into()
+            "⠿ "
         } else {
-            "• ".into()
+            "• "
         }
     }
 
     fn payload(&self) -> String {
         let mut parts = Vec::new();
         if self.tool {
-            if let Some(title) = &self.title {
-                parts.push(title.as_str());
+            if let Some(title) = self.title.as_deref() {
+                parts.push(title);
             }
-            if let Some(detail) = &self.detail {
-                parts.push(detail.as_str());
+            if let Some(detail) = self.detail.as_deref() {
+                parts.push(detail);
             }
         }
         parts.push(self.source.strip_prefix("› ").unwrap_or(&self.source));
@@ -210,20 +215,168 @@ impl Cell {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "incremental streaming layout keeps previous cell and cache inputs explicit"
+)]
+fn build_streaming_markdown(
+    entry: &TranscriptEntry,
+    source: &str,
+    base: ratatui::style::Style,
+    width: u16,
+    expanded: bool,
+    wrap_width: u16,
+    previous: Option<&Cell>,
+    stream: &mut StreamLayout,
+) -> (String, Vec<Arc<Row>>) {
+    let can_reuse = previous.is_some_and(|prev| {
+        prev.width == width
+            && prev.expanded == expanded
+            && prev.tone == entry.tone
+            && prev.format == entry.format
+            && !prev.tool
+            && prev.title.is_none()
+            && prev.detail.is_none()
+            && entry.text.starts_with(prev.source.as_ref())
+    });
+    if !can_reuse {
+        stream.cache.clear();
+        stream.logical.clear();
+        stream.line_starts.clear();
+    }
+    let keep = stream.cache.render_logical_into(
+        source,
+        base,
+        usize::from(wrap_width),
+        &mut stream.logical,
+    );
+    let (mut text, mut rows, start_line) = if can_reuse
+        && keep > 0
+        && let Some(prev) = previous
+    {
+        let prefix_bounds = if keep == stream.line_starts.len() {
+            Some((prev.text.len(), prev.rows.len()))
+        } else {
+            stream.line_starts.get(keep).copied()
+        };
+        if let Some((text_len, row_len)) = prefix_bounds
+            && let Some(prefix_text) = prev.text.get(..text_len)
+            && let Some(prefix_rows) = prev.rows.get(..row_len)
+        {
+            stream.line_starts.truncate(keep);
+            let mut text = String::with_capacity(prefix_text.len().saturating_add(128));
+            text.push_str(prefix_text);
+            let rows = prefix_rows.iter().map(Arc::clone).collect();
+            (text, rows, keep)
+        } else {
+            stream.line_starts.clear();
+            (String::new(), Vec::new(), 0)
+        }
+    } else {
+        stream.line_starts.clear();
+        (String::new(), Vec::new(), 0)
+    };
+    for (offset_index, line) in stream.logical.iter().skip(start_line).enumerate() {
+        let index = start_line + offset_index;
+        stream.line_starts.push((text.len(), rows.len()));
+        append_logical_line(&mut text, &mut rows, line, index, wrap_width, entry.serial);
+    }
+    (text, rows)
+}
+
+fn build_static_content(
+    entry: &TranscriptEntry,
+    source: &str,
+    base: ratatui::style::Style,
+    tool: bool,
+    width: u16,
+    wrap_width: u16,
+) -> (String, Vec<Arc<Row>>) {
+    let mut logical = Vec::new();
+    if let Some(title) = &entry.title {
+        logical.push(Line::styled(
+            title.as_str().to_owned(),
+            base.add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(detail) = &entry.detail {
+        logical.extend(
+            detail
+                .split('\n')
+                .map(|s| Line::styled(s.to_owned(), current().style(Role::Code))),
+        );
+    }
+    if !source.is_empty() {
+        if entry.format == FrontendBlockFormat::UnifiedDiff {
+            if !super::view::push_unified_diff(
+                &mut logical,
+                source,
+                usize::from(width.saturating_sub(2)),
+            ) {
+                logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
+            }
+        } else if !tool
+            && matches!(
+                entry.tone,
+                TranscriptTone::Assistant | TranscriptTone::Reasoning
+            )
+        {
+            logical.extend(markdown::logical(source, base, usize::from(wrap_width)));
+        } else {
+            logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
+        }
+    }
+    let mut text = String::new();
+    let mut rows = Vec::new();
+    for (index, line) in logical.iter().enumerate() {
+        append_logical_line(&mut text, &mut rows, line, index, wrap_width, entry.serial);
+    }
+    (text, rows)
+}
+
+fn append_logical_line(
+    cell_text: &mut String,
+    cell_rows: &mut Vec<Arc<Row>>,
+    line: &Line<'_>,
+    index: usize,
+    wrap_width: u16,
+    entry_id: u64,
+) {
+    if index > 0 {
+        cell_text.push('\n');
+    }
+    let start = cell_text.len();
+    // Code fences have a visual gutter; it is not part of the code being copied.
+    let stripped = line
+        .spans
+        .first()
+        .is_some_and(|span| span.content == "│ ")
+        .then(|| {
+            let mut stripped = Line::from(
+                line.spans
+                    .iter()
+                    .skip(1)
+                    .map(|span| Span::styled(span.content.as_ref(), span.style))
+                    .collect::<Vec<_>>(),
+            )
+            .style(line.style);
+            stripped.alignment = line.alignment;
+            stripped
+        });
+    let line = stripped.as_ref().unwrap_or(line);
+    for span in &line.spans {
+        cell_text.push_str(span.content.as_ref());
+    }
+    cell_rows.extend(wrap(line, wrap_width, entry_id, start));
+}
+
 /// Word wrapping retains byte ranges into the original logical line. Discarded wrap spaces
 /// remain in that source, so selecting across rows reproduces prose rather than screen lines.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "start/end bound glyphs; bytes has one extra boundary"
-)]
-fn wrap(line: Line<'static>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>> {
+fn wrap(line: &Line<'_>, width: u16, entry: u64, offset: usize) -> Vec<Arc<Row>> {
     let glyphs: Vec<_> = line.styled_graphemes(line.style).collect();
-    let mut bytes = vec![offset];
-    for glyph in &glyphs {
-        bytes.push(bytes.last().copied().unwrap_or(offset) + glyph.symbol.len());
-    }
     let mut rows = Vec::new();
     let mut start = 0;
+    let mut start_byte = offset;
     while start < glyphs.len() {
         let mut end = start;
         let mut used = 0;
@@ -239,41 +392,53 @@ fn wrap(line: Line<'static>, width: u16, entry: u64, offset: usize) -> Vec<Arc<R
             used += size;
             end += 1;
         }
-        if end < glyphs.len()
-            && !glyphs[end].is_whitespace()
+        if glyphs.get(end).is_some_and(|glyph| !glyph.is_whitespace())
             && let Some(at) = boundary
         {
             end = at;
         }
         end = end.max(start + 1);
         let mut result = Line::default().style(line.style);
-        let mut hits = Vec::new();
-        let mut column = 2;
-        for (index, glyph) in glyphs.iter().enumerate().take(end).skip(start) {
-            hits.push((column, bytes[index]..bytes[index + 1]));
-            column += u16::try_from(Span::raw(glyph.symbol).width()).unwrap_or(2);
-            result.push_span(Span::styled(glyph.symbol.to_owned(), glyph.style));
+        result.alignment = line.alignment;
+        let mut hits = Vec::with_capacity(end.saturating_sub(start));
+        let mut column: u16 = 2;
+        let mut byte = start_byte;
+        for glyph in glyphs.get(start..end).unwrap_or_default() {
+            let next_byte = byte.saturating_add(glyph.symbol.len());
+            hits.push((column, byte..next_byte));
+            let glyph_width = u16::try_from(Span::raw(glyph.symbol).width()).unwrap_or(2);
+            column = column.saturating_add(glyph_width);
+            if let Some(last) = result.spans.last_mut()
+                && last.style == glyph.style
+            {
+                last.content.to_mut().push_str(glyph.symbol);
+            } else {
+                result.push_span(Span::styled(glyph.symbol.to_owned(), glyph.style));
+            }
+            byte = next_byte;
         }
+        let end_byte = byte;
         rows.push(Arc::new(Row {
             entry,
-            range: bytes[start]..bytes[end],
+            range: start_byte..end_byte,
             line: result,
             hits,
             toggle: Vec::new(),
         }));
         start = end;
-        while glyphs
-            .get(start)
-            .is_some_and(ratatui::text::StyledGrapheme::is_whitespace)
-        {
+        start_byte = end_byte;
+        while let Some(glyph) = glyphs.get(start).filter(|glyph| glyph.is_whitespace()) {
+            start_byte = start_byte.saturating_add(glyph.symbol.len());
             start += 1;
         }
     }
     if rows.is_empty() {
+        let mut empty = Line::default().style(line.style);
+        empty.alignment = line.alignment;
         rows.push(Arc::new(Row {
             entry,
             range: offset..offset,
-            line,
+            line: empty,
             hits: Vec::new(),
             toggle: Vec::new(),
         }));
@@ -281,10 +446,34 @@ fn wrap(line: Line<'static>, width: u16, entry: u64, offset: usize) -> Vec<Arc<R
     rows
 }
 
+const fn is_selectable_row(row: &Row) -> bool {
+    row.entry != 0 && !row.hits.is_empty() && row.toggle.is_empty()
+}
+
+fn toggle_expanded(
+    expanded: &mut BTreeSet<u64>,
+    selection: &mut Option<Selection>,
+    drag_origin: &mut Option<(Anchor, Anchor)>,
+    ids: &[u64],
+) {
+    *selection = None;
+    *drag_origin = None;
+    let expand = ids.iter().any(|id| !expanded.contains(id));
+    for id in ids {
+        if expand {
+            expanded.insert(*id);
+        } else {
+            expanded.remove(id);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     cells: Vec<Arc<Cell>>,
+    cell_index: HashMap<u64, usize>,
     cache: HashMap<u64, Arc<Cell>>,
+    streams: HashMap<u64, StreamLayout>,
     expanded: BTreeSet<u64>,
     selection: Option<Selection>,
     drag_origin: Option<(Anchor, Anchor)>,
@@ -300,10 +489,24 @@ impl Reader {
     #[cfg(test)]
     pub(super) fn invalidate_layouts(&mut self) {
         self.cache.clear();
+        self.streams.clear();
     }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     pub(super) fn clear_selection(&mut self) -> bool {
         self.drag_origin = None;
-        self.selection.take().is_some()
+        let had_selection = self.selection.take().is_some();
+        if had_selection {
+            self.status = None;
+        }
+        had_selection
+    }
+
+    pub(super) fn clear_status(&mut self) -> bool {
+        self.status.take().is_some()
     }
 
     pub(super) fn has_selection(&self) -> bool {
@@ -326,7 +529,7 @@ impl Reader {
                 .rows
                 .iter()
                 .skip(self.scroll)
-                .find(|r| r.entry != 0 && !r.hits.is_empty())
+                .find(|row| is_selectable_row(row))
             else {
                 return false;
             };
@@ -341,84 +544,140 @@ impl Reader {
                 dragging: false,
             });
         }
-        let Some(selection) = &mut self.selection else {
+        let Some(current_end) = self.selection.as_ref().map(|selection| selection.end) else {
             return false;
         };
-        let mut positions: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|r| r.entry != 0 && !r.hits.is_empty())
-            .flat_map(|r| {
-                r.hits
-                    .iter()
-                    .map(|(_, range)| Anchor {
-                        entry: r.entry,
-                        offset: range.start,
-                    })
-                    .chain(std::iter::once(Anchor {
-                        entry: r.entry,
-                        offset: r.range.end,
-                    }))
-            })
-            .collect();
-        positions.dedup();
-        if positions.is_empty() {
-            return false;
-        }
-        let index = positions
-            .iter()
-            .position(|a| *a == selection.end)
-            .unwrap_or(0);
         let next = match key.code {
-            KeyCode::Left => index.saturating_sub(1),
-            KeyCode::Right => (index + 1).min(positions.len() - 1),
-            KeyCode::Up | KeyCode::Down => {
-                let row = self
-                    .rows
-                    .iter()
-                    .position(|r| {
-                        r.entry == selection.end.entry && r.range.contains(&selection.end.offset)
-                    })
-                    .or_else(|| {
-                        self.rows.iter().rposition(|r| {
-                            r.entry == selection.end.entry && r.range.end == selection.end.offset
-                        })
-                    })
-                    .unwrap_or(self.scroll);
-                let mut targets = self
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.entry != 0 && !r.hits.is_empty() && r.toggle.is_empty());
-                let target = if key.code == KeyCode::Up {
-                    targets.rfind(|(index, _)| *index < row)
-                } else {
-                    targets.find(|(index, _)| *index > row)
-                };
-                target
-                    .and_then(|(_, target)| {
-                        target.hits.first().and_then(|(_, range)| {
-                            positions
-                                .iter()
-                                .position(|a| a.entry == target.entry && a.offset == range.start)
-                        })
-                    })
-                    .unwrap_or(index)
-            }
-            _ => index,
+            KeyCode::Left => self.step_anchor_horizontal(current_end, false),
+            KeyCode::Right => self.step_anchor_horizontal(current_end, true),
+            KeyCode::Up => self.step_anchor_vertical(current_end, true),
+            KeyCode::Down => self.step_anchor_vertical(current_end, false),
+            _ => current_end,
         };
-        if let Some(position) = positions.get(next) {
-            selection.end = *position;
+        if let Some(selection) = &mut self.selection {
+            selection.end = next;
         }
-        if let Some(row) = self
-            .rows
-            .iter()
-            .position(|r| r.entry == selection.end.entry && r.range.contains(&selection.end.offset))
-            && (row < self.scroll || row >= self.scroll + usize::from(self.area.height))
+        if let Some(row) = self.anchor_row(next)
+            && (row < self.scroll
+                || row >= self.scroll.saturating_add(usize::from(self.area.height)))
         {
             viewport.scroll = row;
         }
         true
+    }
+
+    fn anchor_row(&self, anchor: Anchor) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| {
+                is_selectable_row(row)
+                    && row.entry == anchor.entry
+                    && row.range.contains(&anchor.offset)
+            })
+            .or_else(|| {
+                self.rows.iter().rposition(|row| {
+                    is_selectable_row(row)
+                        && row.entry == anchor.entry
+                        && row.range.end == anchor.offset
+                })
+            })
+    }
+
+    fn step_anchor_horizontal(&self, current: Anchor, forward: bool) -> Anchor {
+        let Some(row_index) = self.anchor_row(current) else {
+            return current;
+        };
+        let Some(row) = self.rows.get(row_index) else {
+            return current;
+        };
+        if forward {
+            if current.offset < row.range.end {
+                let next_offset = row
+                    .hits
+                    .iter()
+                    .find(|(_, range)| range.start > current.offset)
+                    .map_or(row.range.end, |(_, range)| range.start);
+                return Anchor {
+                    entry: row.entry,
+                    offset: next_offset,
+                };
+            }
+            let Some(next_row) = self
+                .rows
+                .iter()
+                .skip(row_index + 1)
+                .find(|candidate| is_selectable_row(candidate))
+            else {
+                return current;
+            };
+            let offset =
+                if next_row.entry == current.entry && next_row.range.start == current.offset {
+                    next_row
+                        .hits
+                        .get(1)
+                        .map_or(next_row.range.end, |(_, range)| range.start)
+                } else {
+                    next_row.range.start
+                };
+            return Anchor {
+                entry: next_row.entry,
+                offset,
+            };
+        }
+        if current.offset > row.range.start {
+            let prev_offset = row
+                .hits
+                .iter()
+                .rev()
+                .find(|(_, range)| range.start < current.offset)
+                .map_or(row.range.start, |(_, range)| range.start);
+            return Anchor {
+                entry: row.entry,
+                offset: prev_offset,
+            };
+        }
+        let Some(prev_row) = self
+            .rows
+            .iter()
+            .take(row_index)
+            .rfind(|candidate| is_selectable_row(candidate))
+        else {
+            return current;
+        };
+        let offset = if prev_row.entry == current.entry && prev_row.range.end == current.offset {
+            prev_row
+                .hits
+                .last()
+                .map_or(prev_row.range.start, |(_, range)| range.start)
+        } else {
+            prev_row.range.end
+        };
+        Anchor {
+            entry: prev_row.entry,
+            offset,
+        }
+    }
+
+    fn step_anchor_vertical(&self, current: Anchor, up: bool) -> Anchor {
+        let row_index = self.anchor_row(current).unwrap_or(self.scroll);
+        let mut selectable = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| is_selectable_row(row));
+        let target = if up {
+            selectable.rfind(|(index, _)| *index < row_index)
+        } else {
+            selectable.find(|(index, _)| *index > row_index)
+        };
+        target
+            .and_then(|(_, row)| {
+                row.hits.first().map(|(_, range)| Anchor {
+                    entry: row.entry,
+                    offset: range.start,
+                })
+            })
+            .unwrap_or(current)
     }
 
     pub(super) fn status(&mut self, message: String) {
@@ -427,16 +686,7 @@ impl Reader {
 
     pub(super) fn copy(&self) -> Option<String> {
         if let Some(selection) = &self.selection {
-            let position = |anchor: Anchor| {
-                selection
-                    .cells
-                    .iter()
-                    .position(|c| c.id == anchor.entry)
-                    .map(|i| (i, anchor.offset))
-            };
-            let a = position(selection.start)?;
-            let b = position(selection.end)?;
-            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let (start, end) = selection.ordered_bounds()?;
             if start == end {
                 return None;
             }
@@ -482,19 +732,12 @@ impl Reader {
             .filter(|id| self.cells.iter().any(|cell| cell.id == *id && cell.tool))
             .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
         if let Some(id) = target {
-            self.toggle(&[id]);
-        }
-    }
-
-    fn toggle(&mut self, ids: &[u64]) {
-        self.selection = None;
-        let expand = ids.iter().any(|id| !self.expanded.contains(id));
-        for id in ids {
-            if expand {
-                self.expanded.insert(*id);
-            } else {
-                self.expanded.remove(id);
-            }
+            toggle_expanded(
+                &mut self.expanded,
+                &mut self.selection,
+                &mut self.drag_origin,
+                &[id],
+            );
         }
     }
 
@@ -502,7 +745,7 @@ impl Reader {
         let y = row
             .saturating_sub(self.area.y)
             .min(self.area.height.saturating_sub(1));
-        let row = self.rows.get(self.scroll + usize::from(y))?;
+        let row = self.rows.get(self.scroll.saturating_add(usize::from(y)))?;
         if row.entry == 0 || !row.toggle.is_empty() {
             return None;
         }
@@ -533,14 +776,9 @@ impl Reader {
         let Some(selection) = &mut self.selection else {
             return;
         };
-        let order = |anchor: Anchor| {
-            selection
-                .cells
-                .iter()
-                .position(|cell| cell.id == anchor.entry)
-                .map(|index| (index, anchor.offset))
-        };
-        let (Some(origin), Some(target)) = (order(origin_start), order(start)) else {
+        let (Some(origin), Some(target)) =
+            (selection.position(origin_start), selection.position(start))
+        else {
             return;
         };
         if target < origin {
@@ -561,13 +799,19 @@ impl Reader {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let y = usize::from(mouse.row.saturating_sub(self.area.y));
-                if let Some(row) = self.rows.get(self.scroll + y) {
+                if let Some(row) = self.rows.get(self.scroll.saturating_add(y)) {
                     if !row.toggle.is_empty() {
-                        let ids = row.toggle.as_slice().to_vec();
-                        self.toggle(&ids);
+                        toggle_expanded(
+                            &mut self.expanded,
+                            &mut self.selection,
+                            &mut self.drag_origin,
+                            &row.toggle,
+                        );
                         return Some(UiAction::None);
                     }
-                    self.focused = Some(row.entry);
+                    if row.entry != 0 {
+                        self.focused = Some(row.entry);
+                    }
                 }
                 let at = self.at(mouse.column, mouse.row, false)?;
                 self.drag_origin = Some((at, self.at(mouse.column, mouse.row, true)?));
@@ -628,44 +872,75 @@ impl Reader {
             return;
         }
         let following = viewport.scroll == usize::MAX;
-        let anchor = if following {
-            None
-        } else if viewport.effective_scroll() == self.scroll && self.anchor.is_some() {
-            self.anchor
-        } else {
-            self.rows
-                .iter()
-                .skip(viewport.effective_scroll())
-                .find(|r| r.entry != 0)
-                .map(|r| Anchor {
-                    entry: r.entry,
-                    offset: r.range.start,
-                })
-        };
+        let anchor = self.capture_anchor(viewport, following);
         self.anchor = anchor;
         self.area = area;
-        self.cells = if let Some(selection) = &self.selection {
-            selection.cells.iter().map(Arc::clone).collect()
+        self.sync_cells(entries, area.width);
+        self.build_rows(area.width, tail);
+        self.restore_scroll(viewport, area.height, following, anchor);
+        self.paint_rows(frame, area, animated);
+        self.paint_latest_badge(frame, area, viewport);
+    }
+
+    fn capture_anchor(&self, viewport: &Viewport, following: bool) -> Option<Anchor> {
+        if following {
+            return None;
+        }
+        if viewport.effective_scroll() == self.scroll && self.anchor.is_some() {
+            return self.anchor;
+        }
+        self.rows
+            .iter()
+            .skip(viewport.effective_scroll())
+            .find(|r| r.entry != 0)
+            .map(|r| Anchor {
+                entry: r.entry,
+                offset: r.range.start,
+            })
+    }
+
+    fn sync_cells(&mut self, entries: &VecDeque<TranscriptEntry>, width: u16) {
+        if let Some(selection) = &self.selection {
+            self.cells = selection.cells.iter().map(Arc::clone).collect();
         } else {
+            let mut active = HashSet::with_capacity(entries.len());
             let cells: Vec<_> = entries
                 .iter()
                 .map(|entry| {
+                    active.insert(entry.serial);
                     let expanded = self.expanded.contains(&entry.serial);
-                    if let Some(cell) = self.cache.get(&entry.serial)
-                        && cell.matches(entry, area.width, expanded)
-                    {
-                        return Arc::clone(cell);
-                    }
-                    let cell = Arc::new(Cell::new(entry, area.width, expanded));
+                    let cell = {
+                        let previous = self.cache.get(&entry.serial);
+                        if let Some(cell) = previous
+                            && cell.matches(entry, width, expanded)
+                        {
+                            return Arc::clone(cell);
+                        }
+                        Arc::new(Cell::build(
+                            entry,
+                            width,
+                            expanded,
+                            previous.map(Arc::as_ref),
+                            &mut self.streams,
+                        ))
+                    };
                     self.cache.insert(entry.serial, Arc::clone(&cell));
                     cell
                 })
                 .collect();
-            self.cache
-                .retain(|id, _| entries.iter().any(|e| e.serial == *id));
-            self.expanded.retain(|id| self.cache.contains_key(id));
-            cells
-        };
+            self.cache.retain(|id, _| active.contains(id));
+            self.streams.retain(|id, _| active.contains(id));
+            self.expanded.retain(|id| active.contains(id));
+            self.cells = cells;
+        }
+        self.cell_index.clear();
+        self.cell_index.reserve(self.cells.len());
+        for (index, cell) in self.cells.iter().enumerate() {
+            self.cell_index.insert(cell.id, index);
+        }
+    }
+
+    fn build_rows(&mut self, width: u16, tail: Vec<Line<'static>>) {
         self.rows.clear();
         let mut index = 0;
         while let Some(cell) = self.cells.get(index) {
@@ -675,18 +950,10 @@ impl Reader {
                 index + 1
             };
             if group_end - index > 1 {
-                let ids: Vec<_> = self
-                    .cells
+                let group_slice = self.cells.get(index..group_end).unwrap_or_default();
+                let ids: Vec<_> = group_slice.iter().map(|c| c.id).collect();
+                let failures = group_slice
                     .iter()
-                    .take(group_end)
-                    .skip(index)
-                    .map(|c| c.id)
-                    .collect();
-                let failures = self
-                    .cells
-                    .iter()
-                    .take(group_end)
-                    .skip(index)
                     .filter(|c| c.tone == TranscriptTone::Error)
                     .count();
                 self.rows.push(Arc::new(Row {
@@ -703,24 +970,24 @@ impl Reader {
                     ),
                 }));
             }
-            for cell in self.cells.iter().take(group_end).skip(index) {
+            for cell in self.cells.get(index..group_end).unwrap_or_default() {
                 if !self.rows.is_empty() && !cell.tool {
                     self.rows.push(Arc::new(blank()));
                 }
                 let rewrapped;
-                let rows = if cell.width == area.width {
+                let rows = if cell.width == width {
                     &cell.rows
                 } else {
                     // Rewrap pinned text rather than reading a newer canonical revision.
                     rewrapped = cell
                         .text
                         .split('\n')
-                        .scan(0, |offset, text| {
+                        .scan(0_usize, |offset, text| {
                             let start = *offset;
-                            *offset += text.len() + 1;
+                            *offset = offset.saturating_add(text.len().saturating_add(1));
                             Some(wrap(
-                                Line::from(text.to_owned()),
-                                area.width.saturating_sub(2).max(1),
+                                &Line::from(text),
+                                width.saturating_sub(2).max(1),
                                 cell.id,
                                 start,
                             ))
@@ -751,15 +1018,22 @@ impl Reader {
             index = group_end;
         }
         for line in tail {
-            self.rows.extend(wrap(line, area.width.max(1), 0, 0));
+            self.rows.extend(wrap(&line, width.max(1), 0, 0));
         }
-        if let Some(status) = &self.status {
-            self.rows.push(Arc::new(Row {
-                line: Line::styled(status.as_str().to_owned(), current().style(Role::Muted)),
-                ..blank()
-            }));
-        }
-        viewport.update(self.rows.len(), usize::from(area.height));
+    }
+
+    fn restore_scroll(
+        &mut self,
+        viewport: &mut Viewport,
+        height: u16,
+        following: bool,
+        anchor: Option<Anchor>,
+    ) {
+        let total_rows = self
+            .rows
+            .len()
+            .saturating_add(usize::from(self.status.is_some()));
+        viewport.update(total_rows, usize::from(height));
         if !following
             && let Some(anchor) = anchor
             && let Some(row) = self.rows.iter().position(|r| {
@@ -770,75 +1044,135 @@ impl Reader {
             viewport.scroll = row;
         }
         self.scroll = viewport.effective_scroll();
-        for (y, row) in self
-            .rows
-            .iter()
-            .skip(self.scroll)
-            .take(usize::from(area.height))
-            .enumerate()
-        {
-            let mut line = Line::from(
+    }
+
+    fn paint_rows(&self, frame: &mut Frame<'_>, area: Rect, animated: bool) {
+        let selection_bounds = self
+            .selection
+            .as_ref()
+            .and_then(Selection::ordered_bounds)
+            .filter(|(start, end)| start != end);
+        for y in 0..usize::from(area.height) {
+            let row_index = self.scroll.saturating_add(y);
+            let target = Rect::new(
+                area.x,
+                area.y.saturating_add(u16::try_from(y).unwrap_or(0)),
+                area.width,
+                1,
+            );
+            if let Some(row) = self.rows.get(row_index) {
+                self.paint_row(frame, target, row, selection_bounds, animated);
+            } else if row_index == self.rows.len()
+                && let Some(status) = &self.status
+            {
+                frame.render_widget(
+                    Paragraph::new(Line::styled(status.as_str(), current().style(Role::Muted))),
+                    target,
+                );
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn paint_row(
+        &self,
+        frame: &mut Frame<'_>,
+        target: Rect,
+        row: &Row,
+        selection_bounds: Option<((usize, usize), (usize, usize))>,
+        animated: bool,
+    ) {
+        let cell_index = self.cell_index.get(&row.entry).copied();
+        let mut spans = Vec::with_capacity(row.line.spans.len().saturating_add(3));
+        if let Some(cell) = cell_index.and_then(|index| self.cells.get(index)) {
+            spans.push(Span::styled(
+                if row.range.start == 0 {
+                    cell.marker(animated)
+                } else {
+                    "  "
+                },
+                current().style(Role::Accent),
+            ));
+        }
+        let highlight = selection_bounds.and_then(|(start, end)| {
+            let idx = cell_index?;
+            if idx < start.0 || idx > end.0 {
+                return None;
+            }
+            let sel_from = if idx == start.0 { start.1 } else { 0 };
+            let sel_to = if idx == end.0 { end.1 } else { usize::MAX };
+            let from = sel_from.max(row.range.start);
+            let to = sel_to.min(row.range.end);
+            (from < to).then_some(from..to)
+        });
+        if let Some(sel) = highlight {
+            push_highlighted_spans(&mut spans, &row.line.spans, row.range.start, sel);
+        } else {
+            spans.extend(
                 row.line
                     .spans
                     .iter()
-                    .map(|span| Span::styled(span.content.as_ref().to_owned(), span.style))
-                    .collect::<Vec<_>>(),
-            )
-            .style(row.line.style);
-            line.alignment = row.line.alignment;
-            if let Some(cell) = self.cells.iter().find(|c| c.id == row.entry) {
-                line.spans.insert(
-                    0,
-                    Span::styled(
-                        if row.range.start == 0 {
-                            cell.marker(animated)
-                        } else {
-                            "  ".into()
-                        },
-                        current().style(Role::Accent),
-                    ),
-                );
-            }
-            if let Some(selection) = &self.selection {
-                let order = |a: Anchor| {
-                    selection
-                        .cells
-                        .iter()
-                        .position(|c| c.id == a.entry)
-                        .map(|i| (i, a.offset))
-                };
-                if let (Some(a), Some(b), Some(i)) = (
-                    order(selection.start),
-                    order(selection.end),
-                    selection.cells.iter().position(|c| c.id == row.entry),
-                ) {
-                    let (start, end) = if a <= b { (a, b) } else { (b, a) };
-                    // Every content span is one grapheme; the gutter is deliberately unselected.
-                    for (span, (_, range)) in line.spans.iter_mut().skip(1).zip(&row.hits) {
-                        if (i, range.end) > start && (i, range.start) < end {
-                            span.style = span.style.add_modifier(Modifier::REVERSED);
-                        }
-                    }
-                }
-            }
-            frame.render_widget(
-                Paragraph::new(line),
-                Rect::new(
-                    area.x,
-                    area.y + u16::try_from(y).unwrap_or(0),
-                    area.width,
-                    1,
-                ),
+                    .map(|span| Span::styled(span.content.as_ref(), span.style)),
             );
         }
-        if viewport.scroll != usize::MAX && area.height > 0 && self.scroll < viewport.max_scroll() {
-            let label = " ↓ latest · Ctrl+End ";
-            let width = u16::try_from(label.len()).unwrap_or(0).min(area.width);
-            frame.render_widget(
-                Paragraph::new(label).style(current().style(Role::Accent)),
-                Rect::new(area.right() - width, area.bottom() - 1, width, 1),
-            );
+        let mut line = Line::from(spans).style(row.line.style);
+        line.alignment = row.line.alignment;
+        frame.render_widget(Paragraph::new(line), target);
+    }
+
+    fn paint_latest_badge(&self, frame: &mut Frame<'_>, area: Rect, viewport: &Viewport) {
+        if viewport.scroll == usize::MAX || area.height == 0 || self.scroll >= viewport.max_scroll()
+        {
+            return;
         }
+        let label = " ↓ latest · Ctrl+End ";
+        let width = u16::try_from(Span::raw(label).width())
+            .unwrap_or(0)
+            .min(area.width);
+        frame.render_widget(
+            Paragraph::new(label).style(current().style(Role::Accent)),
+            Rect::new(
+                area.right().saturating_sub(width),
+                area.bottom().saturating_sub(1),
+                width,
+                1,
+            ),
+        );
+    }
+}
+
+fn push_highlighted_spans<'a>(
+    out: &mut Vec<Span<'a>>,
+    spans: &'a [Span<'static>],
+    row_start: usize,
+    selected: Range<usize>,
+) {
+    let mut byte = row_start;
+    for span in spans {
+        let text = span.content.as_ref();
+        let span_end = byte.saturating_add(text.len());
+        let overlap_start = selected.start.max(byte);
+        let overlap_end = selected.end.min(span_end);
+        if overlap_start >= overlap_end {
+            out.push(Span::styled(text, span.style));
+        } else {
+            let rel_start = text.floor_char_boundary(overlap_start.saturating_sub(byte));
+            let rel_end = text.ceil_char_boundary(overlap_end.saturating_sub(byte));
+            if let Some(before) = text.get(..rel_start).filter(|s| !s.is_empty()) {
+                out.push(Span::styled(before, span.style));
+            }
+            if let Some(middle) = text.get(rel_start..rel_end).filter(|s| !s.is_empty()) {
+                out.push(Span::styled(
+                    middle,
+                    span.style.add_modifier(Modifier::REVERSED),
+                ));
+            }
+            if let Some(after) = text.get(rel_end..).filter(|s| !s.is_empty()) {
+                out.push(Span::styled(after, span.style));
+            }
+        }
+        byte = span_end;
     }
 }
 

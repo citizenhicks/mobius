@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_MARKERS: [&str; 10] = ["⠋ ", "⠙ ", "⠹ ", "⠸ ", "⠼ ", "⠴ ", "⠦ ", "⠧ ", "⠇ ", "⠏ "];
 const SPINNER_FRAME_MILLIS: u128 = 80;
 /// The spinner glyph for now, on the shared clock so every spinner turns together.
 pub(super) fn spinner() -> &'static str {
@@ -16,13 +17,25 @@ pub(super) fn spinner() -> &'static str {
     }
 }
 
-fn spinner_at(elapsed: Duration) -> &'static str {
+/// The spinner glyph with its trailing gutter space, avoiding per-frame formatting.
+pub(super) fn spinner_marker() -> &'static str {
+    if enabled() {
+        SPINNER_MARKERS
+            .get(spinner_index(elapsed_since_start()))
+            .copied()
+            .unwrap_or("• ")
+    } else {
+        "◌ "
+    }
+}
+
+fn spinner_index(elapsed: Duration) -> usize {
     let frame = elapsed.as_millis() / SPINNER_FRAME_MILLIS % SPINNER.len() as u128;
-    usize::try_from(frame)
-        .ok()
-        .and_then(|frame| SPINNER.get(frame))
-        .copied()
-        .unwrap_or("•")
+    usize::try_from(frame).unwrap_or(0)
+}
+
+fn spinner_at(elapsed: Duration) -> &'static str {
+    SPINNER.get(spinner_index(elapsed)).copied().unwrap_or("•")
 }
 
 /// A single motion policy applies to tool marks, activity, and reconnect indicators.

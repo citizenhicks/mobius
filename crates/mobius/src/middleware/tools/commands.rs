@@ -145,6 +145,7 @@ impl Tool for Bash {
 /// Newest output lines a running command shows, and how often they refresh.
 const LIVE_LINES: usize = 5;
 const LIVE_BYTES: usize = 600;
+const LIVE_CHUNK_LIMIT: usize = LIVE_BYTES * 16;
 const LIVE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A running command's newest output lines, published as a transient transcript-tail widget and
@@ -179,7 +180,7 @@ impl LiveOutput {
     }
 
     fn finish(self) {
-        self.close();
+        drop(self);
     }
 
     fn close(&self) {
@@ -213,7 +214,11 @@ impl LiveTail {
         if state.closed {
             return;
         }
-        state.tail.push_str(&String::from_utf8_lossy(bytes));
+        let (slice, reset) = recent_chunk(bytes);
+        if reset {
+            state.tail.clear();
+        }
+        state.tail.push_str(&String::from_utf8_lossy(slice));
         state.tail = live_tail(&state.tail);
         if state
             .published
@@ -249,9 +254,38 @@ impl LiveTail {
     }
 }
 
-/// `line` without control characters or terminal escape sequences such as colours.
-fn printable(line: &str) -> String {
-    let mut text = String::with_capacity(line.len());
+/// Returns the newest slice of an incoming byte chunk that can affect the live tail, plus
+/// whether earlier buffered output is wholly superseded.
+fn recent_chunk(bytes: &[u8]) -> (&[u8], bool) {
+    let mut slice = bytes;
+    let mut reset = false;
+    let mut newlines = 0_usize;
+    for (index, &byte) in bytes.iter().enumerate().rev() {
+        if byte == b'\n' {
+            newlines += 1;
+            if newlines > LIVE_LINES {
+                slice = bytes.get(index + 1..).unwrap_or_default();
+                reset = true;
+                break;
+            }
+        }
+    }
+    if slice.len() > LIVE_CHUNK_LIMIT {
+        let mut start = slice.len() - LIVE_CHUNK_LIMIT;
+        while slice
+            .get(start)
+            .is_some_and(|byte| byte & 0b1100_0000 == 0b1000_0000)
+        {
+            start += 1;
+        }
+        slice = slice.get(start..).unwrap_or_default();
+        reset = true;
+    }
+    (slice, reset)
+}
+
+/// Appends `line` without control characters or terminal escape sequences such as colours.
+fn push_printable(target: &mut String, line: &str) {
     let mut escape = false;
     for character in line.chars() {
         if character == '\x1b' {
@@ -260,26 +294,33 @@ fn printable(line: &str) -> String {
             // A sequence ends at its final letter; `[` and parameters come before it.
             escape = !character.is_ascii_alphabetic();
         } else if !character.is_control() || character == '\t' {
-            text.push(character);
+            target.push(character);
         }
     }
-    text
 }
 
 /// The last lines of `output` as a terminal would show them: a carriage return redraws its
 /// line, control characters drop out, and the tail stays within its line and byte bounds.
 fn live_tail(output: &str) -> String {
-    let lines: Vec<String> = output
-        .split('\n')
-        .map(|line| printable(line.rsplit('\r').next().unwrap_or_default()))
-        .collect();
     // One more than the kept lines: the text after the last newline is the line still being written.
-    let skipped = lines.len().saturating_sub(LIVE_LINES + 1);
-    let mut tail = lines
-        .into_iter()
-        .skip(skipped)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut lines: Vec<&str> = output
+        .rsplit('\n')
+        .take(LIVE_LINES + 1)
+        .map(|line| line.rsplit('\r').next().unwrap_or_default())
+        .collect();
+    lines.reverse();
+    let capacity = lines
+        .iter()
+        .map(|line| line.len().saturating_add(1))
+        .sum::<usize>()
+        .min(LIVE_BYTES.saturating_mul(2));
+    let mut tail = String::with_capacity(capacity);
+    for (index, line) in lines.into_iter().enumerate() {
+        if index > 0 {
+            tail.push('\n');
+        }
+        push_printable(&mut tail, line);
+    }
     if tail.len() > LIVE_BYTES {
         let start = tail.ceil_char_boundary(tail.len() - LIVE_BYTES);
         tail.drain(..start);
@@ -542,6 +583,30 @@ mod tests {
             "line 5\nline 6\nline 7\nline 8\nline 9\nprogress 90%"
         );
         assert!(live_tail(&"x".repeat(5_000)).len() <= LIVE_BYTES);
+    }
+
+    #[test]
+    fn live_tail_bounds_oversized_chunks_without_losing_trailing_lines() {
+        let frontend: FrontendEventSink = Arc::new(|_| Ok(()));
+        let live = LiveOutput::new(&frontend, "oversized");
+        let mut huge = String::new();
+        for index in 0..4_000 {
+            use std::fmt::Write as _;
+            writeln!(huge, "line {index}: {}", "a".repeat(20)).unwrap();
+        }
+        assert!(huge.len() > LIVE_CHUNK_LIMIT);
+        live.0.push(huge.as_bytes());
+        let expected = (3_995..4_000)
+            .map(|index| format!("line {index}: {}", "a".repeat(20)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(live.0.state.lock().unwrap().tail.trim_end(), expected);
+
+        let huge_line = format!("{}tail-marker", "b".repeat(LIVE_CHUNK_LIMIT * 2));
+        live.0.push(huge_line.as_bytes());
+        let tail = live.0.state.lock().unwrap().tail.clone();
+        assert!(tail.len() <= LIVE_BYTES);
+        assert!(tail.ends_with("tail-marker"));
     }
 
     #[test]

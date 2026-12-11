@@ -37,49 +37,56 @@ impl TuiState {
     }
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Option<UiAction> {
-        if self.picker.is_none()
-            && self.capability_overlay.is_none()
-            && self
+        if self.picker.is_some()
+            || self.capability_overlay.is_some()
+            || self
                 .preview
                 .as_ref()
-                .is_none_or(|p| matches!(p.content, PreviewContent::LiveTranscript))
+                .is_some_and(|preview| !matches!(preview.content, PreviewContent::LiveTranscript))
         {
-            let viewport = self
-                .preview
-                .as_mut()
-                .map_or(&mut self.transcript_viewport, |p| &mut p.viewport);
-            if self.composer.text.is_empty() && self.reader.selection_key(key, viewport) {
+            return None;
+        }
+        let viewport = self
+            .preview
+            .as_mut()
+            .map_or(&mut self.transcript_viewport, |preview| {
+                &mut preview.viewport
+            });
+        if self.composer.text.is_empty() && self.reader.selection_key(key, viewport) {
+            return Some(UiAction::None);
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && (key.code == KeyCode::Char('y')
+                || (key.code == KeyCode::Char('c') && self.reader.has_selection()))
+        {
+            return Some(
+                self.reader
+                    .copy()
+                    .map_or(UiAction::None, UiAction::CopyTranscript),
+            );
+        }
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && key.code == KeyCode::Enter
+            && self.composer.text.is_empty()
+            && self.approval().is_none()
+        {
+            self.reader.toggle_latest();
+            return Some(UiAction::None);
+        }
+        if key.code == KeyCode::Esc {
+            if self.reader.clear_selection() {
                 return Some(UiAction::None);
             }
-            if key.modifiers.contains(KeyModifiers::CONTROL)
-                && (key.code == KeyCode::Char('y')
-                    || key.code == KeyCode::Char('c') && self.reader.has_selection())
-            {
-                return Some(
-                    self.reader
-                        .copy()
-                        .map_or(UiAction::None, UiAction::CopyTranscript),
-                );
+            self.reader.clear_status();
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::End {
+            self.reader.clear_selection();
+            self.reader.clear_status();
+            self.transcript_viewport.bottom();
+            if let Some(preview) = &mut self.preview {
+                preview.viewport.bottom();
             }
-            if key.modifiers.contains(KeyModifiers::ALT)
-                && key.code == KeyCode::Enter
-                && self.composer.text.is_empty()
-                && self.approval().is_none()
-            {
-                self.reader.toggle_latest();
-                return Some(UiAction::None);
-            }
-            if key.code == KeyCode::Esc && self.reader.clear_selection() {
-                return Some(UiAction::None);
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::End {
-                self.reader.clear_selection();
-                self.transcript_viewport.bottom();
-                if let Some(preview) = &mut self.preview {
-                    preview.viewport.bottom();
-                }
-                return Some(UiAction::None);
-            }
+            return Some(UiAction::None);
         }
         None
     }
@@ -488,6 +495,14 @@ impl TuiState {
             || (key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('c' | 't')))
         {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| matches!(preview.content, PreviewContent::LiveTranscript))
+            {
+                self.reader.clear_selection();
+                self.reader.clear_status();
+            }
             self.preview = None;
             return UiAction::None;
         }

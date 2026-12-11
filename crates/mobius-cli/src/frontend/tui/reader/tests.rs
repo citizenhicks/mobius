@@ -436,3 +436,157 @@ fn partial_code_copy_preserves_indentation_and_hard_newlines() {
         Some("    first();\n\n    second();")
     );
 }
+
+#[test]
+fn latest_badge_aligns_by_display_width() {
+    let mut state = TuiState::default();
+    for index in 0..10 {
+        state.push(format!("message {index}"), TranscriptTone::Assistant);
+    }
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    paint(&mut reader, &state, &mut viewport, 30, 4);
+    viewport.scroll_up(5);
+
+    let mut terminal = Terminal::new(TestBackend::new(30, 4)).unwrap();
+    terminal
+        .draw(|frame| {
+            reader.render(
+                frame,
+                frame.area(),
+                &state.transcript,
+                &mut viewport,
+                Vec::new(),
+                false,
+            );
+        })
+        .unwrap();
+    let badge = " ↓ latest · Ctrl+End ";
+    let expected_x = 30 - Span::raw(badge).width();
+    let row_text: String = (0..30)
+        .map(|x| terminal.backend().buffer()[(x, 3)].symbol())
+        .collect();
+    assert!(row_text.ends_with(badge), "unexpected row: {row_text:?}");
+    assert_eq!(
+        terminal.backend().buffer()[(u16::try_from(expected_x + 1).unwrap(), 3)].symbol(),
+        "↓"
+    );
+
+    // Tight terminal widths clamp cleanly without panicking or overflowing the row.
+    let narrow = paint(&mut reader, &state, &mut viewport, 10, 4);
+    assert!(narrow.contains("↓ latest"));
+}
+
+#[test]
+fn partial_selection_highlights_exact_cells_inside_merged_unicode_spans() {
+    let mut state = TuiState::default();
+    state.push("a界e\u{301}z", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    paint(&mut reader, &state, &mut viewport, 20, 4);
+    let cell = Arc::clone(&reader.cells[0]);
+    let start = "a".len();
+    let end = "a界e\u{301}".len();
+    reader.selection = Some(Selection {
+        cells: vec![cell],
+        start: Anchor {
+            entry: reader.cells[0].id,
+            offset: start,
+        },
+        end: Anchor {
+            entry: reader.cells[0].id,
+            offset: end,
+        },
+        dragging: false,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+    terminal
+        .draw(|frame| {
+            reader.render(
+                frame,
+                frame.area(),
+                &state.transcript,
+                &mut viewport,
+                Vec::new(),
+                false,
+            );
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    // Gutter (0..2) and 'a' (2) are un-reversed; '界' (3) and 'é' (5) are reversed; 'z' (6) is not.
+    for x in [0, 1, 2, 6] {
+        assert!(
+            !buf[(x, 0)].modifier.contains(Modifier::REVERSED),
+            "column {x} should not be reversed"
+        );
+    }
+    assert_eq!(buf[(3, 0)].symbol(), "界");
+    assert_eq!(buf[(5, 0)].symbol(), "e\u{301}");
+    for x in [3, 5] {
+        assert!(
+            buf[(x, 0)].modifier.contains(Modifier::REVERSED),
+            "column {x} should be reversed"
+        );
+    }
+}
+
+#[test]
+fn streaming_markdown_reuses_incremental_cache_and_resets_on_non_append() {
+    let source = "Intro **bold**.\n\n```rust\nlet x = 1;\n```\n\nClosing line.";
+    let mut state = TuiState::default();
+    state.push("I", TranscriptTone::Assistant);
+    let mut incremental = Reader::default();
+    let mut viewport = Viewport::default();
+    for end in 1..=source.len() {
+        if let Some(prefix) = source.get(..end) {
+            state.transcript[0].text = prefix.to_owned();
+            let rendered = paint(&mut incremental, &state, &mut viewport, 28, 12);
+            let mut cold = Reader::default();
+            let expected = paint(&mut cold, &state, &mut Viewport::default(), 28, 12);
+            assert_eq!(rendered, expected, "mismatch at prefix {prefix:?}");
+        }
+    }
+    assert!(
+        incremental
+            .streams
+            .contains_key(&state.transcript[0].serial)
+    );
+
+    state.transcript[0].text = "Replaced **completely**".to_owned();
+    let rendered = paint(&mut incremental, &state, &mut viewport, 28, 12);
+    let mut cold = Reader::default();
+    let expected = paint(&mut cold, &state, &mut Viewport::default(), 28, 12);
+    assert_eq!(rendered, expected);
+}
+
+#[test]
+fn horizontal_selection_crosses_wrapped_rows_and_reset_clears_state() {
+    let mut state = TuiState::default();
+    state.push("abcdef ghijkl", TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    paint(&mut reader, &state, &mut viewport, 9, 6);
+    assert!(reader.rows.len() >= 2);
+    for _ in 0..10 {
+        assert!(reader.selection_key(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+            &mut viewport,
+        ));
+    }
+    assert_eq!(reader.copy().as_deref(), Some("abcdef ghi"));
+    assert!(reader.selection_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT),
+        &mut viewport,
+    ));
+    assert_eq!(reader.copy().as_deref(), Some("abcdef gh"));
+
+    reader.status("Copied".into());
+    assert!(reader.clear_selection());
+    assert!(reader.status.is_none());
+    reader.status("Copied".into());
+    reader.reset();
+    assert!(reader.cells.is_empty());
+    assert!(reader.cache.is_empty());
+    assert!(reader.streams.is_empty());
+    assert!(reader.status.is_none());
+}

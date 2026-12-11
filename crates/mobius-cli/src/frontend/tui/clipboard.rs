@@ -21,33 +21,58 @@ pub(super) type CopyResult = oneshot::Receiver<Result<(), String>>;
 /// In particular Linux clipboard ownership must survive an individual copy call.
 pub(super) fn copy_text(text: String) -> Result<CopyResult, String> {
     type Request = (String, oneshot::Sender<Result<(), String>>);
-    static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Request>> =
-        std::sync::OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
+    static WORKER: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<Request>>> =
+        std::sync::Mutex::new(None);
+    let mut guard = WORKER
+        .lock()
+        .map_err(|error| format!("clipboard copy worker lock poisoned: {error}"))?;
+    if guard.is_none() {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Request>(1);
-        std::thread::spawn(move || {
-            let mut clipboard = None;
-            for (text, reply) in rx {
-                let result = (|| {
-                    if clipboard.is_none() {
-                        clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
-                    }
-                    clipboard
-                        .as_mut()
-                        .ok_or("clipboard unavailable")?
-                        .set_text(text)
-                        .map_err(|e| e.to_string())
-                })();
-                let _discarded = reply.send(result);
-            }
-        });
-        tx
-    });
+        std::thread::Builder::new()
+            .name("mobius-clipboard-copy".into())
+            .spawn(move || {
+                let mut clipboard = None;
+                for (text, reply) in rx {
+                    let result = copy_with_handle(&mut clipboard, text);
+                    let _discarded = reply.send(result);
+                }
+            })
+            .map_err(|error| format!("could not start clipboard copy worker: {error}"))?;
+        *guard = Some(tx);
+    }
     let (tx, rx) = oneshot::channel();
-    worker
-        .try_send((text, tx))
-        .map_err(|_busy| "clipboard copy is busy".to_owned())?;
+    let send_result = guard
+        .as_ref()
+        .ok_or_else(|| "clipboard copy worker unavailable".to_owned())?
+        .try_send((text, tx));
+    if let Err(error) = send_result {
+        return match error {
+            std::sync::mpsc::TrySendError::Full(_) => Err("clipboard copy is busy".to_owned()),
+            std::sync::mpsc::TrySendError::Disconnected(_) => {
+                *guard = None;
+                Err("clipboard copy worker stopped".to_owned())
+            }
+        };
+    }
+    drop(guard);
     Ok(rx)
+}
+
+fn copy_with_handle(
+    clipboard: &mut Option<arboard::Clipboard>,
+    text: String,
+) -> Result<(), String> {
+    let handle = match clipboard {
+        Some(handle) => handle,
+        None => clipboard.insert(
+            arboard::Clipboard::new().map_err(|error| format!("clipboard unavailable: {error}"))?,
+        ),
+    };
+    if let Err(error) = handle.set_text(text) {
+        *clipboard = None;
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// OSC 52 is an unacknowledged request, not proof that the host clipboard changed.
