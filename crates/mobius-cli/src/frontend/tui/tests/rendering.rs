@@ -180,8 +180,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .draw(|frame| view::render_overlay(frame, actual, frame.area()))
             .expect("actual preview draw");
 
-        let area =
-            crate::frontend::dashboard::centered_area(Rect::new(0, 0, width, height), 92, 88);
+        let area = crate::frontend::popup::centered_area(Rect::new(0, 0, width, height), 92, 88);
         let inner = Block::bordered().inner(area);
         let PreviewContent::Snapshot(snapshot) = &mut preview.content else {
             panic!("expected historical snapshot");
