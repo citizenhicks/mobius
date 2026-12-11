@@ -1,6 +1,7 @@
 //! Minimal state-driven möbius terminal frontend.
 
 mod attention;
+mod background_commands;
 mod cards;
 mod clipboard;
 mod diff;
@@ -272,6 +273,17 @@ struct PreviewState {
 }
 
 impl PreviewState {
+    fn background_commands() -> Self {
+        let mut viewport = Viewport::default();
+        viewport.top();
+        Self {
+            title: "Background commands".into(),
+            subtitle: String::new(),
+            content: PreviewContent::BackgroundCommands,
+            viewport,
+        }
+    }
+
     fn diff(title: &str, text: &str) -> Self {
         Self {
             title: bounded_title(title),
@@ -301,6 +313,7 @@ impl PreviewState {
 }
 
 enum PreviewContent {
+    BackgroundCommands,
     Diff(Box<diff::DiffBrowser>),
     Snapshot(Box<SnapshotPreview>),
 }
@@ -698,12 +711,6 @@ impl TuiState {
     fn apply_block(&mut self, rendered: RenderedBlock) {
         let capability = Arc::<str>::from(rendered.capability);
         let mut block = rendered.block;
-        if let Some(id) = block.id.take_if(|id| {
-            mobius::middleware::messages::is_background_command_block(&capability, id)
-        }) {
-            self.upsert_background_command(id, &block.text);
-            return;
-        }
         let title = bounded_title(&std::mem::take(&mut block.title));
         let mut text = bounded_terminal_text(&super::block_text(&block), MAX_ENTRY_BYTES);
         let detail = (block.state == FrontendBlockState::Pending

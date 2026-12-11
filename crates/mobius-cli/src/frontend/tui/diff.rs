@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::{Viewport, terminal_text, view};
 use crate::frontend::theme::{Role, current};
@@ -275,15 +275,13 @@ impl DiffBrowser {
 
     pub(super) fn render(&mut self, frame: &mut Frame, area: Rect, title: &str) {
         let theme = current();
-        frame.render_widget(Clear, area);
         let block = Block::default()
             .style(theme.style(Role::Canvas))
             .borders(Borders::ALL)
             .title(terminal_text(title).replace('\t', "    "))
             .title_bottom(" Tab panes · ↑↓/jk move · [] hunks · Esc close ")
             .border_style(theme.style(Role::Border));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let inner = crate::frontend::popup::render(frame, area, block);
         if self.files.is_empty() {
             frame.render_widget(Paragraph::new("No changes."), inner);
             return;

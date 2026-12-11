@@ -179,6 +179,73 @@ fn stale_session_opened_does_not_reload_or_settle_new_creation() {
     );
 }
 
+#[test]
+fn session_snapshot_restores_command_rows_and_clears_retired_jobs() {
+    use crate::frontend::catalog::background_jobs;
+    use mobius::backend::sandbox;
+    use mobius::protocol::{
+        FrontendActionListItem, FrontendListItemState, FrontendSlot, FrontendWidget,
+        FrontendWidgetContent,
+    };
+    use mobius_gateway::wire::SessionWidget;
+
+    let gateway = crate::frontend::fixtures::ready(vec![crate::frontend::fixtures::bot("bot-a")]);
+    let mut session = session_payload("first");
+    let mut state = TuiState::default();
+    let item = Arc::new(FrontendWidget {
+        count: Some(1),
+        content: Some(FrontendWidgetContent::ActionList {
+            title: "Commands".into(),
+            actions: vec![],
+            items: vec![FrontendActionListItem {
+                id: "command-id".into(),
+                text: "build".into(),
+                outcome: None,
+                state: FrontendListItemState::InProgress,
+                actions: vec![],
+            }],
+        }),
+        ..FrontendWidget::new(
+            sandbox::RUNNING_COMMANDS_WIDGET,
+            FrontendSlot::ComposerFooter,
+            "commands",
+        )
+    });
+    state.widgets.push(("lookalike".into(), Arc::clone(&item)));
+    session.widgets.push(SessionWidget {
+        capability: sandbox::MANIFEST.id.into(),
+        item,
+    });
+
+    sync_session(&mut state, &mut session, &gateway).expect("open");
+    let jobs = background_jobs(&state.widgets);
+    assert_eq!(jobs.running, 1);
+    assert_eq!(jobs.items[0].id.as_ref(), "command-id");
+
+    let replacement = Arc::make_mut(&mut session.widgets[0].item);
+    replacement.count = Some(0);
+    let Some(FrontendWidgetContent::ActionList { items, .. }) = &mut replacement.content else {
+        panic!("command list")
+    };
+    items[0].state = FrontendListItemState::Completed;
+    sync_session(&mut state, &mut session, &gateway).expect("replace");
+    let jobs = background_jobs(&state.widgets);
+    assert_eq!(jobs.running, 0);
+    assert_eq!(jobs.items[0].state, FrontendListItemState::Completed);
+
+    session.widgets.clear();
+    sync_session(&mut state, &mut session, &gateway).expect("refresh");
+    let jobs = background_jobs(&state.widgets);
+    assert_eq!(jobs.running, 0);
+    assert!(jobs.items.is_empty());
+    assert!(
+        state
+            .widgets
+            .iter()
+            .any(|(owner, _)| owner.as_ref() == "lookalike")
+    );
+}
+
 fn session_payload(session_id: &str) -> SessionReadyPayload {
     SessionReadyPayload {
         active_turn_ids: Vec::new(),

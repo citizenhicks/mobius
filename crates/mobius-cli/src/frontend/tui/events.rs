@@ -6,6 +6,7 @@ use super::{
 };
 use crate::frontend::terminal::terminal_text;
 use crate::frontend::terminal::{bounded_terminal_text, truncate_display_text};
+use mobius::middleware::messages;
 use mobius::protocol::{
     ErrorKind, EventMsg, FrontendBlockFormat, FrontendEvent, FrontendPreviewUpdate, FrontendTone,
     MessageAuthor, MessageEvent, ModelStepCompletedEvent, ModelStepContentPhase, ModelStepOutcome,
@@ -111,11 +112,6 @@ impl TuiState {
     }
 
     fn handle_message(&mut self, message: MessageEvent, submission_id: Option<Arc<str>>) {
-        if let Some(id) = mobius::middleware::messages::background_command_block_id(&message.author)
-        {
-            self.upsert_background_command(id, &message.text);
-            return;
-        }
         let (mut text, tone, submission_id) = match message.author {
             MessageAuthor::User => {
                 let text = if message.text.is_empty() {
@@ -165,18 +161,6 @@ impl TuiState {
         } else {
             self.push(text, tone);
         }
-    }
-
-    pub(super) fn upsert_background_command(&mut self, value: String, text: &str) {
-        self.upsert_text(
-            BlockKey {
-                capability: mobius::middleware::messages::MANIFEST.id.into(),
-                value,
-            },
-            text,
-            TranscriptTone::BackgroundCommand,
-            false,
-        );
     }
 
     fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone, pending: bool) {
@@ -326,7 +310,9 @@ pub(super) fn handle_gateway_event(
         for op in transcript {
             match op {
                 TranscriptOp::Item { item } => {
-                    let item = Arc::unwrap_or_clone(item);
+                    let Some(item) = chat_item(item) else {
+                        continue;
+                    };
                     match item.content {
                         TranscriptItemContent::Block {
                             capability, block, ..
@@ -421,7 +407,21 @@ fn apply_preview(state: &mut TuiState, preview: RenderedPreview, requested: bool
         ..
     } = preview;
     let mut replay = TuiState::default();
-    replay.apply_page(transcript);
+    for item in transcript.items {
+        if let Some((value, text)) = background_notice(&item.content) {
+            replay.upsert_text(
+                BlockKey {
+                    capability: messages::MANIFEST.id.into(),
+                    value,
+                },
+                text,
+                TranscriptTone::BackgroundCommand,
+                false,
+            );
+        } else {
+            replay.apply_item(Arc::unwrap_or_clone(item));
+        }
+    }
 
     match update {
         FrontendPreviewUpdate::Replace if !requested => {
@@ -487,7 +487,9 @@ fn apply_preview(state: &mut TuiState, preview: RenderedPreview, requested: bool
 pub(super) fn handle_gateway_history(state: &mut TuiState, page: TranscriptPage, evict: Evict) {
     let reasoning_title = state.reasoning_title.take();
     let mut current = std::mem::take(&mut state.transcript);
-    state.apply_page(page);
+    for item in page.items.into_iter().filter_map(chat_item) {
+        state.apply_item(item);
+    }
     state.transcript.append(&mut current);
     state.trim_transcript(evict);
     if matches!(evict, Evict::Oldest) {
@@ -496,14 +498,31 @@ pub(super) fn handle_gateway_history(state: &mut TuiState, page: TranscriptPage,
     state.reasoning_title = reasoning_title;
 }
 
-impl TuiState {
-    /// Draws a gateway transcript page's items in order, ignoring its row grouping.
-    fn apply_page(&mut self, page: TranscriptPage) {
-        for item in page.items {
-            self.apply_item(Arc::unwrap_or_clone(item));
-        }
-    }
+/// In live chat the sandbox widget owns job status; only historical snapshots draw the notice.
+fn chat_item(item: Arc<TranscriptItem>) -> Option<TranscriptItem> {
+    background_notice(&item.content)
+        .is_none()
+        .then(|| Arc::unwrap_or_clone(item))
+}
 
+fn background_notice(content: &TranscriptItemContent) -> Option<(String, &str)> {
+    match content {
+        TranscriptItemContent::Message { message } => Some((
+            messages::background_command_block_id(&message.author)?,
+            &message.text,
+        )),
+        TranscriptItemContent::Block {
+            capability, block, ..
+        } => {
+            let id = block.id.as_ref()?;
+            messages::is_background_command_block(capability, id)
+                .then(|| (id.to_owned(), block.text.as_str()))
+        }
+        _ => None,
+    }
+}
+
+impl TuiState {
     fn apply_item(&mut self, item: TranscriptItem) {
         match item.content {
             TranscriptItemContent::Message { message } => {

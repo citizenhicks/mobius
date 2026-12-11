@@ -15,9 +15,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Padding, Paragraph};
 
-use super::{
-    BACKGROUND_COMMAND_LABEL, TranscriptEntry, TranscriptTone, Viewport, markdown, motion,
-};
+use super::{TranscriptEntry, TranscriptTone, Viewport, markdown, motion};
 use crate::frontend::catalog::UiAction;
 use crate::frontend::theme::{MESSAGE_INSET, Role, current};
 use mobius::protocol::{FrontendBlockFormat, FrontendBlockRole};
@@ -188,7 +186,6 @@ impl Cell {
         let tool = is_tool(entry.role);
         let base = current().style(match entry.tone {
             TranscriptTone::Reasoning => Role::Reasoning,
-            TranscriptTone::BackgroundCommand => Role::BackgroundCommand,
             TranscriptTone::Error => Role::Error,
             TranscriptTone::Warning => Role::Warning,
             _ if tool => Role::Neutral,
@@ -273,25 +270,7 @@ impl Cell {
         disclosure_row(Disclosure::Entry(self.id), Line::from(spans))
     }
 
-    fn foldable(&self) -> bool {
-        self.tool || self.tone == TranscriptTone::BackgroundCommand
-    }
-
     fn append_rows(&self, rows: &mut Vec<Arc<Row>>, area: Rect, expanded: bool) {
-        if self.tone == TranscriptTone::BackgroundCommand {
-            let arrow = if expanded { '▾' } else { '▸' };
-            rows.push(disclosure_row(
-                Disclosure::Entry(self.id),
-                Line::styled(
-                    format!("{arrow} {BACKGROUND_COMMAND_LABEL}"),
-                    current().style(Role::BackgroundCommand),
-                ),
-            ));
-            if expanded {
-                append_cell_rows(rows, self, area.width);
-            }
-            return;
-        }
         if self.tool && !expanded {
             rows.push(self.call_heading());
             return;
@@ -327,7 +306,6 @@ impl Cell {
             (true, TranscriptTone::Warning) => ("■ ", Role::Warning),
             (true, _) => ("■ ", Role::AccentStrong),
             (false, TranscriptTone::User) => ("› ", Role::Accent),
-            (false, TranscriptTone::BackgroundCommand) => ("  ", Role::BackgroundCommand),
             (false, TranscriptTone::Reasoning) => (
                 motion::thinking_marker(animated && self.pending),
                 Role::ThinkingSand,
@@ -836,7 +814,7 @@ impl Reader {
                 .take(end.0 + 1)
                 .skip(start.0)
             {
-                if cell.foldable() && !self.expanded.contains(&cell.id) {
+                if cell.tool && !self.expanded.contains(&cell.id) {
                     continue;
                 }
                 let from = if index == start.0 { start.1 } else { 0 };
@@ -868,8 +846,8 @@ impl Reader {
     pub(super) fn toggle_latest(&mut self) {
         let target = self
             .focused
-            .filter(|&id| self.cell(id).is_some_and(|cell| cell.foldable()))
-            .or_else(|| self.cells.iter().rev().find(|c| c.foldable()).map(|c| c.id));
+            .filter(|&id| self.cell(id).is_some_and(|cell| cell.tool))
+            .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
         if let Some(id) = target {
             self.clear_selection();
             toggle(&mut self.expanded, id);
@@ -1220,14 +1198,12 @@ impl Reader {
         let mut line = Line::from(spans).style(row.line.style);
         line.alignment = row.line.alignment;
         let paragraph = Paragraph::new(line);
-        let paragraph = match cell.map(|cell| cell.tone) {
-            Some(TranscriptTone::User) => paragraph
+        let paragraph = if cell.is_some_and(|cell| cell.tone == TranscriptTone::User) {
+            paragraph
                 .style(current().style(Role::UserMessage))
-                .block(Block::new().padding(Padding::horizontal(columns.map_or(0, |c| c.inset)))),
-            Some(TranscriptTone::BackgroundCommand) => {
-                paragraph.style(current().style(Role::BackgroundCommand))
-            }
-            _ => paragraph,
+                .block(Block::new().padding(Padding::horizontal(columns.map_or(0, |c| c.inset))))
+        } else {
+            paragraph
         };
         frame.render_widget(paragraph, target);
     }

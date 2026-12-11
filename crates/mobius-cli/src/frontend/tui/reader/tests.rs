@@ -518,59 +518,11 @@ fn folded_runs_report_status_and_open_one_call_without_reordering_the_chat() {
 }
 
 #[test]
-fn background_command_toggles_separately_from_its_tool_and_uses_a_non_agent_color() {
-    let mut state = TuiState::default();
-    state.push_titled("Bash", "tool details", TranscriptTone::Neutral);
-    state.transcript[0].role = Some(FrontendBlockRole::Tool);
-    let notice = "command finished\n**literal notice**";
-    state.push(notice, TranscriptTone::BackgroundCommand);
-    state.push("reply", TranscriptTone::Assistant);
-    let mut reader = Reader::default();
-    let mut viewport = Viewport::default();
-    let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
-    let mut draw = |reader: &mut Reader| {
-        terminal
-            .draw(|frame| {
-                reader.render(
-                    frame,
-                    frame.area(),
-                    &state.transcript,
-                    &mut viewport,
-                    Vec::new(),
-                    false,
-                );
-            })
-            .unwrap();
-        terminal.backend().buffer().clone()
-    };
-    let closed = draw(&mut reader);
-    assert_eq!(closed[(0, 1)].symbol(), "▸");
-    assert_eq!(reader.rows[1].line.to_string(), "▸ Background command");
-    assert_eq!(reader.rows.len(), 4);
-    assert_eq!(closed[(2, 1)].fg, current().color(Role::BackgroundCommand));
-    assert_ne!(closed[(2, 1)].fg, closed[(2, 3)].fg);
-    reader.toggle_latest();
-    let opened = draw(&mut reader);
-    assert_eq!(opened[(0, 0)].symbol(), "▸"); // The tool stays closed.
-    assert_eq!(opened[(0, 1)].symbol(), "▾");
-    assert_eq!(opened[(0, 2)].symbol(), " "); // No agent bullet on the body.
-    assert_eq!(opened[(2, 2)].fg, closed[(2, 1)].fg);
-    assert_eq!(reader.rows[3].line.to_string(), "**literal notice**");
-    let RowKind::Disclosure(heading) = reader.rows[1].kind else {
-        panic!("expected a heading")
-    };
-    reader.toggle_disclosure(heading);
-    assert_eq!(draw(&mut reader), closed);
-    assert_eq!(reader.copy().as_deref(), Some(notice));
-}
-
-#[test]
-fn selection_across_folded_tools_and_command_notices_copies_only_visible_entries() {
+fn selection_across_folded_tools_copies_only_visible_entries() {
     let mut state = TuiState::default();
     state.push("before", TranscriptTone::Assistant);
     state.push_titled("Read", "folded output", TranscriptTone::Neutral);
     state.transcript[1].role = Some(FrontendBlockRole::Tool);
-    state.push("hidden notice", TranscriptTone::BackgroundCommand);
     state.push("after", TranscriptTone::Assistant);
     let mut reader = Reader::default();
     paint(&mut reader, &state, &mut Viewport::default(), 40, 10);
@@ -581,7 +533,7 @@ fn selection_across_folded_tools_and_command_notices_copies_only_visible_entries
             offset: 0,
         },
         end: Anchor {
-            entry: reader.cells[3].id,
+            entry: reader.cells[2].id,
             offset: 5,
         },
         dragging: false,

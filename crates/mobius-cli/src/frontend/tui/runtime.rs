@@ -19,10 +19,8 @@ use super::clipboard::{
 };
 use super::events::{handle_gateway_event, handle_gateway_history};
 use super::input::UiAction;
-use super::view::render_preview;
 use super::{Evict, InputDraft, TranscriptTone, TuiState};
-use crate::frontend::catalog::{GatewayAction, UiCatalog};
-use crate::frontend::dashboard::render_capability_overlay;
+use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
 use crate::frontend::terminal::{Screen, TerminalGuard, next_input_batch};
 use crate::frontend::{FrontendExit, bots, extensions, gateway, setup};
@@ -79,7 +77,7 @@ fn captures_mouse(state: &TuiState) -> bool {
     state
         .preview
         .as_ref()
-        .is_none_or(|preview| matches!(preview.content, super::PreviewContent::Diff(_)))
+        .is_none_or(|preview| !matches!(preview.content, super::PreviewContent::Snapshot(_)))
 }
 
 async fn restore_opening(
@@ -851,14 +849,7 @@ fn draw_if_dirty(
 
 fn draw(terminal: &mut Screen, state: &mut TuiState, catalog: &UiCatalog) -> Result<()> {
     io::stdout().sync_update(|_| -> Result<()> {
-        terminal.draw(|frame| {
-            super::view::render(frame, state, catalog);
-            if let Some(preview) = state.preview.as_mut() {
-                render_preview(frame, preview);
-            } else if let Some(overlay) = state.capability_overlay.as_mut() {
-                render_capability_overlay(frame, overlay);
-            }
-        })?;
+        terminal.draw(|frame| super::view::render(frame, state, catalog))?;
         Ok(())
     })??;
     Ok(())
@@ -1597,6 +1588,7 @@ fn sync_session(
     gateway: &ReadyPayload,
 ) -> Result<()> {
     sync_session_info(state, session, gateway)?;
+    sync_background_jobs(state, session);
     state.active_turns.clone_from(&session.active_turn_ids);
     state.approvals.clear();
     state.restore_draft();
@@ -1609,6 +1601,36 @@ fn sync_session(
         state.begin_approval(request);
     }
     Ok(())
+}
+
+/// The gateway snapshots command widgets; it never replays their past running states.
+fn sync_background_jobs(state: &mut TuiState, session: &SessionReadyPayload) {
+    let current = session
+        .widgets
+        .iter()
+        .find(|widget| is_background_jobs(&widget.capability, &widget.item));
+    let update = if let Some(widget) = current {
+        FrontendEvent::Widget {
+            capability: Arc::clone(&widget.capability),
+            item: Arc::clone(&widget.item),
+        }
+    } else if let Some((owner, widget)) = state
+        .widgets
+        .iter()
+        .find(|(owner, widget)| is_background_jobs(owner, widget))
+    {
+        FrontendEvent::RemoveWidget {
+            capability: Arc::clone(owner),
+            id: widget.id.to_string(),
+        }
+    } else {
+        return;
+    };
+    crate::frontend::dashboard::apply_widget_event(
+        update,
+        Some(&mut state.widgets),
+        state.capability_overlay.as_mut(),
+    );
 }
 
 fn refresh_session_info(

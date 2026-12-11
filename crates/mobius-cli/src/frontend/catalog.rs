@@ -2,7 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mobius::protocol::{FrontendContribution, FrontendWidget, Op, SessionFileReference};
+pub(super) use mobius::backend::sandbox::is_running_commands_widget as is_background_jobs;
+use mobius::protocol::{
+    FrontendActionListItem, FrontendContribution, FrontendWidget, FrontendWidgetContent, Op,
+    SessionFileReference,
+};
 use mobius::{Error, Result};
 use mobius_gateway::wire::GitDiffScope;
 
@@ -14,6 +18,29 @@ const WORKSPACE_REFERENCE_TRIGGER: char = '@';
 const MAX_MATCHES: usize = 8;
 
 pub(super) type KeyedWidgets = Vec<(Arc<str>, Arc<FrontendWidget>)>;
+
+/// The active count and ordered command rows from one session widget update.
+#[derive(Default)]
+pub(super) struct BackgroundJobs<'a> {
+    pub(super) running: usize,
+    pub(super) items: &'a [FrontendActionListItem],
+}
+
+pub(super) fn background_jobs(widgets: &[(Arc<str>, Arc<FrontendWidget>)]) -> BackgroundJobs<'_> {
+    widgets
+        .iter()
+        .find_map(|(owner, widget)| {
+            if !is_background_jobs(owner, widget) {
+                return None;
+            }
+            let FrontendWidgetContent::ActionList { items, .. } = widget.content.as_ref()?;
+            Some(BackgroundJobs {
+                running: widget.count?,
+                items,
+            })
+        })
+        .unwrap_or_default()
+}
 
 pub(crate) struct UiCatalog {
     commands: Vec<UiCommand>,

@@ -177,7 +177,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         let mut actual_terminal =
             Terminal::new(TestBackend::new(width, height)).expect("actual preview terminal");
         actual_terminal
-            .draw(|frame| view::render_preview(frame, actual_preview))
+            .draw(|frame| view::render_overlay(frame, actual, frame.area()))
             .expect("actual preview draw");
 
         let area =
@@ -214,6 +214,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .expect("reference preview draw");
 
         assert_cells(&actual_terminal, &reference_terminal, inner, label);
+        let actual_preview = actual.preview.as_ref().expect("actual preview");
         assert_eq!(
             actual_preview.viewport.content_height, preview.viewport.content_height,
             "preview content height mismatch, {label}"

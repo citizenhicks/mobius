@@ -9,7 +9,7 @@ use mobius_gateway::wire::{DailyUsage, ProfileSnapshot, SessionActivityState};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, HighlightSpacing, List, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListState, Paragraph, Wrap};
 
 use super::state::{
     ActionInput, CapabilityOverlay, DashboardFocus, DashboardState, ordered_sessions,
@@ -68,11 +68,8 @@ pub(in crate::frontend) fn render_capability_overlay(
     frame: &mut ratatui::Frame<'_>,
     overlay: &mut CapabilityOverlay,
 ) {
-    let area = centered_area(frame.area(), 86, 82);
-    frame.render_widget(Clear, area);
-    let outer = panel(&overlay.title, true);
-    let inner = outer.inner(area);
-    frame.render_widget(outer, area);
+    let area = crate::frontend::popup::centered_area(frame.area(), 86, 82);
+    let inner = crate::frontend::popup::render(frame, area, panel(&overlay.title, true));
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
     let footer_text = if let Some(input) = overlay.input.as_ref() {
         render_action_input(frame, body, input);
@@ -128,16 +125,6 @@ pub(super) fn render_action_input(frame: &mut ratatui::Frame<'_>, area: Rect, in
             .wrap(Wrap { trim: false }),
         area,
     );
-}
-
-pub(in crate::frontend) fn centered_area(area: Rect, width: u16, height: u16) -> Rect {
-    let [vertical] = Layout::vertical([Constraint::Percentage(height)])
-        .flex(ratatui::layout::Flex::Center)
-        .areas(area);
-    let [center] = Layout::horizontal([Constraint::Percentage(width)])
-        .flex(ratatui::layout::Flex::Center)
-        .areas(vertical);
-    center
 }
 
 pub(super) fn render_navigation_widgets(

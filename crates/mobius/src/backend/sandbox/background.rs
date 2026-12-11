@@ -24,12 +24,16 @@ use crate::{Error, Result};
 /// Session footer widget reporting the sandbox's active commands.
 pub const RUNNING_COMMANDS_WIDGET: &str = "running-commands";
 
+/// Identifies this sandbox's command list, not another capability's widget with the same ID.
+pub fn is_running_commands_widget(capability: &str, widget: &FrontendWidget) -> bool {
+    capability == super::MANIFEST.id && widget.id.as_ref() == RUNNING_COMMANDS_WIDGET
+}
+
 const MAX_POLL_OUTPUT_BYTES: usize = 6_000;
 const MAX_ERROR_BYTES: usize = 512;
 const MAX_NOTICE_COMMAND_BYTES: usize = 200;
 const HELD: u8 = 1;
 const FINISHED: u8 = 2;
-const FAILED: u8 = 4;
 const MAX_RECENT_RESULTS: usize = 8;
 const USER_STOP: u8 = 8;
 pub(super) const STOP_COMMAND: &str = "stop_command";
@@ -270,31 +274,33 @@ impl BackgroundCommands {
             let listener = Arc::clone(listener);
             let id = Arc::clone(&id);
             // Aborts and panics must dismiss the pill just like a normal exit.
-            DropGuard::new(Arc::clone(&state), move |state| {
-                let previous = state.fetch_or(FINISHED, Ordering::Relaxed);
-                if previous & (USER_STOP | HELD | FINISHED) == (USER_STOP | HELD) {
-                    let text = super::text::DEFINITION
-                        .background_command_stopped
-                        .replace("{id}", &id);
-                    (listener.notice)(&id, text);
-                }
-                let outcome = if previous & FAILED != 0 || std::thread::panicking() {
-                    FrontendListItemState::Failed
-                } else if previous & FINISHED != 0 {
-                    FrontendListItemState::Completed
-                } else {
-                    FrontendListItemState::Interrupted
-                };
-                if let Err(error) = listener.finished(&id, outcome) {
-                    tracing::warn!(%error, "command result could not be displayed");
-                }
-            })
+            let state = Arc::clone(&state);
+            DropGuard::new(
+                None,
+                move |result: Option<(FrontendListItemState, String)>| {
+                    let previous = state.fetch_or(FINISHED, Ordering::Relaxed);
+                    if previous & (USER_STOP | HELD | FINISHED) == (USER_STOP | HELD) {
+                        let text = super::text::DEFINITION
+                            .background_command_stopped
+                            .replace("{id}", &id);
+                        (listener.notice)(&id, text);
+                    }
+                    let (status, detail) = match result {
+                        Some((status, detail)) => (status, Some(detail)),
+                        None if std::thread::panicking() => (FrontendListItemState::Failed, None),
+                        None => (FrontendListItemState::Interrupted, None),
+                    };
+                    if let Err(error) = listener.finished(&id, status, detail) {
+                        tracing::warn!(%error, "command result could not be displayed");
+                    }
+                },
+            )
         });
         let notice = listener
             .as_ref()
             .map(|listener| Arc::clone(&listener.notice));
         let task = tokio::spawn(async move {
-            let _activity = activity;
+            let mut activity = activity;
             let result = backend
                 .execute(
                     &command,
@@ -305,16 +311,15 @@ impl BackgroundCommands {
                 )
                 .await;
             // One atomic handoff chooses either a final poll result or a later completion notice.
-            let outcome = if result.as_ref().is_ok_and(|output| output.exit_code == 0) {
-                FINISHED
-            } else {
-                FINISHED | FAILED
-            };
-            let held = task_state.fetch_or(outcome, Ordering::Relaxed) & HELD != 0;
-            if let Some(listener) = notice
-                && held
-            {
-                listener(&task_id, completion_notice(&task_id, &command, &result));
+            let held = task_state.fetch_or(FINISHED, Ordering::Relaxed) & HELD != 0;
+            if let Some(activity) = &mut activity {
+                let (status, detail) = command_outcome(&result);
+                if let Some(listener) = notice
+                    && held
+                {
+                    listener(&task_id, completion_notice(&task_id, &command, &detail));
+                }
+                **activity = Some((status, detail));
             }
             if finished.send(()).is_err() {
                 tracing::trace!("background command finished after its initial wait ended");
@@ -535,13 +540,19 @@ impl SessionListener {
         self.publish(rows)
     }
 
-    fn finished(&self, id: &str, outcome: FrontendListItemState) -> Result<()> {
+    fn finished(
+        &self,
+        id: &str,
+        status: FrontendListItemState,
+        detail: Option<String>,
+    ) -> Result<()> {
         let mut rows = self.rows.lock().map_err(state_error)?;
         let Some(index) = rows.iter().position(|row| row.id.as_ref() == id) else {
             return Ok(()); // A fast foreground command was never displayed.
         };
         let mut row = rows.remove(index);
-        row.state = outcome;
+        row.state = status;
+        row.outcome = detail;
         row.actions.clear();
         let active = rows.partition_point(|row| row.state == FrontendListItemState::InProgress);
         rows.insert(active, row);
@@ -577,24 +588,37 @@ impl SessionListener {
     }
 }
 
-fn completion_notice(id: &str, command: &str, result: &Result<CommandOutput>) -> String {
+fn command_outcome(result: &Result<CommandOutput>) -> (FrontendListItemState, String) {
     let text = &super::text::DEFINITION;
-    let outcome = match result {
-        Ok(output) => text
-            .background_command_exited
-            .replace("{exit_code}", &output.exit_code.to_string()),
-        Err(error) => text.background_command_failed.replace(
-            "{error}",
-            crate::truncate_utf8(&error.to_string(), MAX_ERROR_BYTES),
+    match result {
+        Ok(output) => (
+            if output.exit_code == 0 {
+                FrontendListItemState::Completed
+            } else {
+                FrontendListItemState::Failed
+            },
+            text.background_command_exited
+                .replace("{exit_code}", &output.exit_code.to_string()),
         ),
-    };
-    text.background_command_notice
+        Err(error) => (
+            FrontendListItemState::Failed,
+            text.background_command_failed.replace(
+                "{error}",
+                crate::truncate_utf8(&error.to_string(), MAX_ERROR_BYTES),
+            ),
+        ),
+    }
+}
+
+fn completion_notice(id: &str, command: &str, outcome: &str) -> String {
+    super::text::DEFINITION
+        .background_command_notice
         .replace("{id}", id)
         .replace(
             "{command}",
             crate::truncate_utf8(command, MAX_NOTICE_COMMAND_BYTES),
         )
-        .replace("{outcome}", &outcome)
+        .replace("{outcome}", outcome)
 }
 
 fn take_output(output: &Arc<Mutex<BufferedOutput>>) -> Result<TakenOutput> {

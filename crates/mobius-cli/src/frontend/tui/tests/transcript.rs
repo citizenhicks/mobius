@@ -35,58 +35,67 @@ fn source_notice(source_id: &str) -> (MessageEvent, RenderedBlock) {
     )
 }
 
+fn block_item(mut item: TranscriptItem, rendered: RenderedBlock) -> Arc<TranscriptItem> {
+    let id = rendered.block.id.as_deref().expect("stable block ID");
+    item.id = format!("block:{}:{id}", rendered.capability).into();
+    item.content = TranscriptItemContent::Block {
+        capability: rendered.capability.into(),
+        block: rendered.block,
+        group_title: None,
+    };
+    Arc::new(item)
+}
+
 #[test]
-fn background_command_notice_is_one_sanitized_row_across_history_and_live_blocks() {
+fn background_command_notices_are_snapshot_only_on_replay_and_live_arrival() {
     let (message, rendered) = source_notice("background-command");
     let mut page = message_page(&[""]);
     let item = Arc::make_mut(&mut page.items[0]);
     item.content = TranscriptItemContent::Message {
         message: message.clone(),
     };
-    let mut live = item.clone();
-    let id = rendered.block.id.as_deref().expect("stable block ID");
-    live.id = format!("block:{}:{id}", rendered.capability).into();
-    live.content = TranscriptItemContent::Block {
-        capability: rendered.capability.into(),
-        block: rendered.block,
-        group_title: None,
-    };
-    let live = Arc::new(live);
-    for history in [None, Some(page)] {
-        let mut state = state();
-        let serial = history.map(|page| {
-            events::handle_gateway_history(&mut state, page, Evict::Oldest);
-            state.transcript.front().expect("raw history notice").serial
-        });
-        events::handle_gateway_event(
-            &mut state,
-            recorded(EventMsg::Message(message.clone()), None),
-            vec![mobius_gateway::wire::TranscriptOp::Item {
-                item: Arc::clone(&live),
-            }],
-            true,
-        );
+    let live = block_item(item.clone(), rendered);
+    page.items.push(Arc::clone(&live));
+    let mut state = state();
+    events::handle_gateway_history(&mut state, page.clone(), Evict::Oldest);
+    events::handle_gateway_event(
+        &mut state,
+        recorded(EventMsg::Message(message), None),
+        vec![mobius_gateway::wire::TranscriptOp::Item { item: live }],
+        true,
+    );
+    assert!(state.transcript.is_empty());
+    assert!(state.block_items.is_empty());
 
-        assert_eq!(state.transcript.len(), 1);
-        let entry = &state.transcript[0];
-        if let Some(serial) = serial {
-            assert_eq!(entry.serial, serial);
-        }
-        assert_eq!(entry.tone, TranscriptTone::BackgroundCommand);
-        assert_eq!(entry.text, "Background command `make`\nexited 7.");
-        assert_eq!(entry.title, None);
-        assert_eq!(entry.role, None);
-    }
+    let mut record = preview_record("saved", "p1", FrontendPreviewUpdate::Replace, &[], None);
+    record.preview = Some(page);
+    state.preview_request_id = Some("preview-request".into());
+    gateway_event(&mut state, record, true);
+    let entries = &snapshot(&state).transcript;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].tone, TranscriptTone::BackgroundCommand);
+    assert_eq!(entries[0].text, "Background command `make`\nexited 7.");
 }
 
 #[test]
 fn background_command_label_is_not_inferred_from_text_handle_or_foreign_block_id() {
     let mut state = state();
-    let (_, ordinary) = source_notice("background-command:external");
+    let (message, ordinary) = source_notice("background-command:external");
     let (_, mut foreign) = source_notice("background-command");
     foreign.capability = "other".into();
-    state.apply_block(ordinary);
-    state.apply_block(foreign);
+    let mut page = message_page(&[""]);
+    let template = Arc::unwrap_or_clone(page.items.pop().unwrap());
+    events::handle_gateway_event(
+        &mut state,
+        recorded(EventMsg::Message(message), None),
+        [ordinary, foreign]
+            .into_iter()
+            .map(|block| mobius_gateway::wire::TranscriptOp::Item {
+                item: block_item(template.clone(), block),
+            })
+            .collect(),
+        true,
+    );
 
     assert_eq!(state.transcript.len(), 2);
     for entry in &state.transcript {

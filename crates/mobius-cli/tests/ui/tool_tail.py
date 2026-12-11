@@ -128,9 +128,15 @@ def main(root, binaries):
                 assert upstream.used_tool, "Provider did not emit the foreground bash call"
                 assert not (project / "output-emitted").exists(), "Late output preceded call closure"
                 assert_no_tail(before)
+                ui.key("C-g")
+                ui.wait("Background commands")
+                ui.wait("Running · ")
                 (project / "release-output").touch()
                 wait_for_marker(project / "output-emitted")
                 ui.trace.append({"observed": "output-emitted filesystem marker"})
+                ui.wait("Completed · ")
+                ui.wait("exited with code 0")
+                ui.key("Escape")
                 ui.wait(DRAINED)
                 after = ui.wait("/ commands")
                 assert_no_tail(after)
