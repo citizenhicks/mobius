@@ -19,6 +19,24 @@ fn gateway_history_prepends_earlier_messages() {
 }
 
 #[test]
+fn historical_background_notice_is_labeled_and_fully_visible() {
+    let mut state = state();
+    state.push(
+        "command finished\n**literal notice**",
+        TranscriptTone::BackgroundCommand,
+    );
+    let lines = view::transcript_lines(state.transcript.iter_mut(), 80);
+    assert_eq!(
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "Background command",
+            "command finished",
+            "**literal notice**"
+        ]
+    );
+}
+
+#[test]
 fn transcript_text_strips_terminal_control_characters() {
     let mut state = state();
     state.push("unsafe \u{1b}[31mred\u{1b}[0m", TranscriptTone::Warning);
@@ -116,7 +134,12 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .draw(|frame| view::render(frame, actual, catalog))
             .expect("actual draw");
 
-        let area = Rect::new(0, 0, width, height - 5);
+        let area = Rect::new(
+            0,
+            0,
+            width,
+            actual.transcript_viewport.page_height().try_into().unwrap(),
+        );
         // Rebuild every cached entry without discarding the logical reading position.
         reference.reader.invalidate_layouts();
         let mut reference_terminal =
@@ -154,11 +177,10 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         let mut actual_terminal =
             Terminal::new(TestBackend::new(width, height)).expect("actual preview terminal");
         actual_terminal
-            .draw(|frame| view::render_preview(frame, actual_preview))
+            .draw(|frame| view::render_overlay(frame, actual, frame.area()))
             .expect("actual preview draw");
 
-        let area =
-            crate::frontend::dashboard::centered_area(Rect::new(0, 0, width, height), 92, 88);
+        let area = crate::frontend::popup::centered_area(Rect::new(0, 0, width, height), 92, 88);
         let inner = Block::bordered().inner(area);
         let PreviewContent::Snapshot(snapshot) = &mut preview.content else {
             panic!("expected historical snapshot");
@@ -191,6 +213,7 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
             .expect("reference preview draw");
 
         assert_cells(&actual_terminal, &reference_terminal, inner, label);
+        let actual_preview = actual.preview.as_ref().expect("actual preview");
         assert_eq!(
             actual_preview.viewport.content_height, preview.viewport.content_height,
             "preview content height mismatch, {label}"

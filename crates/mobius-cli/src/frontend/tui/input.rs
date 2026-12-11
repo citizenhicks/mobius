@@ -4,10 +4,11 @@ use ratatui::crossterm::event::{
 
 use super::references::{ReferenceToken, active_reference_token, replace_reference_token};
 use super::view::widget_status;
-use super::{PreviewContent, PreviewState, TranscriptTone, TuiState};
+use super::{PreviewContent, PreviewState, TranscriptTone, TuiState, background_commands};
 pub(super) use crate::frontend::catalog::UiAction;
 use crate::frontend::catalog::{
     CommandAction, CommandContext, GatewayAction, KeyedWidgets, MenuItem, UiCatalog,
+    background_jobs,
 };
 use crate::frontend::dashboard::{OverlayKey, insert_overlay_input, overlay_key};
 use crate::frontend::terminal::terminal_text;
@@ -92,6 +93,12 @@ impl TuiState {
         }
         if self.picker.is_some() {
             return self.handle_picker_key(key);
+        }
+        if background_commands::toggle_key(key) {
+            if key.kind == KeyEventKind::Press && !background_jobs(&self.widgets).items.is_empty() {
+                self.preview = Some(PreviewState::background_commands());
+            }
+            return UiAction::None;
         }
         if let Some(action) = self.handle_transcript_scroll_key(key.code) {
             return action;
@@ -485,21 +492,28 @@ impl TuiState {
         let Some(preview) = self.preview.as_mut() else {
             return UiAction::None;
         };
-        let snapshot = match &mut preview.content {
+        match &mut preview.content {
+            PreviewContent::BackgroundCommands => {
+                if background_commands::toggle_key(key) && key.kind == KeyEventKind::Press {
+                    self.preview = None;
+                    return UiAction::None;
+                }
+            }
             PreviewContent::Diff(browser) => {
                 browser.handle_key(key);
                 return UiAction::None;
             }
-            PreviewContent::Snapshot(snapshot) => snapshot,
-        };
-        if key.kind == KeyEventKind::Press
-            && matches!(key.code, KeyCode::Char('o' | 'O'))
-            && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
-        {
-            return snapshot
-                .next
-                .clone() // rules-allow: the preview keeps offering the next page until the gateway replaces it
-                .map_or(UiAction::None, UiAction::submit);
+            PreviewContent::Snapshot(snapshot)
+                if key.kind == KeyEventKind::Press
+                    && matches!(key.code, KeyCode::Char('o' | 'O'))
+                    && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+            {
+                return snapshot
+                    .next
+                    .clone() // rules-allow: the preview keeps offering the next page until the gateway replaces it
+                    .map_or(UiAction::None, UiAction::submit);
+            }
+            PreviewContent::Snapshot(_) => {}
         }
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {

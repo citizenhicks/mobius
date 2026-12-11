@@ -1,6 +1,10 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{HighlightSpacing, List, ListItem};
+use two_face::theme::EmbeddedThemeName;
+
+/// Inset in terminal cells for user messages and the composer, on either axis.
+pub(crate) const MESSAGE_INSET: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -12,6 +16,7 @@ pub(crate) enum Role {
     Accent,
     AccentStrong,
     Info,
+    BackgroundCommand,
     Warm,
     Reasoning,
     ThinkingSand,
@@ -25,6 +30,7 @@ pub(crate) enum Role {
 
 #[derive(Debug)]
 pub(crate) struct Theme {
+    pub(super) syntax_theme: EmbeddedThemeName,
     surface: Color,
     foreground: Color,
     muted: Color,
@@ -43,6 +49,7 @@ pub(crate) struct Theme {
 }
 
 const NORD: Theme = Theme {
+    syntax_theme: EmbeddedThemeName::Nord,
     surface: Color::Rgb(59, 66, 82),
     foreground: Color::Rgb(216, 222, 233),
     muted: Color::Rgb(118, 131, 154),
@@ -72,7 +79,7 @@ impl Theme {
             Role::Border => self.border,
             Role::Accent => self.accent,
             Role::AccentStrong | Role::Selection => self.accent_strong,
-            Role::Info => self.info,
+            Role::Info | Role::BackgroundCommand => self.info,
             Role::Warm => self.warm,
             Role::Reasoning => self.reasoning,
             Role::ThinkingSand => self.thinking_sand,

@@ -15,6 +15,7 @@ use mobius_gateway::wire::{
     TranscriptPage,
 };
 
+mod background_commands;
 mod composer;
 mod layout;
 mod preview;

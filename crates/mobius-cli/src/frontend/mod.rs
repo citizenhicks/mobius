@@ -17,6 +17,7 @@ mod fixtures;
 mod gateway;
 mod gateway_actions;
 mod headless;
+mod popup;
 mod reinitialize;
 mod response;
 pub(crate) use response::request;
