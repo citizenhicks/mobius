@@ -112,7 +112,7 @@ fn user_markdown_is_literal_for_display_and_partial_copy() {
 #[test]
 fn prompt_shade_fills_its_wrapped_rows_and_tools_stay_flush_and_secondary() {
     let mut state = TuiState::default();
-    state.push("› alpha beta gamma delta\n\nend", TranscriptTone::User);
+    state.push("› 0123456789AB\n\nend", TranscriptTone::User);
     state.push("reply", TranscriptTone::Assistant);
     state.push_titled("Read file", "contents", TranscriptTone::Neutral);
     state.transcript.back_mut().unwrap().role = Some(FrontendBlockRole::Tool);
@@ -132,20 +132,82 @@ fn prompt_shade_fills_its_wrapped_rows_and_tools_stay_flush_and_secondary() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let shade = current().style(Role::UserMessage).bg.unwrap();
-    for y in 0..4 {
+    for (y, expected) in [
+        "              ",
+        " › 0123456789 ",
+        "   AB         ",
+        "              ",
+        "   end        ",
+        "              ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = u16::try_from(y).unwrap();
+        let line: String = (0..14).map(|x| buffer[(x, y)].symbol()).collect();
+        assert_eq!(line, expected);
         for x in 0..14 {
             assert_eq!(buffer[(x, y)].bg, shade);
         }
     }
-    assert_eq!(buffer[(0, 0)].symbol(), "›");
-    assert_eq!(buffer[(0, 0)].fg, current().color(Role::Accent));
-    assert_eq!(buffer[(0, 5)].symbol(), "•");
-    assert_eq!(buffer[(0, 5)].fg, current().color(Role::Accent));
-    assert_ne!(buffer[(0, 5)].bg, shade);
-    assert_eq!(buffer[(0, 6)].symbol(), "▸");
-    assert_eq!(buffer[(0, 6)].fg, current().color(Role::AccentStrong));
-    assert_eq!(buffer[(2, 6)].fg, current().color(Role::Info));
-    assert_ne!(buffer[(2, 6)].fg, buffer[(2, 5)].fg);
+    assert_eq!(buffer[(1, 1)].fg, current().color(Role::Accent));
+    assert_eq!(buffer[(0, 7)].symbol(), "•");
+    assert_eq!(buffer[(0, 7)].fg, current().color(Role::Accent));
+    assert_ne!(buffer[(0, 7)].bg, shade);
+    assert_eq!(buffer[(0, 8)].symbol(), "▸");
+    assert_eq!(buffer[(0, 8)].fg, current().color(Role::AccentStrong));
+    assert_eq!(buffer[(2, 8)].fg, current().color(Role::Info));
+    assert_ne!(buffer[(2, 8)].fg, buffer[(2, 7)].fg);
+}
+
+#[test]
+fn mouse_drag_across_padded_wraps_reflows_the_pinned_prompt_on_resize() {
+    let mut state = TuiState::default();
+    state.push("› alpha 界 e\u{301}nd", TranscriptTone::User);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let screen = paint(&mut reader, &state, &mut viewport, 13, 6);
+    assert!(screen.contains(" › alpha 界"));
+    let event = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    // Press on the second column of 界. The source changes before the drag ends.
+    reader.mouse(
+        event(MouseEventKind::Down(MouseButton::Left), 10, 1),
+        &mut viewport,
+    );
+    state.transcript[0].text = "› replaced".into();
+    let screen = paint(&mut reader, &state, &mut viewport, 9, 6);
+    assert!(screen.contains("   界        e\u{301}nd   "));
+    reader.mouse(
+        event(MouseEventKind::Drag(MouseButton::Left), 3, 3),
+        &mut viewport,
+    );
+    let copied = reader.mouse(
+        event(MouseEventKind::Up(MouseButton::Left), 3, 3),
+        &mut viewport,
+    );
+    assert!(matches!(copied, Some(UiAction::CopyTranscript(s)) if s == "界 e\u{301}"));
+    assert_eq!(reader.at(0, 0, false).unwrap().offset, 0);
+    assert_eq!(
+        reader.at(8, 3, false).unwrap().offset,
+        "alpha 界 e\u{301}nd".len()
+    );
+    assert_eq!(reader.at(8, 4, true), reader.at(8, 3, false));
+}
+
+#[test]
+fn tiny_prompt_prioritizes_text_over_marker_and_padding() {
+    let mut state = TuiState::default();
+    state.push("› 界", TranscriptTone::User);
+    let mut reader = Reader::default();
+    let screen = paint(&mut reader, &state, &mut Viewport::default(), 2, 1);
+    assert_eq!(screen, "界 ");
+    assert_eq!(reader.rows.len(), 1);
+    assert_eq!(reader.at(1, 0, true).unwrap().offset, "界".len());
 }
 
 #[test]
@@ -254,7 +316,12 @@ fn shift_vertical_selection_skips_tool_disclosure() {
     paint(&mut reader, &state, &mut viewport, 40, 10);
     reader.toggle_latest();
     paint(&mut reader, &state, &mut viewport, 40, 10);
-    assert!(reader.rows.iter().any(|row| row.disclosure.is_some()));
+    assert!(
+        reader
+            .rows
+            .iter()
+            .any(|row| matches!(row.kind, RowKind::Disclosure(_)))
+    );
     for _ in 0..6 {
         assert!(reader.selection_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT),

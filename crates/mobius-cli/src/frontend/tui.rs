@@ -1,6 +1,7 @@
 //! Minimal state-driven möbius terminal frontend.
 
 mod attention;
+mod background_commands;
 mod cards;
 mod clipboard;
 mod diff;
@@ -45,6 +46,7 @@ const MAX_TOOL_DETAIL_BYTES: usize = 512;
 const MAX_TOOL_DETAIL_LINES: usize = 3;
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_TRANSCRIPT_ENTRIES: usize = 512;
+const BACKGROUND_COMMAND_LABEL: &str = "Background command";
 
 fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
@@ -55,6 +57,7 @@ enum TranscriptTone {
     Assistant,
     Reasoning,
     User,
+    BackgroundCommand,
     Neutral,
     Success,
     Warning,
@@ -270,6 +273,17 @@ struct PreviewState {
 }
 
 impl PreviewState {
+    fn background_commands() -> Self {
+        let mut viewport = Viewport::default();
+        viewport.top();
+        Self {
+            title: "Background commands".into(),
+            subtitle: String::new(),
+            content: PreviewContent::BackgroundCommands,
+            viewport,
+        }
+    }
+
     fn diff(title: &str, text: &str) -> Self {
         Self {
             title: bounded_title(title),
@@ -299,6 +313,7 @@ impl PreviewState {
 }
 
 enum PreviewContent {
+    BackgroundCommands,
     Diff(Box<diff::DiffBrowser>),
     Snapshot(Box<SnapshotPreview>),
 }

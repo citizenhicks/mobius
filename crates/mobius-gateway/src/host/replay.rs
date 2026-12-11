@@ -494,9 +494,7 @@ pub(crate) fn event_sequence(frame: &ServerFrame) -> Option<u64> {
 }
 
 pub(super) fn is_running_commands(widget: &crate::wire::SessionWidget) -> bool {
-    use mobius::backend::sandbox;
-    widget.capability.as_ref() == sandbox::MANIFEST.id
-        && widget.item.id.as_ref() == sandbox::RUNNING_COMMANDS_WIDGET
+    mobius::backend::sandbox::is_running_commands_widget(&widget.capability, &widget.item)
 }
 
 /// Counts published to every chat list. Command text stays in the session widget.

@@ -8,16 +8,17 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 
 use super::{
-    PreviewContent, PreviewState, RenderedTranscript, TranscriptEntry, TranscriptTone, TuiState,
-    attachment_label, cards, dither, highlight, markdown, motion,
+    BACKGROUND_COMMAND_LABEL, PreviewContent, RenderedTranscript, TranscriptEntry, TranscriptTone,
+    TuiState, attachment_label, background_commands, cards, dither, highlight, markdown, motion,
 };
-use crate::frontend::catalog::{MenuItem, UiCatalog};
-use crate::frontend::dashboard::centered_area;
+use crate::frontend::catalog::{MenuItem, UiCatalog, background_jobs, is_background_jobs};
+use crate::frontend::dashboard::render_capability_overlay;
+use crate::frontend::popup;
 use crate::frontend::terminal::{borrow_line, terminal_text};
-use crate::frontend::theme::{LOGO, Role, current};
+use crate::frontend::theme::{LOGO, MESSAGE_INSET, Role, current};
 use mobius::protocol::{
     ActiveMessageDelivery, FrontendBlockFormat, FrontendBlockRole, FrontendSlot, FrontendTone,
     FrontendWidget,
@@ -75,20 +76,22 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
             u16::try_from(length.clamp(1, MAX_MENU_ROWS)).unwrap_or(0)
         });
     let (input, cursor_end) = marked_input(state);
-    let inner_width = frame.area().width.saturating_sub(2).max(1);
-    let input_rows = Paragraph::new(input.as_str())
-        .wrap(Wrap { trim: false })
-        .line_count(inner_width);
     let max_composer_height = frame
         .area()
         .height
         .saturating_sub(menu_height.saturating_add(3))
         .max(3);
-    let composer_height = u16::try_from(input_rows)
+    let budget = Rect::new(0, 0, frame.area().width, max_composer_height);
+    let block = composer_block(state, budget);
+    let inner = block.inner(budget);
+    let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner.width);
+    let input = Paragraph::new(input)
+        .style(theme.style(Role::Text))
+        .wrap(Wrap { trim: false });
+    let content_height = u16::try_from(input.line_count(inner.width.max(1)))
         .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .clamp(3, max_composer_height);
-    let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner_width);
+        .min(inner.height);
+    let composer_height = max_composer_height - inner.height + content_height;
     let [
         transcript_area,
         menu_area,
@@ -122,27 +125,33 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         Paragraph::new(composer_header_line(state, header_area.width)),
         header_area,
     );
-    frame.render_widget(
-        Paragraph::new(input)
-            .style(theme.style(Role::Text))
-            .block(
-                Block::bordered()
-                    .border_set(DOTTED)
-                    .border_style(theme.style(Role::Neutral))
-                    .title(composer_title(state)),
-            )
-            .scroll((
-                input_row.saturating_sub(composer_height.saturating_sub(3)),
-                0,
-            ))
-            .wrap(Wrap { trim: false }),
-        composer_area,
-    );
+    let body = block.inner(composer_area);
+    frame.render_widget(block, composer_area);
+    let scroll = input_row.saturating_sub(body.height.saturating_sub(1));
+    frame.render_widget(input.scroll((scroll, 0)), body);
     render_footer(frame, state, footer_area);
     if let Some(picker) = state.picker.as_mut() {
         picker.selected = picker.selected.min(picker.match_count().saturating_sub(1));
         render_picker_popup(frame, picker);
     }
+    render_overlay(frame, state, transcript_area);
+}
+
+fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
+    let block = Block::bordered()
+        .border_set(DOTTED)
+        .border_style(current().style(Role::Neutral))
+        .title(composer_title(state, budget.width));
+    let inner = block.inner(budget);
+    // Only pad an axis if three cells remain for editing on that axis.
+    let inset = |extent| {
+        if extent >= 3 + 2 * MESSAGE_INSET {
+            MESSAGE_INSET
+        } else {
+            0
+        }
+    };
+    block.padding(Padding::symmetric(inset(inner.width), inset(inner.height)))
 }
 
 fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
@@ -459,8 +468,24 @@ fn separator_line(width: u16) -> Line<'static> {
     Line::styled(dither::fading_rule(width), current().style(Role::Neutral))
 }
 
-pub(super) fn render_preview(frame: &mut Frame<'_>, preview: &mut PreviewState) {
+pub(super) fn render_overlay(frame: &mut Frame<'_>, state: &mut TuiState, chat: Rect) {
+    let Some(preview) = state.preview.as_mut() else {
+        if let Some(overlay) = state.capability_overlay.as_mut() {
+            render_capability_overlay(frame, overlay);
+        }
+        return;
+    };
     let snapshot = match &mut preview.content {
+        PreviewContent::BackgroundCommands => {
+            background_commands::render(
+                frame,
+                chat,
+                preview,
+                background_jobs(&state.widgets).items,
+                state.disconnected,
+            );
+            return;
+        }
         PreviewContent::Diff(browser) => {
             browser.render(frame, frame.area(), &preview.title);
             return;
@@ -468,11 +493,10 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, preview: &mut PreviewState) 
         PreviewContent::Snapshot(snapshot) => snapshot,
     };
     let theme = current();
-    let area = centered_area(frame.area(), 92, 88);
+    let area = popup::centered_area(frame.area(), 92, 88);
     if area.width < 3 || area.height < 3 {
         return;
     }
-    frame.render_widget(Clear, area);
     let mut title_spans = vec![Span::styled(
         format!(" {}", preview.title),
         theme.style(Role::Accent).add_modifier(Modifier::BOLD),
@@ -497,15 +521,14 @@ pub(super) fn render_preview(frame: &mut Frame<'_>, preview: &mut PreviewState) 
         .style(theme.style(Role::Canvas))
         .border_style(theme.style(Role::Info))
         .title(Line::from(title_spans));
-    let inner = block.inner(area);
+    let inner = popup::render(frame, area, block);
     let (lines, scroll) =
         snapshot_preview_window(&mut snapshot.transcript, &mut preview.viewport, inner);
     let paragraph = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
-        .block(block)
         .scroll((scroll, 0));
 
-    frame.render_widget(paragraph, area);
+    frame.render_widget(paragraph, inner);
 }
 
 fn snapshot_preview_window<'a>(
@@ -659,6 +682,17 @@ fn push_lines(
     }
     let theme = current();
     let style = tone_style(tone);
+    if tone == TranscriptTone::BackgroundCommand {
+        lines.push(Line::styled(
+            BACKGROUND_COMMAND_LABEL,
+            style.add_modifier(Modifier::BOLD),
+        ));
+        lines.extend(
+            text.split('\n')
+                .map(|line| Line::styled(line.to_owned(), style)),
+        );
+        return;
+    }
     if matches!(tone, TranscriptTone::User) {
         lines.extend(text.split('\n').map(|line| {
             line.strip_prefix(USER_PREFIX).map_or_else(
@@ -898,6 +932,7 @@ const fn transcript_role(tone: TranscriptTone) -> Role {
     match tone {
         TranscriptTone::Assistant | TranscriptTone::User => Role::Text,
         TranscriptTone::Reasoning => Role::Reasoning,
+        TranscriptTone::BackgroundCommand => Role::BackgroundCommand,
         TranscriptTone::Neutral => Role::Neutral,
         TranscriptTone::Success => Role::Success,
         TranscriptTone::Warning => Role::Warning,
@@ -1095,10 +1130,9 @@ fn footer_line(state: &TuiState, width: u16) -> Line<'_> {
 fn widget_line(widgets: &[(Arc<str>, Arc<FrontendWidget>)], slot: FrontendSlot) -> Line<'_> {
     let theme = current();
     let mut spans = Vec::new();
-    for (_, item) in widgets
-        .iter()
-        .filter(|(_, item)| item.slot == slot && item.shows_slot_indicator())
-    {
+    for (_, item) in widgets.iter().filter(|(capability, item)| {
+        item.slot == slot && item.shows_slot_indicator() && !is_background_jobs(capability, item)
+    }) {
         separator(&mut spans);
         let style = if slot == FrontendSlot::ComposerHeader && item.tone == FrontendTone::Neutral {
             theme.style(Role::Muted)
@@ -1128,7 +1162,7 @@ fn separator(spans: &mut Vec<Span<'_>>) {
     }
 }
 
-fn composer_title(state: &TuiState) -> Line<'static> {
+fn composer_title(state: &TuiState, width: u16) -> Line<'static> {
     let theme = current();
     let (status, role) = if state.approval().is_some() {
         ("approval", Role::Warning)
@@ -1139,7 +1173,20 @@ fn composer_title(state: &TuiState) -> Line<'static> {
     } else {
         ("ready", Role::Accent)
     };
-    Line::styled(format!(" mobius · {status} "), theme.style(role))
+    let mut title = Line::styled(format!(" möbius · {status} "), theme.style(role));
+    let room = usize::from(width.saturating_sub(2)).saturating_sub(title.width());
+    let open = state
+        .preview
+        .as_ref()
+        .is_some_and(|preview| matches!(preview.content, PreviewContent::BackgroundCommands));
+    let hint = background_commands::status_hint(
+        &background_jobs(&state.widgets),
+        room,
+        open,
+        state.disconnected,
+    );
+    title.push_span(Span::styled(hint, theme.style(Role::BackgroundCommand)));
+    title
 }
 
 /// What the running turn is doing now: its newest running tool, else its reasoning headline.
@@ -1304,12 +1351,11 @@ fn render_picker_menu(frame: &mut Frame<'_>, area: Rect, picker: &super::PickerS
 }
 
 fn render_picker_popup(frame: &mut Frame<'_>, picker: &super::PickerState) {
-    let area = centered_area(frame.area(), 86, 70);
+    let area = popup::centered_area(frame.area(), 86, 70);
     if area.width < 3 || area.height < 3 {
         return;
     }
     let theme = current();
-    frame.render_widget(Clear, area);
     let delete_hint = if picker
         .selected_option()
         .is_some_and(|option| option.secondary.is_some())
@@ -1332,8 +1378,7 @@ fn render_picker_popup(frame: &mut Frame<'_>, picker: &super::PickerState) {
             ),
             theme.style(Role::Accent).add_modifier(Modifier::BOLD),
         ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = popup::render(frame, area, block);
     render_picker_menu(frame, inner, picker);
 }
 

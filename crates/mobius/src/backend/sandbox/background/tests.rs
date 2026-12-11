@@ -130,7 +130,7 @@ fn completed_rows_are_bounded_without_evicting_active_commands() {
             .started(&id, id.to_string(), &state)
             .expect("start");
         listener
-            .finished(&id, FrontendListItemState::Completed)
+            .finished(&id, FrontendListItemState::Completed, None)
             .expect("finish");
     }
     let FrontendEvent::Widget { item, .. } = received.try_iter().last().expect("last update")
@@ -228,6 +228,12 @@ async fn session_listeners_receive_only_their_held_commands() {
         panic!("one command remains")
     };
     assert_eq!(item.count, Some(1));
+    let Some(FrontendWidgetContent::ActionList { items, .. }) = &item.content else {
+        panic!("command list")
+    };
+    assert_eq!(items[1].id.as_ref(), stopped);
+    assert_eq!(items[1].state, FrontendListItemState::Interrupted);
+    assert!(received.try_recv().is_err(), "a model stop needs no notice");
     for (session, id, finish) in pending {
         finish.notify_one();
         let (owner, noticed_id, notice) =
@@ -239,12 +245,18 @@ async fn session_listeners_receive_only_their_held_commands() {
         assert_eq!(noticed_id, id);
         assert!(notice.contains("exited with code 3"));
         commands.shutdown(&session).await.expect("shutdown");
-        let (owner, event) = widgets.try_recv().expect("last command removed");
+        let (owner, event) = widgets.try_recv().expect("finished command list");
         assert_eq!(owner, session.as_str());
-        assert!(
-            matches!(event, FrontendEvent::Widget { item, .. } if item.count == Some(0)),
-            "finished commands stay in open details but clear the pill count"
-        );
+        let FrontendEvent::Widget { item, .. } = event else {
+            panic!("retained results")
+        };
+        assert_eq!(item.count, Some(0));
+        let Some(FrontendWidgetContent::ActionList { items, .. }) = &item.content else {
+            panic!("command list")
+        };
+        assert_eq!(items[0].id.as_ref(), id);
+        assert_eq!(items[0].state, FrontendListItemState::Failed);
+        assert_eq!(items[0].outcome.as_deref(), Some("exited with code 3"));
         assert!(
             !commands
                 .listeners
