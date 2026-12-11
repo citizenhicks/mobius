@@ -121,6 +121,7 @@ enum PreAuthClientMessage {
 
 pub(super) struct WebSocketUpgradePolicy<'a> {
     pub(super) expected_host: Option<&'a OnceLock<String>>,
+    pub(super) relay_id: &'a mut Option<Uuid>,
 }
 
 pub(super) struct PlaintextHandshake {
@@ -160,6 +161,11 @@ impl Callback for WebSocketUpgradePolicy<'_> {
         {
             return Err(websocket_rejection(StatusCode::BAD_REQUEST));
         }
+        *self.relay_id = request
+            .headers()
+            .get("x-mobius-connection-id")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| Uuid::try_parse(value).ok());
         response.headers_mut().insert(
             SEC_WEBSOCKET_PROTOCOL,
             tokio_tungstenite::tungstenite::http::HeaderValue::from_static(
@@ -462,6 +468,7 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
         auth_deadline,
     } = handshake;
     let config = crate::channel::websocket_config();
+    let mut relay_id = None;
     let websocket = tokio::time::timeout_at(
         auth_deadline,
         accept_hdr_async_with_config(
@@ -472,6 +479,7 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
                     .websocket_host
                     .as_deref()
                     .filter(|_| verify_websocket_host),
+                relay_id: &mut relay_id,
             },
             Some(config),
         ),
@@ -485,7 +493,10 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
             .shared
             .auth
             .channel_acceptor()
-            .accept(crate::channel::byte_stream(websocket)),
+            .accept(crate::channel::byte_stream(
+                websocket,
+                Some(relay_id.unwrap_or_else(Uuid::new_v4)),
+            )),
     )
     .await
     .map_err(|e| authentication_deadline(&e))??;

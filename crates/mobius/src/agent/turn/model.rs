@@ -82,9 +82,20 @@ struct StepSink {
 impl StepSink {
     async fn record(&self, event: ModelEvent) -> Result<()> {
         self.model_events.observe(&event)?;
-        let Some(event) = self.hosted.observe(&self.started.model_step_id, event)? else {
+        if let ModelEvent::HostedToolStarted { .. } = event {
+            return self.hosted.stop_if_limited();
+        }
+        if let ModelEvent::HostedToolCompleted(execution) = event {
+            if let Some(events) = self
+                .hosted
+                .completed(&self.started.model_step_id, execution)?
+            {
+                for msg in events {
+                    self.record_message(msg).await?;
+                }
+            }
             return Ok(());
-        };
+        }
         if let ModelEvent::ToolCallReady(call) = event {
             self.call_validation
                 .lock()
@@ -104,6 +115,10 @@ impl StepSink {
         ) else {
             return Ok(());
         };
+        self.record_message(msg).await
+    }
+
+    async fn record_message(&self, msg: EventMsg) -> Result<()> {
         self.recorder()?
             .record(Event {
                 submission_id: Some(Arc::clone(&self.submission_id)),

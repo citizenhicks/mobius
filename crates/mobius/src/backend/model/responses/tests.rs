@@ -21,6 +21,70 @@ fn body_value(provider: &OpenAi, request: ModelRequest<'_>) -> Value {
 use crate::protocol::ModelStepContentPhase;
 
 #[tokio::test]
+async fn hosted_discovery_groups_commentary_and_reports_each_lookup_once() {
+    let (sink, seen) = crate::backend::model::test_support::record_events();
+    let mut stream = ResponsesStream::new("openrouter:web_search");
+    for phase in ["response.output_item.added", "response.output_item.done"] {
+        stream.apply(serde_json::json!({
+            "type": phase, "item":{"type":"tool_search_call","id":"local","execution":"client"}
+        }), &sink).await.unwrap();
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    let mut output = vec![
+        serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking."}]}),
+    ];
+    for i in 0..4 {
+        let item = serde_json::json!({"type":"openrouter:tool_search","id":format!("item{i}"),
+            "call_id":format!("call{i}"),"query":"files","arguments":"{\"query\":\"files\"}","status":"completed"});
+        if i < 2 {
+            stream
+                .apply(
+                    serde_json::json!({"type":"response.output_item.done","item":item}),
+                    &sink,
+                )
+                .await
+                .unwrap();
+        }
+        output.push(item);
+    }
+    output.push(serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}));
+    output.push(output[4].clone());
+    stream
+        .apply(
+            serde_json::json!({"type":"response.completed","response":{"output":output}}),
+            &sink,
+        )
+        .await
+        .unwrap();
+    let events = seen.lock().unwrap();
+    let ids = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::HostedToolCompleted(call) => {
+                assert_eq!(call.name.as_ref(), super::super::TOOLS_SEARCH_NAME);
+                assert_eq!(call.arguments.as_ref().unwrap()["query"], "files");
+                Some(call.call_id.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["call0", "call1", "call2", "call3"]);
+    drop(events);
+    for kind in ["openrouter:tool_search", "tool_search_call"] {
+        output[1]["type"] = kind.into();
+        let step = ModelOutput::from_output(
+            vec![output[0].clone(), output[1].clone(), output[5].clone()],
+            true,
+            TokenUsage::default(),
+        )
+        .unwrap();
+        assert_eq!(step.text(), "Done.");
+        assert_eq!(step.content()[0].phase, ModelStepContentPhase::Commentary);
+        assert!(step.tool_calls.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn actual_hosted_completions_are_distinct_from_local_calls_and_citation_activity() {
     let (sink, seen) = crate::backend::model::test_support::record_events();
     let mut searches = BTreeSet::new();

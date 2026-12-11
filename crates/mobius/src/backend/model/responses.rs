@@ -741,6 +741,24 @@ impl ResponsesStream {
                     .get_mut("response")
                     .map(Value::take)
                     .ok_or_else(|| Error::Provider("completion omitted response".into()))?;
+                // Some providers only include discovery in the final output. Do not report
+                // searches already delivered by output_item.done a second time.
+                if let Some(items) = response.get("output").and_then(Value::as_array) {
+                    let mut reported: BTreeSet<_> = self
+                        .output
+                        .values()
+                        .filter(|item| is_discovery(item))
+                        .filter_map(|item| hosted_call_id(item).ok())
+                        .collect();
+                    for item in items.iter().filter(|item| is_discovery(item)) {
+                        if reported.insert(hosted_call_id(item)?)
+                            && let Some(execution) =
+                                hosted_execution(Some(item), self.web_search_event_type)?
+                        {
+                            events(ModelEvent::HostedToolCompleted(execution)).await?;
+                        }
+                    }
+                }
                 StreamStep::Completed(CompletedResponse {
                     response: attach_stream_output(response, std::mem::take(&mut self.output)),
                     web_search_reported: !self.web_searches.is_empty(),
@@ -887,6 +905,7 @@ async fn emit_web_event(
             .get("type")
             .and_then(Value::as_str)
             .filter(|kind| !matches!(*kind, "program_output" | "shell_call_output"))
+            .filter(|kind| !super::is_tool_search(kind) || item["execution"] != "client")
             .and_then(|item_kind| hosted_fields(item_kind, kind))
             .is_some()
     {
@@ -929,7 +948,7 @@ fn hosted_fields(kind: &str, web_kind: &str) -> Option<(&'static str, &'static s
         return Some(("web_search", "action"));
     }
     match kind {
-        "tool_search_call" => Some((super::TOOLS_SEARCH_NAME, "arguments")),
+        kind if super::is_tool_search(kind) => Some((super::TOOLS_SEARCH_NAME, "arguments")),
         "file_search_call" => Some(("file_search", "queries")),
         "code_interpreter_call" => Some(("code_interpreter", "code")),
         "image_generation_call" => Some(("image_generation", "prompt")),
@@ -940,6 +959,16 @@ fn hosted_fields(kind: &str, web_kind: &str) -> Option<(&'static str, &'static s
         "shell_call_output" => Some(("shell", "output")),
         _ => None,
     }
+}
+
+fn is_discovery(item: &Value) -> bool {
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(super::is_tool_search)
+        && item["execution"] != "client"
+        && item
+            .get("status")
+            .is_none_or(|status| status == "completed")
 }
 
 fn hosted_call_id(item: &Value) -> Result<&str> {
@@ -1006,26 +1035,36 @@ fn hosted_execution(item: Option<&Value>, web_kind: &str) -> Result<Option<Hoste
                     .collect()
             });
         (name, arguments)
+    } else if hosted_name == super::TOOLS_SEARCH_NAME {
+        if !is_discovery(item) {
+            return Ok(None);
+        }
+        let arguments = item.get(field).filter(|input| !input.is_null());
+        let arguments = match arguments {
+            Some(Value::String(encoded)) => serde_json::from_str(encoded).ok(),
+            other => other.map(super::disclosed),
+        };
+        let query = item.get("query").and_then(Value::as_str);
+        (
+            hosted_name,
+            query
+                .map(|query| serde_json::json!({"query": query}))
+                .or(arguments),
+        )
     } else {
-        let arguments = item
-            .get(field)
-            .filter(|input| !input.is_null())
-            .map(|input| {
-                if kind == "tool_search_call" {
-                    return super::disclosed(input);
-                }
-                std::iter::once(field)
-                    .chain(
-                        ["container_id", "server_label", "name"]
-                            .into_iter()
-                            .filter(|metadata| *metadata != field),
-                    )
-                    .filter_map(|key| {
-                        item.get(key)
-                            .map(|value| (key.to_owned(), super::disclosed(value)))
-                    })
-                    .collect()
-            });
+        let arguments = item.get(field).filter(|input| !input.is_null()).map(|_| {
+            std::iter::once(field)
+                .chain(
+                    ["container_id", "server_label", "name"]
+                        .into_iter()
+                        .filter(|metadata| *metadata != field),
+                )
+                .filter_map(|key| {
+                    item.get(key)
+                        .map(|value| (key.to_owned(), super::disclosed(value)))
+                })
+                .collect()
+        });
         (hosted_name, arguments)
     };
     let sources = item
