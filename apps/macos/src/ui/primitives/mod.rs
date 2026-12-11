@@ -10,6 +10,7 @@ mod glyphs;
 #[cfg(test)]
 mod guard;
 mod list;
+mod moon;
 mod morph;
 pub(crate) mod motion;
 mod navigation;
@@ -33,6 +34,7 @@ pub(crate) use feedback::*;
 pub(crate) use format::*;
 pub(crate) use glyphs::*;
 pub(crate) use list::*;
+pub(crate) use moon::ThinkingMark;
 pub(crate) use morph::morph_icon;
 pub(crate) use navigation::*;
 pub(crate) use shape::{Shape, pill_quad};

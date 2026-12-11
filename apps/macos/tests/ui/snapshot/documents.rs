@@ -423,6 +423,7 @@ fn fixture_gateway() -> Option<ReadyPayload> {
 )]
 pub(super) fn fixture_session(id: &str, title: &str, updated_at: i64) -> SessionRecord {
     SessionRecord {
+        kind: Default::default(),
         session_id: SessionId::new(id).expect("fixture session"),
         session_context: mobius::protocol::SessionContext {
             owner_id: "fixture-mobius".into(),

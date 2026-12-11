@@ -161,6 +161,8 @@ async fn chat_retry_exhaustion_and_authentication_failure_preserve_error_metadat
         if status.is_none() {
             assert!(failure.message.contains("timed out"));
         }
-        assert!(matches!(events.last(), Some(EventMsg::TurnAborted(_))));
+        assert!(
+            matches!(events.last(), Some(EventMsg::TurnAborted(turn)) if turn.end_reason == Some(crate::backend::checkpoint::TurnEndReason::ProviderError))
+        );
     }
 }

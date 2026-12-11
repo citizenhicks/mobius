@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::mobius::DEFAULT_MAX_MODEL_STEPS;
 use crate::harness::mobius::provider_catalog;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::model::provider::{
     BaseUrl, ModelPreset, ProviderAuth, ProviderDefinition, default_provider, provider,
 };
@@ -245,6 +246,11 @@ pub(crate) struct ProviderRegistration {
     pub(crate) operator_managed: bool,
 }
 
+/// Whether clients list a chat of this kind when the gateway starts it.
+pub(crate) const fn listed(kind: SessionKind) -> bool {
+    matches!(kind, SessionKind::Chat | SessionKind::Persistent)
+}
+
 /// Chat ownership and workspace, independent of Bot configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -256,11 +262,14 @@ pub(crate) struct ChatSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) memory: Option<bool>,
     /// A chat read back from its checkpoint is listed.
-    #[serde(skip, default = "listed")]
+    #[serde(skip, default = "visible")]
     pub(crate) catalog_visible: bool,
+    /// Set by whoever starts the chat and read back from its checkpoint.
+    #[serde(skip)]
+    pub(crate) kind: SessionKind,
 }
 
-const fn listed() -> bool {
+const fn visible() -> bool {
     true
 }
 
@@ -808,6 +817,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: SessionKind::Chat,
         })
     }
 
@@ -852,6 +862,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: SessionKind::Chat,
         }
     }
 

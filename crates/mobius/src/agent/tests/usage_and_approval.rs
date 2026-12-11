@@ -104,7 +104,9 @@ async fn rejected_prompt_aborts_without_persisting_or_wedging_the_next_turn() {
             .iter()
             .any(|event| matches!(event, EventMsg::TurnStarted(_)))
     );
-    assert!(matches!(events.last(), Some(EventMsg::TurnAborted(_))));
+    assert!(
+        matches!(events.last(), Some(EventMsg::TurnAborted(turn)) if turn.end_reason == Some(crate::backend::checkpoint::TurnEndReason::Rejected))
+    );
     assert!(!events.iter().any(|event| matches!(
         event,
         EventMsg::Message(_) | EventMsg::ModelStepStarted(_) | EventMsg::TurnComplete(_)

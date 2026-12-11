@@ -13,6 +13,7 @@ use crate::config::ChatSpec;
 use crate::wire::RoutineRunStatus;
 use chrono::Utc;
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::session_files::SessionFileDeletion;
 use mobius::protocol::{MessageSubmission, Op, Submission};
 use std::sync::Arc;
@@ -348,14 +349,23 @@ impl GatewayHost {
         })?;
         drop(mutation);
         let (host, temporary) = self.open_session_with_cache(session_id, false).await?;
+        // Only the newest page ends with the run's final answer.
+        let newest = before.is_none();
         let page = host.history_page(before).await;
         if temporary {
             host.stop_if_idle().await;
         }
-        let page = page?;
+        let mut page = page?;
         let routine = bots
             .routine_record(&run.routine_id, Utc::now().timestamp())
             .map_err(invalid_routine)?;
+        if newest
+            && run.status == RoutineRunStatus::Succeeded
+            && run.message.is_none()
+            && routine.completion_policy.is_some()
+        {
+            crate::bots::note_no_report(&mut page.page);
+        }
         Ok(crate::wire::RoutineRunPreview {
             routine,
             run,
@@ -471,7 +481,11 @@ impl GatewayHost {
                 Some(&routine.workspace),
                 &routine.bot_id,
                 run.session_id().share(),
-                false,
+                if routine.completion_policy.is_some() {
+                    SessionKind::Check
+                } else {
+                    SessionKind::Run
+                },
                 &label,
             )
             .await

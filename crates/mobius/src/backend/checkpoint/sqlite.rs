@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_context_json TEXT NOT NULL,
     execution_stats_json TEXT NOT NULL,
     catalog_visible INTEGER NOT NULL CHECK (catalog_visible IN (0, 1)),
+    kind TEXT NOT NULL CHECK (kind IN ('chat', 'persistent', 'run', 'check')),
     first_user_message TEXT,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -818,8 +819,9 @@ impl CheckpointStore for SqliteCheckpoint {
                     "INSERT INTO sessions (
                          session_id, parent_session_id, parent_sequence, latest_sequence,
                          latest_checkpoint_json, session_context_json, catalog_visible,
-                         first_user_message, execution_stats_json, context_epoch, context_count
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                         first_user_message, execution_stats_json, context_epoch, context_count,
+                         kind
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         session_id,
                         parent_session_id,
@@ -832,6 +834,7 @@ impl CheckpointStore for SqliteCheckpoint {
                         execution_stats_json,
                         sqlite_integer(checkpoint.context_epoch, "context epoch")?,
                         context_count(&checkpoint)?,
+                        checkpoint.kind.as_str(),
                     ],
                 )?;
                 append_context(&transaction, &checkpoint, 0)?;
@@ -948,8 +951,9 @@ fn store_checkpoint(
     let changed = transaction.prepare_cached(
         "INSERT INTO sessions (
              session_id, latest_sequence, latest_checkpoint_json, session_context_json,
-             execution_stats_json, catalog_visible, first_user_message, context_epoch, context_count
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             execution_stats_json, catalog_visible, first_user_message, context_epoch, context_count,
+             kind
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(session_id) DO UPDATE SET
              latest_sequence = excluded.latest_sequence,
              latest_checkpoint_json = excluded.latest_checkpoint_json,
@@ -971,6 +975,7 @@ fn store_checkpoint(
             checkpoint.first_user_message,
             sqlite_integer(checkpoint.context_epoch, "context epoch")?,
             context_count(checkpoint)?,
+            checkpoint.kind.as_str(),
         ],
     )?;
     if changed == 0 {
@@ -1016,7 +1021,7 @@ fn store_checkpoint(
 /// The `sessions` columns `session_summary_row` decodes, in its order.
 const SESSION_COLUMNS: &str = "session_id, parent_session_id, parent_sequence, latest_sequence,
     catalog_visible, first_user_message, session_context_json, execution_stats_json,
-    created_at, updated_at";
+    created_at, updated_at, kind";
 
 fn load_session_summary(
     connection: &Connection,
@@ -1039,6 +1044,7 @@ fn session_summary_row(row: &rusqlite::Row<'_>) -> Result<SessionSummary> {
     let parent_sequence: Option<i64> = row.get(2)?;
     let sequence: i64 = row.get(3)?;
     Ok(SessionSummary {
+        kind: row.get(10)?,
         session_id: row.get(0)?,
         session_context,
         parent_session_id: row.get(1)?,

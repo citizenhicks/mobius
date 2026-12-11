@@ -154,27 +154,24 @@ fn a_private_check_reports_its_notice_to_the_bot_chat_and_nothing_when_silent() 
     store
         .update_routine(&routine.id, &definition, workspace, None, None)
         .unwrap();
-    assert!(
-        store
-            .routine_input(&routine.id)
-            .unwrap()
-            .1
-            .contains("SILENT")
-    );
-    for (answer, reports) in [("SILENT", 0), ("Rent is due Friday.", 1)] {
+    for (reported, reports) in [(None, 0), (Some("Rent is due Friday."), 1)] {
         let BeginRun::Started(run) = store.begin_run(&routine.id).unwrap() else {
             panic!("run did not start");
         };
-        let notice = store.run_notice(run.id(), Some(answer)).unwrap();
         store
-            .finish_run(run, RoutineRunStatus::Succeeded, notice, None)
+            .finish_run(
+                run,
+                RoutineRunStatus::Succeeded,
+                reported.map(Arc::from),
+                None,
+            )
             .unwrap();
         let pending = store.storage.pending_actions(now + 10, 10).unwrap();
         assert_eq!(pending.len(), reports);
         assert!(pending.iter().all(|pending| matches!(
             &pending.action,
             crate::wire::BotAction::Report { instruction, session_id: None, .. }
-                if instruction.ends_with(answer)
+                if reported.is_some_and(|reported| instruction.ends_with(reported))
         )));
     }
 }

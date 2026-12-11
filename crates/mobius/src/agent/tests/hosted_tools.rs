@@ -187,7 +187,9 @@ async fn an_interrupted_response_after_hosted_execution_is_not_replayed_and_keep
             usize::from(completed)
         );
         assert!(!events.iter().any(|event| matches!(event, EventMsg::ModelStepCompleted(step) if step.outcome == ModelStepOutcome::Retrying)));
-        assert!(matches!(events.last(), Some(EventMsg::TurnAborted(_))));
+        assert!(
+            matches!(events.last(), Some(EventMsg::TurnAborted(turn)) if turn.end_reason == Some(crate::backend::checkpoint::TurnEndReason::ProviderError))
+        );
         assert_eq!(
             saved
                 .context

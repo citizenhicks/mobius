@@ -237,6 +237,7 @@ fn an_authentication_failure_shows_once_with_the_login_hint() {
         failure: None,
     });
     let aborted = EventMsg::TurnAborted(TurnAbortedEvent {
+        end_reason: None,
         idle: false,
         turn_id: "turn".into(),
         reason: message.into(),

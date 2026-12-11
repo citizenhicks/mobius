@@ -81,6 +81,8 @@ struct HostState {
     idle_turn: Option<Arc<str>>,
     turn_error: Option<TurnFailure>,
     last_assistant_text: Option<String>,
+    /// What this private check reported, with the tool call that said it.
+    report: Option<(Arc<str>, Arc<str>)>,
     pending_startup: Vec<SharedFrame>,
     active_routine: Option<ActiveRoutine>,
     sequence: u64,
@@ -413,6 +415,7 @@ impl HostHandle {
             idle_turn: None,
             turn_error: None,
             last_assistant_text: None,
+            report: None,
             pending_startup: Vec::new(),
             active_routine: None,
             sequence: loaded.latest_sequence,

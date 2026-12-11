@@ -5,14 +5,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::FRONTEND_DISCONNECTED_REASON;
 use super::Runner;
 use super::SubmissionInbox;
-use super::TURN_INTERRUPTED_REASON;
 use super::input::{ActiveRoute, Wait};
 use super::unix_timestamp_ms;
 use crate::backend::checkpoint::{
-    ActiveExecution, ExecutionOutcome, ExecutionPhase, QueuedMessage,
+    ActiveExecution, ExecutionPhase, QueuedMessage, TurnEndReason, outcome_of,
 };
 use crate::middleware::{PreparedMessage, TurnEndContext};
 use crate::protocol::{
@@ -59,8 +57,14 @@ impl Runner {
         };
         let submission_id = Arc::clone(&execution.submission_id);
         let turn_id = Arc::clone(&execution.turn_id);
-        self.abort(&submission_id, &turn_id, &reason, ExecutionOutcome::Aborted)
-            .await
+        self.abort_with_events(
+            &submission_id,
+            &turn_id,
+            TurnEndReason::StoppedOnResume,
+            Some(&reason),
+            Vec::new(),
+        )
+        .await
     }
 
     pub(super) async fn ready_or_aborted<T>(
@@ -103,18 +107,16 @@ impl Runner {
             .as_ref()
             .filter(|failed| failed.offer.submission_id == *submission_id)
             .map(|failed| Arc::clone(&failed.offer));
-        let message = match &error {
-            Error::Stopped(reason) if reason == FRONTEND_DISCONNECTED_REASON => {
-                FRONTEND_DISCONNECTED_REASON.into()
-            }
-            _ => Arc::clone(&event.message),
-        };
+        let end_reason = TurnEndReason::of(&error);
+        // A vanished frontend is described by its label; every other failure by its error.
+        let detail =
+            (end_reason != TurnEndReason::FrontendDisconnected).then(|| Arc::clone(&event.message));
         events.push(turn_event(submission_id, EventMsg::Error(event)));
         self.abort_with_events(
             submission_id,
             &turn_id,
-            &message,
-            ExecutionOutcome::Failed,
+            end_reason,
+            detail.as_deref(),
             events,
         )
         .await
@@ -162,8 +164,8 @@ impl Runner {
                 .abort_with_events(
                     &submission_id,
                     &turn_id,
-                    &rejection,
-                    ExecutionOutcome::Aborted,
+                    TurnEndReason::Rejected,
+                    Some(&rejection),
                     events,
                 )
                 .await;
@@ -445,7 +447,7 @@ impl Runner {
         self.finish_turn(
             submission_id,
             turn_id,
-            ExecutionOutcome::Completed,
+            None,
             EventMsg::TurnComplete(TurnCompleteEvent {
                 idle: self.active_idle(),
                 turn_id: Arc::clone(turn_id),
@@ -460,34 +462,31 @@ impl Runner {
         submission_id: &Arc<str>,
         turn_id: &Arc<str>,
     ) -> Result<()> {
-        self.abort(
-            submission_id,
-            turn_id,
-            TURN_INTERRUPTED_REASON,
-            ExecutionOutcome::Aborted,
-        )
-        .await
+        self.abort(submission_id, turn_id, TurnEndReason::Interrupted)
+            .await
     }
 
+    /// Ends the turn for a reason whose label says all there is to say.
     pub(super) async fn abort(
         &mut self,
         submission_id: &Arc<str>,
         turn_id: &Arc<str>,
-        reason: &str,
-        outcome: ExecutionOutcome,
+        end_reason: TurnEndReason,
     ) -> Result<()> {
-        self.abort_with_events(submission_id, turn_id, reason, outcome, Vec::new())
+        self.abort_with_events(submission_id, turn_id, end_reason, None, Vec::new())
             .await
     }
 
+    /// Ends the turn for `end_reason`; `detail` is display text when its label does not say enough.
     async fn abort_with_events(
         &mut self,
         submission_id: &Arc<str>,
         turn_id: &Arc<str>,
-        reason: &str,
-        outcome: ExecutionOutcome,
+        end_reason: TurnEndReason,
+        detail: Option<&str>,
         mut events: Vec<Event>,
     ) -> Result<()> {
+        let reason = detail.unwrap_or_else(|| end_reason.label());
         let previous_state = super::LiveCheckpoint(Arc::clone(&self.state.0));
         let transcript_len = self.transcript_delta.len();
         let result = async {
@@ -500,10 +499,11 @@ impl Runner {
             self.finish_turn(
                 submission_id,
                 turn_id,
-                outcome,
+                Some(end_reason),
                 EventMsg::TurnAborted(TurnAbortedEvent {
                     idle: self.active_idle(),
                     turn_id: Arc::clone(turn_id),
+                    end_reason: Some(end_reason),
                     reason: reason.into(),
                 }),
                 events,
@@ -522,18 +522,19 @@ impl Runner {
         &mut self,
         submission_id: &Arc<str>,
         turn_id: &Arc<str>,
-        outcome: ExecutionOutcome,
+        end_reason: Option<TurnEndReason>,
         terminal: EventMsg,
         mut events: Vec<Event>,
     ) -> Result<()> {
         self.config.middleware.finish_message_turn(
             &mut self.state.make_mut().pending_messages,
             turn_id,
-            outcome,
+            outcome_of(end_reason),
         )?;
         events.extend(self.turn_end_events(submission_id, turn_id).await?);
         events.push(turn_event(submission_id, terminal));
-        self.finish_and_persist_execution(outcome, events).await?;
+        self.finish_and_persist_execution(end_reason, events)
+            .await?;
         Ok(())
     }
 

@@ -21,6 +21,26 @@ fn checkpoint(session_id: &str) -> Checkpoint {
 }
 
 #[tokio::test]
+async fn a_session_keeps_the_kind_it_was_created_with() {
+    use crate::backend::checkpoint::SessionKind;
+
+    let directory = tempfile::tempdir().expect("directory");
+    let store = SqliteCheckpoint::new(directory.path().join("kind.sqlite3")).expect("store");
+    for (id, kind) in [("plain", SessionKind::Chat), ("check", SessionKind::Check)] {
+        let mut state = checkpoint(id);
+        state.kind = kind;
+        store.save(state, Vec::new(), None).await.expect("save");
+        let id = session(id);
+        assert_eq!(
+            store.load(&id).await.expect("load").expect("saved").kind,
+            kind
+        );
+        let summary = store.session_summary(&id).await.expect("summary");
+        assert_eq!(summary.expect("saved").kind, kind);
+    }
+}
+
+#[tokio::test]
 async fn admission_receipts_commit_with_queue_and_survive_consumption() {
     use crate::backend::checkpoint::{QueuedMessage, QueuedMessageBoundary};
     use crate::protocol::{MessageAuthor, MessageDelivery, MessageEvent};
@@ -127,6 +147,7 @@ fn execution(session_id: &str, turn: u64) -> ExecutionRecord {
         finished_at_ms: started_at_ms + 25,
         elapsed_ms: 25,
         outcome: ExecutionOutcome::Completed,
+        end_reason: None,
         model_calls: 1,
         tool_calls: turn,
         failed_tool_calls: 0,

@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import pathlib
+import plistlib
 import tempfile
 import unittest
 
@@ -29,11 +30,23 @@ class PromotionTests(unittest.TestCase):
                 release.verify_checksum(directory, '1.2.3')
 
     def test_promotion_checks_the_app_identity_and_both_version_fields(self):
-        info = dict(CFBundleIdentifier='app.mobius.desktop', CFBundleShortVersionString='1.2.3', CFBundleVersion='71')
+        info = plistlib.loads((pathlib.Path(__file__).parents[1] / 'platform/Info.plist').read_bytes())
+        info.update(CFBundleShortVersionString='1.2.3', CFBundleVersion='71')
         release.verify_version(info, '1.2.3', 71)
-        for field in info:
+        for field in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion'):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'differs'):
                 release.verify_version({**info, field:'different'}, '1.2.3', 71)
+
+    def test_stable_release_refuses_the_previous_cloud(self):
+        info = plistlib.loads((pathlib.Path(__file__).parents[1] / 'platform/Info.plist').read_bytes())
+        info.update(CFBundleShortVersionString='0.18.0', CFBundleVersion='75')
+        release.verify_version(info, '0.18.0', 75)
+        for field, previous in [('api', 'https://mobius.thinkingsand.dev/'),
+                                ('site', 'https://mobius.thinkingsand.dev'),
+                                ('gateway', 'wss://mobius-{id}.thinkingsand.dev')]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Production Cloud'):
+                release.verify_version({**info, 'MobiusCloud': {**info['MobiusCloud'], field: previous}},
+                                       '0.18.0', 75)
 
     def test_nightly_requires_its_own_identity_callback_and_rc_number(self):
         bundle = 'app.mobius.desktop.nightly'

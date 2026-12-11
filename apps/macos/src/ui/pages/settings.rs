@@ -14,14 +14,6 @@ use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerSta
 use gpui_component::text::TextView;
 use std::sync::LazyLock;
 
-/// thinkingsand's sand, the one colour of its mark.
-const SAND: Rgba = Rgba {
-    r: 0.839,
-    g: 0.722,
-    b: 0.455,
-    a: 1.,
-};
-
 /// Cloud's `site`: marketing and legal pages.
 pub(super) fn site() -> Option<&'static str> {
     crate::host::platform::cloud_config().map(|cloud| cloud.site.as_str())
@@ -298,14 +290,8 @@ static RELEASE_NOTES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
             Some((version.to_owned(), body.trim().to_owned()))
         })
         .collect();
-    notes.sort_by_cached_key(|(version, _)| {
-        std::cmp::Reverse(
-            version
-                .split('.')
-                .map(|part| part.parse::<u32>().unwrap_or_default())
-                .collect::<Vec<_>>(),
-        )
-    });
+    notes
+        .sort_by_cached_key(|(version, _)| std::cmp::Reverse(semver::Version::parse(version).ok()));
     notes
 });
 
@@ -1151,11 +1137,7 @@ impl Workspace {
                     .child(layer("MobiusLogoFold", p.ink)),
             )
             .child("möbius by")
-            .child(
-                icon("thinkingsand.mark", &p)
-                    .size(glyph::INLINE)
-                    .text_color(SAND),
-            )
+            .child(icon(crate::ui::primitives::THINKING, &p).size(glyph::INLINE))
             .child("thinkingsand si")
             .on_click(|_, _, cx| cx.open_url("https://thinkingsand.dev"));
         div().flex().justify_center().pt(space::L).child(signature)
@@ -1209,5 +1191,16 @@ mod tests {
         assert_eq!(newest, env!("CARGO_PKG_VERSION"));
         assert!(!notes.starts_with('#') && !notes.is_empty());
         assert!(RELEASE_NOTES.iter().any(|(version, _)| version == "0.1.0"));
+    }
+
+    #[test]
+    fn final_notes_appear_before_their_release_candidates() {
+        let position = |version: &str| {
+            RELEASE_NOTES
+                .iter()
+                .position(|(entry, _)| entry == version)
+                .expect("published release notes")
+        };
+        assert!(position("0.18.0") < position("0.18.0-rc.3"));
     }
 }

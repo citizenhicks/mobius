@@ -64,8 +64,7 @@ impl GatewayLiveChats {
         let mut metadata = load_session_metadata(&checkpoints)
             .await
             .map_err(|error| mobius::Error::Checkpoint(error.to_string()))?;
-        let summaries = if crate::bots::is_persistent(session_id, &sender.session_context.owner_id)
-        {
+        let summaries = if sender.kind == mobius::backend::checkpoint::SessionKind::Persistent {
             super::gateway_session_summaries(&checkpoints)
                 .await
                 .map_err(|error| mobius::Error::Checkpoint(error.to_string()))?

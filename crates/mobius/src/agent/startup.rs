@@ -100,6 +100,7 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
         state.session_context = Arc::clone(&config.session_context);
         state.metadata.clone_from(&config.metadata);
         state.catalog_visible = config.catalog_visible;
+        state.kind = config.kind;
     } else {
         config.session_context = Arc::clone(&state.session_context);
         if config.metadata_configured {

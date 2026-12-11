@@ -52,7 +52,11 @@ pub(crate) fn morph_icon(
 ) -> MorphIcon {
     MorphIcon {
         id: id.into(),
-        glyph: Glyph { name, size, color },
+        glyph: Glyph {
+            name,
+            size,
+            color: super::glyph_ink(name, color),
+        },
     }
 }
 
@@ -187,6 +191,10 @@ fn ease_in_out(t: f32) -> f32 {
 impl RenderOnce for MorphIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { id, glyph } = self;
+        // The thinking mark is filled, so it never morphs; it runs its own phases instead.
+        if glyph.name == super::THINKING {
+            return super::ThinkingMark(glyph.size).into_any_element();
+        }
         window.with_global_id(id.into(), |id, window| {
             window.with_element_state(id, |state: Option<State>, window| {
                 let mut state = state.unwrap_or(State {

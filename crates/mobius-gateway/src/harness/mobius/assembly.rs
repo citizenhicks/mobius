@@ -1,4 +1,5 @@
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -35,6 +36,7 @@ use crate::harness::mobius::extensions::{ExtensionStore, ResolvedExtensions};
 use crate::harness::mobius::middleware_manifest::{
     BuiltinMiddleware, MIDDLEWARE, MiddlewareRegistration, MobiusSettings,
 };
+use crate::harness::mobius::persistent_chat::{PersistentChat, PrivateCheck};
 use crate::harness::mobius::provider_catalog::{
     CatalogRoute, CredentialedInstances, catalog_routes, configured_model_providers,
     configured_model_routes, credential_is_configured, default_instance,
@@ -456,19 +458,20 @@ pub(crate) async fn assemble(
                 "maximum model steps exceed this platform's supported range: {error}"
             ))
         })?;
-    let persistent = session_id == prepared.bot.conversation_session_id;
-    if persistent {
-        if project || !chat.catalog_visible {
-            return Err(Error::Invalid(
-                "Persistent Chat must be visible and project-free".into(),
-            ));
-        }
-        entries.push(Arc::new(
-            crate::harness::mobius::persistent_chat::PersistentChat::new(
+    match chat.kind {
+        SessionKind::Persistent => {
+            if project || !chat.catalog_visible {
+                return Err(Error::Invalid(
+                    "Persistent Chat must be visible and project-free".into(),
+                ));
+            }
+            entries.push(Arc::new(PersistentChat::new(
                 Arc::clone(&prepared.bot.id),
                 host_access,
-            ),
-        ));
+            )));
+        }
+        SessionKind::Check => entries.push(Arc::new(PrivateCheck)),
+        SessionKind::Chat | SessionKind::Run => {}
     }
     let system_prompt = prepared.instructions();
     let agent_config = AgentConfig::new(
@@ -481,6 +484,7 @@ pub(crate) async fn assemble(
     .context_window(context_window)
     .token_estimate(token_estimate)
     .catalog_visible(chat.catalog_visible)
+    .kind(chat.kind)
     .initial_replay_batches(0)
     .override_saved_model_route()
     .max_model_steps(max_model_steps)

@@ -110,6 +110,16 @@ struct CloudConfig: Codable, Equatable, Sendable {
             NSLog("möbius: ignoring invalid %@", file.path)
             return defaults
         }
+        // Older production builds saved their bundled defaults as a complete user file.
+        if defaults?.api.absoluteString == "https://mobius-prod.thinkingsand.dev/",
+            NSDictionary(dictionary: user).isEqual(to: [
+                "api": "https://mobius.thinkingsand.dev/", "site": "https://mobius.thinkingsand.dev",
+                "gateway": "wss://mobius-{id}.thinkingsand.dev", "providers": ["apple"],
+                "callbackScheme": "app.mobius.desktop", "ageGate": 18,
+            ])
+        {
+            return defaults
+        }
         return config
     }
 

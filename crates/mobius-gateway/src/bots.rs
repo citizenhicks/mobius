@@ -11,7 +11,7 @@ pub(crate) use events::{
     MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, report_transcript_text,
     stable_id, subscription_source,
 };
-pub(crate) use recipes::automation_recipes;
+pub(crate) use recipes::{automation_recipes, note_no_report};
 
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
@@ -1206,10 +1206,7 @@ impl BotStore {
     pub(crate) fn routine_input(&self, id: &str) -> Result<(StoredRoutine, String)> {
         let routine = take_routine(self.fresh_state()?.routines, id)?;
         let instructions = self.read_routine_instructions(&routine)?;
-        let mut input = format!("{ROUTINE_SUBMISSION_PREFIX}\n\n{instructions}");
-        if routine.completion_policy.is_some() {
-            input = format!("{input}\n\n{}", recipes::CHECK_CONTRACT);
-        }
+        let input = format!("{ROUTINE_SUBMISSION_PREFIX}\n\n{instructions}");
         Ok((routine, input))
     }
 
@@ -1423,22 +1420,6 @@ impl BotStore {
         drop(state_lock);
         drop(run);
         finished
-    }
-
-    /// What a private check that just succeeded tells its Bot's chat: its answer, unless the
-    /// routine has no completion policy or the check kept silent.
-    pub(crate) fn run_notice(
-        &self,
-        run_id: &str,
-        answer: Option<&str>,
-    ) -> Result<Option<Arc<str>>> {
-        let run = self.storage.run(run_id)?;
-        let notifies = self
-            .fresh_state()?
-            .routines
-            .iter()
-            .any(|routine| routine.id == run.routine_id && routine.completion_policy.is_some());
-        Ok(notifies.then(|| recipes::notice(answer)).flatten())
     }
 
     /// Returns newest-first run history for one routine.
@@ -2229,11 +2210,6 @@ pub(crate) fn conversation_session_id(bot_id: &str) -> String {
 /// The Bot whose permanent conversation `session_id` names.
 pub(crate) fn conversation_owner(session_id: &str) -> Option<&str> {
     session_id.strip_prefix(CONVERSATION_PREFIX)
-}
-
-/// Whether `session_id` is `owner_id`'s permanent conversation.
-pub(crate) fn is_persistent(session_id: &str, owner_id: &str) -> bool {
-    conversation_owner(session_id) == Some(owner_id)
 }
 
 /// Whether `summary` is one of `bot_id`'s listed top-level chats.

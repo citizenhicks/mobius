@@ -6,7 +6,9 @@ use mobius::SessionId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use mobius::backend::checkpoint::{CheckpointStore, SessionPageRequest, SessionSummary};
+use mobius::backend::checkpoint::{
+    CheckpointStore, SessionKind, SessionPageRequest, SessionSummary,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::{BackgroundApproval, SessionActivity, SessionActivityState, SessionRecord};
@@ -211,12 +213,7 @@ impl SessionCatalog {
                 let ordinary_count = snapshot
                     .sessions
                     .iter()
-                    .filter(|session| {
-                        !crate::bots::is_persistent(
-                            &session.session_id,
-                            &session.session_context.owner_id,
-                        )
-                    })
+                    .filter(|session| session.kind != SessionKind::Persistent)
                     .count();
                 if ordinary_count > SESSION_PAGE_SIZE {
                     snapshot.sessions.sort_by(|left, right| {
@@ -262,17 +259,12 @@ async fn filtered_session_catalog(
             .await?;
         let ordinary_count = sessions
             .iter()
-            .filter(|session: &&SessionSummary| {
-                !crate::bots::is_persistent(&session.session_id, &session.session_context.owner_id)
-            })
+            .filter(|session: &&SessionSummary| session.kind != SessionKind::Persistent)
             .count();
         let mut available = SESSION_PAGE_SIZE.saturating_sub(ordinary_count);
         sessions.extend(page.sessions.into_iter().filter(|session| match filter {
             CatalogFilter::Visible => {
-                let persistent = crate::bots::is_persistent(
-                    &session.session_id,
-                    &session.session_context.owner_id,
-                );
+                let persistent = session.kind == SessionKind::Persistent;
                 if session.catalog_visible && (persistent || available > 0) {
                     if !persistent {
                         available -= 1;
@@ -324,6 +316,7 @@ fn session_record(
         message.truncate(message.floor_char_boundary(MAX_SESSION_PREVIEW_BYTES.min(message.len())));
     }
     SessionRecord {
+        kind: summary.kind,
         session_id: summary.session_id,
         session_context: summary.session_context,
         parent_session_id: summary.parent_session_id,
@@ -390,7 +383,7 @@ pub(super) fn validate_session_title(title: &str) -> std::result::Result<&str, R
 fn retain_catalog_page(sessions: &mut Vec<SessionRecord>) {
     let mut ordinary = 0;
     sessions.retain(|session| {
-        if crate::bots::is_persistent(&session.session_id, &session.session_context.owner_id) {
+        if session.kind == SessionKind::Persistent {
             return true;
         }
         ordinary += 1;
