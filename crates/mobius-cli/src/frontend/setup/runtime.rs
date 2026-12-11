@@ -162,10 +162,26 @@ pub(super) async fn apply(
         .iter()
         .find(|bot| *bot.id == *bot_id)
         .ok_or_else(|| Error::Invalid("this chat's Bot is not in the gateway catalog".into()))?;
-    if mobius_composition(bot)?.as_ref() == &config {
+    let previous = mobius_composition(bot)?;
+    if previous.as_ref() == &config {
         return Ok(());
     }
-    state.set_progress("Updating Bot", "Applying this profile to the Bot's chats…");
+    let detail = if config
+        .middleware
+        .enabled(mobius::middleware::computer_control::MANIFEST.id)
+    {
+        if previous
+            .middleware
+            .enabled(mobius::middleware::computer_control::MANIFEST.id)
+        {
+            "Saving Bot profile and validating the computer runtime…"
+        } else {
+            "Saving Bot profile and preparing the computer runtime (first install can take a few minutes)…"
+        }
+    } else {
+        "Saving Bot profile…"
+    };
+    state.set_progress("Updating Bot", detail);
     draw(terminal, state)?;
     let updated = update_bot(
         terminal,

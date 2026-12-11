@@ -197,15 +197,19 @@ impl PreparedBot {
     pub(crate) fn instructions(&self) -> String {
         crate::harness::compose_instructions(&self.bot.description, &self.composition.system_prompt)
     }
+
+    pub(crate) fn with_computer_runtime(
+        mut self,
+        computer_runtime: Option<crate::computer_runtime::PreparedComputer>,
+    ) -> Self {
+        self.computer_runtime = computer_runtime;
+        self
+    }
 }
 
 pub(crate) fn prepare_bot<'a>(
     gateway: &GatewayConfig,
-    crate::bots::RuntimeBot {
-        record: bot,
-        composition,
-        settings,
-    }: crate::bots::RuntimeBot,
+    bot: crate::bots::RuntimeBot,
     store: &'a ConfigStore,
     credentials: &CredentialStore,
     session_files: Arc<SessionFileStore>,
@@ -213,85 +217,108 @@ pub(crate) fn prepare_bot<'a>(
     computer_config: Arc<crate::computer_runtime::ComputerConfig>,
 ) -> impl std::future::Future<Output = Result<PreparedBot>> + Send + use<'a> {
     // Resolve configuration while its owner can lend a lock guard; only runtime preparation awaits.
-    let prepared = (|| {
-        let config = &*composition;
-        let credentialed =
-            CredentialedInstances::resolve(&gateway.configured_providers, store, credentials)?;
-        let model_providers = configured_model_providers(gateway, &credentialed)?;
-        let available = match gateway.configured_providers.get(&config.provider.instance) {
-            Some(configured) => credentialed.contains(&configured.selection),
-            None => credential_is_configured(&config.provider, store, credentials)?,
-        };
-        let (models, context_window) = if available {
-            build_models(
-                gateway,
-                &config.provider,
-                &credentialed,
-                store,
-                credentials,
-                session_files,
-            )?
-        } else {
-            unavailable_models(
-                gateway,
-                &config.provider,
-                &credentialed,
-                store,
-                credentials,
-                session_files,
-            )?
-        };
-        let voice = config
+    let prepared = build_prepared_bot(
+        gateway,
+        bot,
+        store,
+        credentials,
+        session_files,
+        epoch,
+        computer_config,
+    );
+    async move {
+        let prepared = prepared?;
+        let computer_runtime = crate::computer_runtime::prepare(
+            store.state_dir(),
+            &prepared.composition.middleware,
+            &prepared.computer_config,
+        )
+        .await?;
+        Ok(prepared.with_computer_runtime(computer_runtime))
+    }
+}
+
+pub(crate) fn build_prepared_bot(
+    gateway: &GatewayConfig,
+    crate::bots::RuntimeBot {
+        record: bot,
+        composition,
+        settings,
+    }: crate::bots::RuntimeBot,
+    store: &ConfigStore,
+    credentials: &CredentialStore,
+    session_files: Arc<SessionFileStore>,
+    epoch: u64,
+    computer_config: Arc<crate::computer_runtime::ComputerConfig>,
+) -> Result<PreparedBot> {
+    let config = &*composition;
+    let credentialed =
+        CredentialedInstances::resolve(&gateway.configured_providers, store, credentials)?;
+    let model_providers = configured_model_providers(gateway, &credentialed)?;
+    let available = match gateway.configured_providers.get(&config.provider.instance) {
+        Some(configured) => credentialed.contains(&configured.selection),
+        None => credential_is_configured(&config.provider, store, credentials)?,
+    };
+    let (models, context_window) = if available {
+        build_models(
+            gateway,
+            &config.provider,
+            &credentialed,
+            store,
+            credentials,
+            session_files,
+        )?
+    } else {
+        unavailable_models(
+            gateway,
+            &config.provider,
+            &credentialed,
+            store,
+            credentials,
+            session_files,
+        )?
+    };
+    let voice = config
+        .middleware
+        .enabled(mobius::middleware::voice::MANIFEST.id)
+        .then(|| settings.voice_model.as_ref().map(Arc::clone));
+    let extensions = ExtensionStore::new(store).resolve(gateway, &config.extensions)?;
+    let providers = std::iter::once(config.provider.clone()) // rules-allow: the prepared catalog owns its provider selections
+        .chain(
+            gateway
+                .configured_providers
+                .values()
+                .filter(|provider| provider.selection.instance != config.provider.instance)
+                .map(|provider| provider.selection.clone()), // rules-allow: the prepared catalog owns its provider selections
+        )
+        .collect();
+    let subagent_limits = (mobius::middleware::subagents::MANIFEST.required
+        || config
             .middleware
-            .enabled(mobius::middleware::voice::MANIFEST.id)
-            .then(|| settings.voice_model.as_ref().map(Arc::clone));
-        let extensions = ExtensionStore::new(store).resolve(gateway, &config.extensions)?;
-        let providers = std::iter::once(config.provider.clone()) // rules-allow: the prepared catalog owns its provider selections
-            .chain(
-                gateway
-                    .configured_providers
-                    .values()
-                    .filter(|provider| provider.selection.instance != config.provider.instance)
-                    .map(|provider| provider.selection.clone()), // rules-allow: the prepared catalog owns its provider selections
-            )
-            .collect();
-        let subagent_limits = (mobius::middleware::subagents::MANIFEST.required
-            || config
-                .middleware
-                .enabled(mobius::middleware::subagents::MANIFEST.id))
-        .then(|| {
-            crate::harness::mobius::middleware_manifest::subagent_limits(
-                &config.middleware,
-                gateway.execution.subagent_ceilings,
-            )
-        })
-        .transpose()?;
-        Ok::<_, Error>(async move {
-            let computer_runtime = crate::computer_runtime::prepare(
-                store.state_dir(),
-                &composition.middleware,
-                &computer_config,
-            )
-            .await?;
-            Ok(PreparedBot {
-                stale: std::sync::atomic::AtomicBool::new(false),
-                providers,
-                bot,
-                composition,
-                epoch,
-                models,
-                context_window,
-                model_providers,
-                settings,
-                voice,
-                extensions,
-                computer_runtime,
-                computer_config,
-                subagent_limits,
-            })
-        })
-    })();
-    async move { prepared?.await }
+            .enabled(mobius::middleware::subagents::MANIFEST.id))
+    .then(|| {
+        crate::harness::mobius::middleware_manifest::subagent_limits(
+            &config.middleware,
+            gateway.execution.subagent_ceilings,
+        )
+    })
+    .transpose()?;
+    Ok(PreparedBot {
+        stale: std::sync::atomic::AtomicBool::new(false),
+        providers,
+        bot,
+        composition,
+        epoch,
+        models,
+        context_window,
+        model_providers,
+        settings,
+        voice,
+        extensions,
+        computer_runtime: None,
+        computer_config,
+        subagent_limits,
+    })
 }
 
 pub(crate) struct BuiltAgent {

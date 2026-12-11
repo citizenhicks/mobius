@@ -112,43 +112,18 @@ impl HostState {
                     respond(admission.reply, admission.result.map(|_| ()).map_err(|error| source_rejection(&error)), "source admission");
                     self.last_active = std::time::Instant::now();
                     self.settle_idle().await;
+                    if self.is_idle() {
+                        self.refresh_bot().await;
+                    }
                 }
                 command = self.commands.recv() => {
                     let Some(command) = command else { break };
                     if !Box::pin(self.handle(command)).await { break; }
                 }
-                event = self.running.events().recv() => if let Some(event) = event {
-                    self.last_active = std::time::Instant::now();
-                    if let Err(error) = self.apply_event(event).await {
-                        let message: Arc<str> = error.to_string().into();
-                        self.broadcast(ServerMessage::Error {
-                            code: "host_error".into(),
-                            message: Arc::clone(&message),
-                            fatal: true,
-                        });
-                        if let Err(activity_error) = self.fail_activity(&message).await {
-                            self.broadcast(ServerMessage::Error {
-                                code: "session_activity".into(),
-                                message: activity_error.to_string().into(),
-                                fatal: false,
-                            });
-                        }
+                event = self.running.events().recv() => {
+                    if !self.handle_live_event(event).await {
                         break;
                     }
-                } else {
-                    self.broadcast(ServerMessage::Error {
-                        code: "agent_stopped".into(),
-                        message: "the agent stopped".into(),
-                        fatal: true,
-                    });
-                    if let Err(error) = self.fail_activity("the agent stopped").await {
-                        self.broadcast(ServerMessage::Error {
-                            code: "session_activity".into(),
-                            message: error.to_string().into(),
-                            fatal: false,
-                        });
-                    }
-                    break;
                 }
             }
         }
@@ -181,6 +156,48 @@ impl HostState {
         self.alive.store(false, Ordering::Release);
         self.terminated.store(true, Ordering::Release);
         self.termination.notify_waiters();
+    }
+
+    async fn handle_live_event(
+        &mut self,
+        event: Option<mobius::backend::checkpoint::JournalEvent>,
+    ) -> bool {
+        let Some(event) = event else {
+            self.broadcast(ServerMessage::Error {
+                code: "agent_stopped".into(),
+                message: "the agent stopped".into(),
+                fatal: true,
+            });
+            if let Err(error) = self.fail_activity("the agent stopped").await {
+                self.broadcast(ServerMessage::Error {
+                    code: "session_activity".into(),
+                    message: error.to_string().into(),
+                    fatal: false,
+                });
+            }
+            return false;
+        };
+        self.last_active = std::time::Instant::now();
+        if let Err(error) = self.apply_event(event).await {
+            let message: Arc<str> = error.to_string().into();
+            self.broadcast(ServerMessage::Error {
+                code: "host_error".into(),
+                message: Arc::clone(&message),
+                fatal: true,
+            });
+            if let Err(activity_error) = self.fail_activity(&message).await {
+                self.broadcast(ServerMessage::Error {
+                    code: "session_activity".into(),
+                    message: activity_error.to_string().into(),
+                    fatal: false,
+                });
+            }
+            return false;
+        }
+        if self.is_idle() {
+            self.refresh_bot().await;
+        }
+        true
     }
 
     async fn shutdown_agent(&mut self) {
@@ -247,10 +264,10 @@ impl HostState {
                 last_sequence,
                 reply,
             } => {
-                respond(reply, self.snapshot_value(last_sequence).await, "snapshot");
+                respond(reply, self.snapshot_fresh(last_sequence).await, "snapshot");
             }
             HostCommand::Ready { reply } => {
-                respond(reply, self.ready().await.map_err(internal), "ready");
+                respond(reply, self.ready_fresh().await, "ready");
             }
             HostCommand::HistoryPage { before, reply } => {
                 respond(reply, self.history_page_value(before).await, "history page");
@@ -503,6 +520,21 @@ impl HostState {
                 respond(reply, Err(error), "source delivery");
             }
         }
+    }
+
+    async fn snapshot_fresh(
+        &mut self,
+        last_sequence: Option<u64>,
+    ) -> std::result::Result<HostSnapshot, Rejection> {
+        self.refresh_bot().await;
+        self.snapshot_value(last_sequence).await
+    }
+
+    async fn ready_fresh(
+        &mut self,
+    ) -> std::result::Result<crate::wire::SessionReadyPayload, Rejection> {
+        self.refresh_bot().await;
+        self.ready().await.map_err(internal)
     }
 
     pub(super) async fn snapshot_value(

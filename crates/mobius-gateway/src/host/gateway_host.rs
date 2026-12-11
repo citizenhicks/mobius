@@ -499,15 +499,18 @@ impl GatewayHost {
             )
         };
         // Installation can take minutes. Do not hold gateway locks or save the Bot yet.
-        if runtime_changed && let HarnessConfig::Mobius(composition) = &config {
-            crate::computer_runtime::prepare(
-                &state_dir,
-                &composition.middleware,
-                self.remote_desktop.configuration(),
-            )
-            .await
-            .map_err(invalid_config)?;
-        }
+        let prepared_computer =
+            if runtime_changed && let HarnessConfig::Mobius(composition) = &config {
+                crate::computer_runtime::prepare(
+                    &state_dir,
+                    &composition.middleware,
+                    self.remote_desktop.configuration(),
+                )
+                .await
+                .map_err(invalid_config)?
+            } else {
+                None
+            };
         let mutation = self.begin_mutation().await?;
         let state = self.state.lock().await;
         let previous = state.bots.bot(id).map_err(invalid_bot)?;
@@ -527,9 +530,9 @@ impl GatewayHost {
             let mut candidate = previous;
             candidate.description = identity.description.into();
             candidate.config = Arc::clone(&config);
-            let preparation = {
-                let gateway = state.config()?;
-                crate::harness::mobius::assembly::prepare_bot(
+            let gateway = state.config()?;
+            Some(
+                crate::harness::mobius::assembly::build_prepared_bot(
                     &gateway,
                     crate::bots::RuntimeBot {
                         record: Arc::new(candidate),
@@ -542,8 +545,9 @@ impl GatewayHost {
                     state.provider_epoch.load(Ordering::Acquire),
                     Arc::clone(self.remote_desktop.configuration()),
                 )
-            };
-            Some(preparation.await.map_err(invalid_config)?)
+                .map_err(invalid_config)?
+                .with_computer_runtime(prepared_computer),
+            )
         } else {
             None
         };

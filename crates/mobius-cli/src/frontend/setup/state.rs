@@ -628,6 +628,16 @@ impl SetupState {
     }
 
     pub(super) fn handle_models_key(&mut self, key: KeyEvent) -> Flow {
+        if self.mode == SetupMode::BotModel {
+            if key.code == KeyCode::Esc && self.unsaved && !self.discard_armed {
+                self.discard_armed = true;
+                return Flow::Continue;
+            }
+            self.discard_armed = false;
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                return self.finish();
+            }
+        }
         match key.code {
             KeyCode::Esc => {
                 if self.mode == SetupMode::BotModel {
@@ -638,7 +648,7 @@ impl SetupState {
             }
             KeyCode::Up | KeyCode::BackTab => self.move_selection(-1),
             KeyCode::Down | KeyCode::Tab => self.move_selection(1),
-            KeyCode::Char(' ') | KeyCode::Enter => {
+            KeyCode::Char(' ') => {
                 if self.on_apply_row() {
                     return self.finish();
                 }
@@ -647,6 +657,19 @@ impl SetupState {
                 }
                 if self.mode == SetupMode::BotModel {
                     self.select_model_row();
+                    self.unsaved = true;
+                }
+            }
+            KeyCode::Enter => {
+                if self.on_apply_row() {
+                    return self.finish();
+                }
+                if self.active_group().is_some_and(|g| g.supported) {
+                    return Flow::EditGroup;
+                }
+                if self.mode == SetupMode::BotModel {
+                    self.select_model_row();
+                    return self.finish();
                 }
             }
             _ => {}
