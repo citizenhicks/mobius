@@ -1,6 +1,6 @@
 [package]
 name = "mobius-cli"
-version = "0.18.1"
+version = "0.18.2"
 edition.workspace = true
 rust-version.workspace = true
 description = "The terminal client for a möbius gateway"
