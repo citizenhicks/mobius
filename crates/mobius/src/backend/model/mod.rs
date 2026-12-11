@@ -543,6 +543,13 @@ fn mark_commentary_before_tool_calls(output: &mut [Value]) {
     }
 }
 
+fn is_tool_search(kind: &str) -> bool {
+    kind == "tool_search_call"
+        || provider::providers()
+            .iter()
+            .any(|provider| provider.tool_search_type == Some(kind))
+}
+
 fn normalized_step_content(output: &[Value]) -> Result<Vec<ModelStepContent>> {
     let mut content = Vec::new();
     let final_message_index = output
@@ -563,7 +570,8 @@ fn normalized_step_content(output: &[Value]) -> Result<Vec<ModelStepContent>> {
                         item.get("type")
                             .and_then(Value::as_str)
                             .is_some_and(|kind| {
-                                kind == "web_search_call"
+                                is_tool_search(kind)
+                                    || kind == "web_search_call"
                                     || provider::providers()
                                         .iter()
                                         .any(|provider| provider.web_search_type == Some(kind))

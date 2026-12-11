@@ -9,7 +9,7 @@ jwt_auth_claim = "https://api.openai.com/auth"
 
 [headers]
 originator = "mobius"
-version = "0.166.0"
+version = "0.177.1"
 
 [websocket_headers]
 openai-beta = "responses_websockets=2026-02-06"

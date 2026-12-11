@@ -961,7 +961,11 @@ fn build_middleware(
                     ))
                 }
                 BuiltinMiddleware::Instructions => {
-                    Arc::new(Instructions::discover(project.then_some(workspace))?)
+                    // Optional workspace guidance can be present but unavailable offline.
+                    let Ok(guidance) = Instructions::discover(project.then_some(workspace)) else {
+                        continue;
+                    };
+                    Arc::new(guidance)
                 }
                 BuiltinMiddleware::Memory => Arc::new(
                     memory

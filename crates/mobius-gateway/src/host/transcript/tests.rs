@@ -708,6 +708,39 @@ fn a_streamed_answer_appends_text_then_the_final_message_replaces_it() {
 }
 
 #[test]
+fn a_streamed_discovery_preface_stays_before_the_tools_and_final_answer() {
+    let mut chat = Chat::new(0);
+    chat.send(None, started("t"), Vec::new());
+    chat.send(None, delta("t", "s", FinalAnswer, "Checking."), Vec::new());
+    chat.send(
+        None,
+        call_begin("t", "lookup"),
+        tool("lookup", FrontendBlock::default()),
+    );
+    chat.send(None, call_end("t", "lookup", false), Vec::new());
+    chat.send(None, delta("t", "s", FinalAnswer, "Done."), Vec::new());
+    chat.send(
+        None,
+        answer(
+            "t",
+            "s",
+            &[(Commentary, "Checking."), (FinalAnswer, "Done.")],
+        ),
+        Vec::new(),
+    );
+    chat.send(None, completed("t"), Vec::new());
+    assert_eq!(
+        chat.client.order(),
+        ["worked:t", "assistant:s:final_answer"]
+    );
+    assert_eq!(
+        chat.client.worked("worked:t").0,
+        ["assistant:s:commentary", "block:tools:lookup"]
+    );
+    assert_eq!(chat.client, Client::from_page(&chat.reducer.snapshot()));
+}
+
+#[test]
 fn a_streamed_answer_completed_as_commentary_keeps_one_row() {
     let mut chat = Chat::new(0);
     chat.send(None, started("t"), Vec::new());

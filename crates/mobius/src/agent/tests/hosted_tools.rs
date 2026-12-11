@@ -6,6 +6,7 @@ use crate::protocol::{HostedCallId, HostedToolExecution};
 
 #[derive(Clone, Copy)]
 enum SearchMode {
+    Discovery,
     Actual,
     PresentationOnly,
     Interrupted,
@@ -34,6 +35,19 @@ impl Model for HostedSearchModel {
     ) -> BoxFuture<'a, Result<ModelOutput>> {
         Box::pin(async move {
             let step = self.calls.fetch_add(1, Ordering::SeqCst);
+            if matches!(self.mode, SearchMode::Discovery) {
+                for id in ["a", "a", "b"] {
+                    events(ModelEvent::HostedToolCompleted(HostedToolExecution::new(
+                        HostedCallId::new(id)?,
+                        "tools_search",
+                        Some(serde_json::json!({"query":"files","private":"omit"})),
+                        None,
+                        [],
+                    )?))
+                    .await?;
+                }
+                return Ok(scripted_message("done"));
+            }
             if matches!(self.mode, SearchMode::Steps) {
                 assert_eq!(
                     request
@@ -133,6 +147,31 @@ async fn run_hosted(mode: SearchMode) -> (Arc<HostedSearchModel>, Vec<EventMsg>,
         .expect("load")
         .expect("checkpoint");
     (model, events, saved)
+}
+
+#[tokio::test]
+async fn hosted_discovery_publishes_paired_tool_events_without_local_execution() {
+    let (model, events, _) = run_hosted(SearchMode::Discovery).await;
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    let calls = events
+        .iter()
+        .filter_map(|event| match event {
+            EventMsg::ToolCallBegin(begin) => {
+                assert_eq!(begin.name.as_ref(), "tools_search");
+                assert_eq!(begin.arguments, serde_json::json!({"query":"files"}));
+                Some((begin.call_id.as_ref(), false))
+            }
+            EventMsg::ToolCallEnd(end) => {
+                assert!(!end.is_error);
+                Some((end.call_id.as_ref(), true))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [("a", false), ("a", true), ("b", false), ("b", true)]
+    );
 }
 
 #[tokio::test]

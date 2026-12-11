@@ -53,9 +53,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 diffy = "0.4.2"
 futures-util = { version = "0.3", features = ["sink"] }
 gpui = { package = "gpui-fast", version = "=0.1.22" }
-mobius = { version = "=0.18.3", path = "crates/mobius" }
+mobius = { version = "=0.18.4", path = "crates/mobius" }
 mobius-client = { path = "crates/mobius-client" }
-mobius-gateway = { version = "=0.18.3", path = "crates/mobius-gateway" }
+mobius-gateway = { version = "=0.18.4", path = "crates/mobius-gateway" }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
