@@ -528,17 +528,17 @@ pub(super) async fn validate_source(
             Ok(0)
         }
         HookSource::Session { session_id } => {
-            if crate::bots::is_persistent(session_id, bot_id) {
-                return Err(invalid_config(
-                    "a Bot cannot subscribe to its main conversation",
-                ));
-            }
             let summary = state
                 .checkpoints
                 .session_summary(session_id)
                 .await
                 .map_err(internal)?
                 .ok_or_else(unknown_session)?;
+            if summary.kind == mobius::backend::checkpoint::SessionKind::Persistent {
+                return Err(invalid_config(
+                    "a Bot cannot subscribe to its main conversation",
+                ));
+            }
             if *summary.session_context.owner_id != *bot_id {
                 return Err(unknown_session());
             }
@@ -628,7 +628,7 @@ pub(super) async fn require_session_target(
         .map_err(internal)?
         .ok_or_else(unknown_session)?;
     if !crate::bots::is_listed_root(&summary, bot_id)
-        || crate::bots::is_persistent(session_id, bot_id)
+        || summary.kind == mobius::backend::checkpoint::SessionKind::Persistent
     {
         return Err(unknown_session());
     }
@@ -729,6 +729,11 @@ async fn lifecycle_event(
                     session_id: session_id.share(),
                     turn_id: Arc::clone(turn_id),
                     outcome: execution.outcome,
+                    end_reason: execution.end_reason,
+                    silent: !checkpoints
+                        .session_summary(session_id)
+                        .await?
+                        .is_some_and(|summary| summary.catalog_visible),
                 },
                 turn_id,
             )

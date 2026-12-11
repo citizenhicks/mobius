@@ -146,13 +146,25 @@ func reveal(_ label: String) throws {
     throw Failure("Couldn't scroll to " + label)
 }
 
-func watchMenu() throws {
-    let row = try shown("macOS live watch")
-    let menus = try named("Automation actions").map(bounds)
-    guard let closest = menus.min(by: { abs($0.midY - row.y) < abs($1.midY - row.y) })
-    else { throw Failure("No automation row menu") }
-    try click(CGPoint(x: closest.midX, y: closest.midY))
+/// Opens the watch's card: its form's bar holds what can be done with it.
+func openWatch() throws {
+    try press("macOS live watch")
     _ = try control("Run now")
+}
+
+/// The watch card's own switch: the card answers to the same name, so look inside it.
+func watchSwitch() throws -> AXUIElement {
+    let card = try control("macOS live watch")
+    return try awaitState("the watch's switch") {
+        (attribute(card, "AXChildren") as? [AXUIElement] ?? [])
+            .flatMap { named("macOS live watch", within: $0) }.last
+    }
+}
+
+/// The toolbar's plus asks which kind of automation to add.
+func newAutomation(_ kind: String) throws {
+    try press("New automation")
+    try press(kind)
 }
 
 do {
@@ -163,75 +175,63 @@ do {
         try press("Bots")
         _ = try control("New automation")
     case "sources":
-        try press("New automation")
-        try press("Watch")
-        let sources = ["GitHub", "AgentMail", "Custom webhook", "Local script"]
-        try press(sources[0])
-        try set("Event name", "macos-verify-sources")
-        for (index, source) in sources.enumerated() {
-            if index > 0 {
-                try scroll(1800)
-                let tile = try bounds(control(source))
-                // The trailing checkbox and the rest of the tile select the same source.
-                try click(CGPoint(x: tile.maxX - 16, y: tile.maxY - 16))
-            }
-            let detail = ["Copy secret", "Save secret", "Copy secret", "Test gateway"][index]
-            _ = try control(detail)
-            for candidate in sources {
-                let expected = candidate == source
-                _ = try awaitState("selection for " + candidate) {
-                    let element = try control(candidate)
-                    return (attribute(element, "AXValue") as? NSNumber)?.boolValue == expected ? true : nil
-                }
-            }
+        try newAutomation("Watch")
+        // Each source is a card that opens its page; Back returns to the cards.
+        for (index, source) in ["GitHub", "AgentMail", "Custom webhook", "Local script"].enumerated() {
+            try press(source)
+            _ = try control("Connect")
+            _ = try shown("Security")
             try capture("macos-source-" + String(index + 1))
+            try press("Back")
         }
-        try press("Cancel")
+        try press("Close")
     case "prepare":
-        try press("New automation")
-        try press("Watch")
+        try newAutomation("Watch")
         try press("Local script")
+        try press("Connect")
         try set("Event name", "macos-before-rename")
-        _ = try control("Test gateway")
+        _ = try control("Copy command")
         try set("Event name", "macos-tests-finished")
-        _ = try control("Test gateway")
+        _ = try control("Copy command")
+        try press("Next")
         try press("Test gateway")
         _ = try shown("Gateway test passed")
-        _ = try shown("Waiting for test event")
         try capture("macos-unsaved-hook")
     case "save-received-watch":
-        try reveal("Received ")
+        _ = try shown("Received ")
         try capture("macos-sender-received")
-        try reveal("Prompt")
-        try set("Automation prompt", "macOS live watch")
+        try press("Next")
+        try set("Instructions", "macOS live watch")
         try press("Create")
         _ = try shown("macOS live watch")
         try capture("macos-watch-saved")
     case "schedule":
-        try press("New automation")
+        try newAutomation("Schedule")
         // The dialog exposes its controls before its opening transition settles.
-        _ = try shown("Daily at ")
+        _ = try shown("Repeat")
         try press("Daily", native: true)
         try press("Once", native: true)
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd HH:mm"
         try set("Run at", format.string(from: Date.now.addingTimeInterval(105)))
-        try set("Automation prompt", "macOS live schedule")
+        try set("Instructions", "macOS live schedule")
         try capture("macos-schedule-editor")
         try press("Create")
         _ = try shown("macOS live schedule")
         try capture("macos-schedule-saved")
     case "pause":
-        try watchMenu()
-        try press("Pause", native: true)
+        guard AXUIElementPerformAction(try watchSwitch(), "AXPress" as CFString) == .success else {
+            throw Failure("Couldn't toggle the watch's switch")
+        }
     case "verify-pause":
-        try watchMenu()
-        _ = try control("Resume")
+        _ = try awaitState("the watch's switch off") {
+            (attribute(try watchSwitch(), "AXValue") as? NSNumber)?.boolValue == false ? true : nil
+        }
         try capture("macos-paused-actions")
     case "reply":
-        try watchMenu()
-        try press("Open conversation", native: true)
+        try openWatch()
+        try press("Open chat")
         _ = try shown("Automation fixture answer")
         try capture("macos-delivered-reply")
     default:

@@ -1,20 +1,23 @@
 # Vendored UI dependencies
 
-GPUI Kit 0.12.0 uses its optional `gpui-fast` backend with default features disabled.
+GPUI Kit 0.13.0 uses its optional `gpui-fast` backend with default features disabled.
 Fast’s platform crate still resolves its iOS backend in the cross-platform lockfile.
 That backend depends on `gpui-pre`. The empty local crate satisfies its version
 requirement and keeps the full Pre renderer out of macOS vendor exports. The app enables Fast’s test support directly.
 
 ## GPU-presented motion: proposed API exception
 
-Fast 0.1.20 can animate a single SVG on its shared clock with
+Fast 0.1.22 can animate a single SVG on its shared clock with
 `Svg::with_timed_transformation`. The app still needs retained motion around
 mixed child elements and a per-glyph reveal and highlight in the Metal shader.
 The loading spinner uses the published SVG animation API. Window presentation uses
 Fast’s frame pacer for both SVGs and custom motion. Only the custom sampler and
 its completion deadline are specific to the app’s motion.
 
-The two Fast crates are the published Apache-2.0 0.1.20 archives, with a manually
+Fast 0.1.22 adds paint-time glyph transforms and tracks images across retained
+frames. The app still needs its presentation-time motion sampler and Metal bot-face shader.
+
+The two Fast crates are the published Apache-2.0 0.1.22 archives, with a manually
 reviewed port of a2e2e1bd. New runtime state, algorithms and tests live under
 `src/fast/motion.rs`; upstream files contain qualified hooks, index fields, and
 individual exports. Both Metal build modes read the published shader. The build checks its FNV-1a
@@ -82,18 +85,14 @@ shader code is two more hunks of `fast/motion.patch`. Other renderers draw
 nothing for the tag. Approved by the application owner, not by upstream.
 GPU cost is unmeasured: measure on representative hardware before release.
 
-## Image eviction: proposed API exception
+## Image eviction
 
-The manually reviewed ae2c2ba3 memory slice uses one additional owner API,
-`App::take_asset<A>`, implemented entirely in `fast/asset_cache.rs`. It removes
-an existing cache entry and returns completed output without starting a load;
-pending work is cancelled. This proposed extension is within the approved cache-fix scope, not
-upstream approval. Existing public methods keep their contracts. It replaces
-fetch-then-remove during image eviction: no speculative load and one cache-key
-removal rather than loading/looking up an entry merely to discard it. The app
-uses the returned image with the existing `drop_image`, including the current
-window, before deleting the discarded thumbnail off-thread. A cache-boundary
-test covers absent, completed and pending entries and counts loader calls.
+Fast 0.1.22 tracks decoded images through weak references and keeps atlas tiles
+alive while a retained frame still paints them. Mobius discards a thumbnail with
+upstream `App::remove_asset` and deletes its file off-thread. The atlas reclaims
+the inactive tile when the last image owner releases it. This replaces the
+private `App::take_asset` patch. The cache test covers absent, completed and
+pending entries and counts loader calls.
 
 Recent-cache retention follows the real tab owner: one chat plus companion tabs.
 Keep open/document references and unsent drafts; keep the four recent chats.
@@ -112,8 +111,8 @@ content remains. Static scroll content still promotes normally.
 `Scene::insert`: copied primitives receive the current scene's scope, while replay
 and rounded-clip scenes explicitly preserve/remap indices with their own tables.
 This body split is an additional proposed upstream-file exception, beyond the
-qualified hooks. `Window::rendered_scene` lives in Fast's stats owner and is
-available only with test-support or bench-support; shipping API is unchanged.
+qualified hooks. The motion tests inspect the retained frame through Fast’s published
+`Window::painted_scene` test API.
 
 The ordinary app tests execute the motion invariants and virtual scroll/list
 windows, checking fresh, scrolled, and retained scenes against a different sibling

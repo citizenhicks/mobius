@@ -10,6 +10,7 @@ mod glyphs;
 #[cfg(test)]
 mod guard;
 mod list;
+mod moon;
 mod morph;
 pub(crate) mod motion;
 mod navigation;
@@ -27,12 +28,13 @@ pub(crate) use bot_face::{BotFace, BotFaceView, BotMood, lively_face};
 pub(crate) use cards::{Card, CardDetail, CardGrid, CardMark, CardSwitch, CardZoom};
 pub(crate) use controls::*;
 pub(crate) use dialog::{
-    EditKind, TextEdit, WorkspaceDialogPart, dialog_actions, dialog_body, labelled,
+    EditKind, TextEdit, WorkspaceDialogPart, dialog_actions, dialog_bar, dialog_body, labelled,
 };
 pub(crate) use feedback::*;
 pub(crate) use format::*;
 pub(crate) use glyphs::*;
 pub(crate) use list::*;
+pub(crate) use moon::ThinkingMark;
 pub(crate) use morph::morph_icon;
 pub(crate) use navigation::*;
 pub(crate) use shape::{Shape, pill_quad};

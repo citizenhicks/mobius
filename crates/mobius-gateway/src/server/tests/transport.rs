@@ -338,7 +338,7 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
     stream
         .write_all(
             format!(
-                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-3-pq\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-4-pq\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
             )
             .as_bytes(),
         )
@@ -707,6 +707,7 @@ async fn paired_watch_setup_receives_each_source_before_arming() {
 
 fn local_watch_definition(workspace: &Path, bot_id: &Arc<str>, name: &str) -> RoutineDefinition {
     RoutineDefinition {
+        completion_policy: None,
         answer_in: RoutineDestination::Bot,
         workspace: workspace.to_owned(),
         instructions: "Report the script outcome".into(),

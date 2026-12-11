@@ -20,9 +20,48 @@ use crate::protocol::SessionContext;
 
 pub(super) const TURN_PAGE_BATCH_SIZE: usize = 100;
 
+/// What a session is for, fixed when it is created.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// An ordinary chat.
+    #[default]
+    Chat,
+    /// An owner's one permanent conversation.
+    Persistent,
+    /// An unattended run that answers in its own session.
+    Run,
+    /// An unattended run that tells its user only what it reports.
+    Check,
+}
+
+impl SessionKind {
+    /// The name this kind is stored under.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Persistent => "persistent",
+            Self::Run => "run",
+            Self::Check => "check",
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for SessionKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        [Self::Chat, Self::Persistent, Self::Run, Self::Check]
+            .into_iter()
+            .find(|kind| value.as_str() == Ok(kind.as_str()))
+            .ok_or(rusqlite::types::FromSqlError::InvalidType)
+    }
+}
+
 /// Catalog metadata for one durable session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
+    /// What the session is for.
+    pub kind: SessionKind,
     /// The session identifier.
     pub session_id: SessionId,
     /// The session context.

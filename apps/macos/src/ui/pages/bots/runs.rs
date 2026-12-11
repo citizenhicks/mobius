@@ -5,8 +5,8 @@ use super::menu::{MenuAction, fill_menu};
 use super::schedule::run_status_label;
 use crate::ui::Workspace;
 use crate::ui::primitives::{
-    Group, Row, Section, Type, Typography as _, ago, alpha, first_line, glyph, icon, inset,
-    palette, single_line, space, status_dot,
+    Group, Type, Typography as _, ago, alpha, first_line, glyph, icon, inset, palette, single_line,
+    space, status_dot,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,7 +20,8 @@ use std::sync::Arc;
 const RUNS_PAGE: usize = 5;
 
 impl Workspace {
-    pub(super) fn runs_section(&self, bot_id: &str, cx: &Context<Self>) -> Section {
+    /// The Bot's automation runs, latest first; none when nothing has run.
+    pub(super) fn runs_group(&self, bot_id: &str, cx: &Context<Self>) -> Option<Group> {
         let mut runs: Vec<_> = self
             .client
             .state
@@ -31,17 +32,17 @@ impl Workspace {
         runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
         let key = format!("runs:{bot_id}");
         let shown = self.shown(&key, RUNS_PAGE);
-        let mut group = Group::new();
         if runs.is_empty() {
-            group = group.child(Row::empty("no-runs", "No routine runs yet."));
+            return None;
         }
+        let mut group = Group::new();
         for run in runs.iter().take(shown) {
             group = group.child(self.run_row(run, cx));
         }
         if runs.len() > shown {
             group = group.child(Self::show_more(key, RUNS_PAGE, cx));
         }
-        Section::new("Run history").child(group)
+        Some(group)
     }
 
     fn run_row(&self, run: &RoutineRun, cx: &Context<Self>) -> AnyElement {

@@ -4,6 +4,7 @@ use crate::wire::{
     BotAction, BotSubscription, HookBinding, HookData, HookEvent, HookKind, HookSource,
 };
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::model::{Model, ModelEventSink, ModelOutput, ModelRequest, ModelRouter};
 use mobius::protocol::{ActiveMessageDelivery, MessageSource, ToolDiscoveryMode};
 
@@ -124,7 +125,13 @@ async fn project_free_chats_expose_reads_without_coding_mutations() {
         .await
         .unwrap();
     let ordinary = gateway
-        .create_session_with_id(None, &bot.id, SessionId::generate(), true, "test")
+        .create_session_with_id(
+            None,
+            &bot.id,
+            SessionId::generate(),
+            SessionKind::Chat,
+            "test",
+        )
         .await
         .unwrap();
     let chats = [(main, true), (ordinary, false)];
@@ -386,7 +393,10 @@ async fn a_steered_idle_turn_publishes_normal_activity_and_hooks_without_an_extr
                 HookData::SessionTurnStarted { turn_id, .. } if turn_id == &idle_turn => {
                     hooks.push("started");
                 }
-                HookData::SessionTurnFinished { turn_id, .. } if turn_id == &idle_turn => {
+                HookData::SessionTurnFinished {
+                    turn_id, silent, ..
+                } if turn_id == &idle_turn => {
+                    assert!(!silent, "a visible chat's turn end may notify");
                     hooks.push("finished");
                 }
                 _ => {}

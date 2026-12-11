@@ -1,5 +1,6 @@
 use super::super::telemetry::cancellation_reason;
 use super::{ActiveRoutine, HostState, MessageTarget};
+use crate::harness::mobius::persistent_chat::reported;
 use crate::host::catalog::{activity_catalog, gateway_catalog, update_session_activity};
 use crate::host::git::{status as git_status, switch_branch as switch_workspace_branch};
 use crate::host::rejection::{Rejection, internal};
@@ -14,6 +15,7 @@ use crate::wire::{
 };
 use crate::{Error, Result};
 use chrono::Utc;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::checkpoint::TranscriptPageRequest;
 use mobius::backend::checkpoint::{ExecutionOutcome, JournalEvent};
 use mobius::protocol::{Event, EventMsg, FrontendEvent, ModelStepContentPhase};
@@ -41,7 +43,17 @@ impl HostState {
                 self.idle_turn = turn.idle.then(|| Arc::clone(&turn.turn_id));
                 if !turn.idle {
                     self.last_assistant_text = None;
+                    self.report = None;
                 }
+            }
+            // The first accepted report is the run's; a refused call leaves it alone.
+            EventMsg::ToolCallBegin(call)
+                if self.spec.kind == SessionKind::Check && self.report.is_none() =>
+            {
+                self.report = reported(call).map(|message| (Arc::clone(&call.call_id), message));
+            }
+            EventMsg::ToolCallEnd(call) if call.is_error => {
+                self.report.take_if(|(call_id, _)| *call_id == call.call_id);
             }
             EventMsg::AssistantMessage(message) => {
                 if let Some(text) = assistant_text(message) {
@@ -55,7 +67,7 @@ impl HostState {
                 bot_id = %self.spec.bot_id,
                 turn_id = %turn.turn_id,
                 submission_id = ?event.submission_id,
-                reason = cancellation_reason(&turn.reason, self.turn_error.is_some()),
+                reason = cancellation_reason(turn.end_reason, self.turn_error.is_some()),
                 "turn aborted"
             ),
             // Compaction middleware counts a compaction once its turn ends.
@@ -90,9 +102,13 @@ impl HostState {
             {
                 status = RoutineRunStatus::Cancelled;
             }
-            let (message, class) = failure.map_or((None, None), |failure| {
-                (Some(failure.message), failure.class)
-            });
+            let (message, class) = match failure {
+                Some(failure) => (Some(failure.message), failure.class),
+                None if status == RoutineRunStatus::Succeeded => {
+                    (self.report.take().map(|(_, message)| message), None)
+                }
+                None => (None, None),
+            };
             self.bots.finish_run(active.run, status, message, class)?;
         }
         if let Some(activity) = next_activity {

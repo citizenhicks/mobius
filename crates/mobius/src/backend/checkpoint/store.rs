@@ -13,7 +13,6 @@ use super::ActiveModelStep;
 use super::ContextRewrite;
 use super::EventPage;
 use super::EventPageRequest;
-use super::ExecutionOutcome;
 use super::ExecutionPage;
 use super::ExecutionPageRequest;
 use super::ExecutionPhase;
@@ -28,6 +27,8 @@ use super::SessionSummary;
 use super::TimestampedEvent;
 use super::TranscriptPage;
 use super::TranscriptPageRequest;
+use super::TurnEndReason;
+use super::outcome_of;
 use crate::BoxFuture;
 use crate::Error;
 use crate::Result;
@@ -57,6 +58,8 @@ pub struct Checkpoint {
     pub metadata: BTreeMap<String, Value>,
     /// The catalog visible.
     pub catalog_visible: bool,
+    /// What the session is for.
+    pub kind: super::SessionKind,
     /// The first user message.
     pub first_user_message: Option<String>,
     /// The model route.
@@ -120,6 +123,7 @@ impl Checkpoint {
             session_context: Arc::default(),
             metadata: BTreeMap::new(),
             catalog_visible: true,
+            kind: super::SessionKind::Chat,
             first_user_message: None,
             model_route: None,
             context_model_route: None,
@@ -238,7 +242,7 @@ impl Checkpoint {
 
     pub(crate) fn finish_execution(
         &mut self,
-        outcome: ExecutionOutcome,
+        end_reason: Option<TurnEndReason>,
         finished_at_ms: i64,
     ) -> Result<ExecutionRecord> {
         if self.active_model_step.is_some() {
@@ -260,7 +264,8 @@ impl Checkpoint {
             started_at_ms: active.started_at_ms,
             finished_at_ms,
             elapsed_ms,
-            outcome,
+            outcome: outcome_of(end_reason),
+            end_reason,
             model_calls: active.model_calls,
             tool_calls: active.tool_calls,
             failed_tool_calls: active.failed_tool_calls,

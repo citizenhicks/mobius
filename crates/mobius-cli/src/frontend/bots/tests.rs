@@ -22,6 +22,7 @@ fn routine(id: &str) -> Routine {
             },
             action: mobius_gateway::wire::RoutineAction::Start,
         }],
+        completion_policy: None,
         enabled: true,
         finished: false,
         next_run_at: Some(1),

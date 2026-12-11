@@ -5,3 +5,7 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
+
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Report the failed operation at its owner" },
+]

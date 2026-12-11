@@ -538,6 +538,86 @@ pub(super) const SCENARIOS: &[Scenario] = &[
             this.routine_dialog(id, None, window, cx);
         }
     }),
+    ("bots-watch-dialog", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.watch_dialog(id, window, cx);
+        }
+    }),
+    // A new watch's later pages, on fixture sources; nothing is sent.
+    ("bots-watch-source", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 0, None, window, cx);
+        }
+    }),
+    ("bots-watch-source-mail", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 1, None, window, cx);
+        }
+    }),
+    ("bots-watch-connect", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 0, Some(0), window, cx);
+        }
+    }),
+    ("bots-watch-connect-mail", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 1, Some(0), window, cx);
+        }
+    }),
+    ("bots-watch-connect-local", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 3, Some(0), window, cx);
+        }
+    }),
+    ("bots-watch-test", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 0, Some(1), window, cx);
+        }
+    }),
+    ("bots-watch-events", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 0, Some(2), window, cx);
+        }
+    }),
+    ("bots-watch-events-custom", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.snapshot_watch(&id, 2, Some(2), window, cx);
+        }
+    }),
+    // A saved automation's Edit dialog: the gateway's first watch, else its first automation.
+    ("bots-routine-edit", |this, window, cx| {
+        overview(this, window, cx);
+        let routines = &this.client.state.routines;
+        let routine = routines
+            .iter()
+            .find(|r| r.instructions.contains("watch"))
+            .or_else(|| routines.first());
+        let routine = routine.cloned(); // rules-allow: the editor owns the routine it opens on
+        if let Some(routine) = routine.map(Rc::new) {
+            this.routine_dialog(Arc::clone(&routine.bot_id), Some(routine), window, cx);
+        }
+    }),
+    ("bots-recipe-proactive", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.recipe_dialog(id, "proactive_agent", window, cx);
+        }
+    }),
+    ("bots-recipe-email", |this, window, cx| {
+        overview(this, window, cx);
+        if let Some(id) = bot(this) {
+            this.recipe_dialog(id, "bot_email", window, cx);
+        }
+    }),
     ("bots-delete-confirm", |this, window, cx| {
         this.select_section(Section::Bots, window, cx);
         let id = this.client.state.gateway.as_ref().and_then(|gateway| {

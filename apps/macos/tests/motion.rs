@@ -214,7 +214,7 @@ fn scrolling_and_retained_paint_keep_their_own_motion(cx: &mut TestAppContext) {
             }
             window
                 .update(cx, |_, window, _| {
-                    assert!(window.rendered_scene().layers.frames.iter().any(|layer| layer.tile_size == 0 && layer.content.scene().is_some()), "fixture must compile a rounded clip scene");
+                    assert!(window.painted_scene().layers.frames.iter().any(|layer| layer.tile_size == 0 && layer.content.scene().is_some()), "fixture must compile a rounded clip scene");
                     assert!(
                         window.layout_stats().layer_frames_composited > 0,
                         "static {kind:?} fixture (list={}) must promote a layer before its content starts moving: {:?}", state.is_some(), window.layout_stats()
@@ -233,7 +233,7 @@ fn scrolling_and_retained_paint_keep_their_own_motion(cx: &mut TestAppContext) {
                 window
                     .update(cx, |_, window, _| {
                         assert!(
-                            check(window.rendered_scene(), window.scale_factor()) > 0,
+                            check(window.painted_scene(), window.scale_factor()) > 0,
                             "moving content must be painted"
                         );
                     })
@@ -247,7 +247,7 @@ fn scrolling_and_retained_paint_keep_their_own_motion(cx: &mut TestAppContext) {
                 window
                     .update(cx, |_, window, _| {
                         assert!(
-                            check(window.rendered_scene(), window.scale_factor()) > 0,
+                            check(window.painted_scene(), window.scale_factor()) > 0,
                             "retained content must keep animating"
                         );
                     })

@@ -2,6 +2,7 @@
 
 use mobius::SessionId;
 mod events;
+mod recipes;
 mod storage;
 pub(crate) mod watches;
 #[cfg(test)]
@@ -10,6 +11,7 @@ pub(crate) use events::{
     MAX_HOOK_ANCESTRY, PendingHookAction, TelemetryEvent, report_text, report_transcript_text,
     stable_id, subscription_source,
 };
+pub(crate) use recipes::{automation_recipes, note_no_report};
 
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
@@ -102,6 +104,8 @@ pub(crate) struct StoredRoutine {
     pub(crate) workspace: PathBuf,
     pub(crate) instructions: PathBuf,
     pub(crate) bindings: Vec<StoredRoutineBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) completion_policy: Option<crate::wire::RoutineCompletionPolicy>,
     pub(crate) enabled: bool,
 }
 
@@ -516,7 +520,15 @@ impl BotStore {
         if self.storage.load_catalog()?.is_some() {
             return Ok(None);
         }
-        let config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
+        let mut config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
+        let compaction = mobius::middleware::compaction::MANIFEST.id;
+        config.middleware.enabled.clear();
+        config.middleware.set_enabled(compaction, true);
+        config.middleware.set_setting(
+            compaction,
+            "allow_model_compaction",
+            Some(mobius::protocol::FrontendSettingValue::String("on".into())),
+        );
         let approval = ApprovalMode::Mobius(Arc::new(
             crate::harness::mobius::middleware_manifest::MobiusSettings::parse(&config.middleware)?,
         ));
@@ -867,6 +879,16 @@ impl BotStore {
             let mut state = self.fresh_state()?;
             reject_bot_mutation_if_deleting(&state)?;
             find_bot_mut(&mut state, bot_id)?;
+            if let Some(recipe) = recipes::recipe_id(definition.completion_policy.as_ref())
+                && state.routines.iter().any(|routine| {
+                    &*routine.bot_id == bot_id
+                        && recipes::recipe_id(routine.completion_policy.as_ref()) == Some(recipe)
+                })
+            {
+                return Err(Error::Invalid(format!(
+                    "this bot already has the `{recipe}` automation"
+                )));
+            }
             let now = Utc::now().timestamp();
             let bindings = definition
                 .bindings
@@ -887,6 +909,7 @@ impl BotStore {
             workspace,
             instructions: path,
             bindings,
+            completion_policy: definition.completion_policy.clone(), // rules-allow: the saved rule owns its policy
             enabled: true,
         });
         let committed = (|| {
@@ -967,6 +990,7 @@ impl BotStore {
         let index = resolve_routine(&state.routines, id)?;
         let existing = routine_at(&state.routines, index)?;
         if existing.answer_in == definition.answer_in
+            && existing.completion_policy == definition.completion_policy
             && existing.workspace == workspace
             && self.read_routine_instructions(existing)? == definition.instructions.trim()
             && existing
@@ -1013,6 +1037,9 @@ impl BotStore {
             Err(error) => return Err(discard_staged(&path, error)),
         };
         stored.answer_in.clone_from(&definition.answer_in);
+        stored
+            .completion_policy
+            .clone_from(&definition.completion_policy);
         stored.workspace = workspace;
         stored.instructions = path;
         let committed = (|| {
@@ -1194,6 +1221,7 @@ impl BotStore {
         Ok(Routine {
             last_delivery,
             answer_in: stored.answer_in,
+            completion_policy: stored.completion_policy,
             id: stored.id,
             bot_id: stored.bot_id,
             workspace: stored.workspace,
@@ -1756,6 +1784,7 @@ pub(crate) fn validate_definition(
         validate_stored_workspace(&definition.workspace)?;
     }
     validate_instructions(&definition.instructions)?;
+    recipes::validate_policy(&definition.answer_in, definition.completion_policy.as_ref())?;
     validate_bindings(definition.bindings.iter(), depth, timestamp_limit)
 }
 
@@ -2181,11 +2210,6 @@ pub(crate) fn conversation_session_id(bot_id: &str) -> String {
 /// The Bot whose permanent conversation `session_id` names.
 pub(crate) fn conversation_owner(session_id: &str) -> Option<&str> {
     session_id.strip_prefix(CONVERSATION_PREFIX)
-}
-
-/// Whether `session_id` is `owner_id`'s permanent conversation.
-pub(crate) fn is_persistent(session_id: &str, owner_id: &str) -> bool {
-    conversation_owner(session_id) == Some(owner_id)
 }
 
 /// Whether `summary` is one of `bot_id`'s listed top-level chats.

@@ -148,7 +148,9 @@ fn path() -> anyhow::Result<PathBuf> {
     }
     let home =
         std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Home directory unavailable"))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Mobius Desktop/preferences.json"))
+    Ok(PathBuf::from(home)
+        .join(crate::DESKTOP_SUPPORT)
+        .join("preferences.json"))
 }
 
 #[cfg(test)]

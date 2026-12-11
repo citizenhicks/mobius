@@ -9,6 +9,7 @@ mod menu;
 mod model;
 mod overview;
 mod pin;
+mod recipes;
 mod routine_dialog;
 mod routine_form;
 mod routines;

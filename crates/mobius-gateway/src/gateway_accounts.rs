@@ -300,7 +300,10 @@ fn token_path() -> Result<PathBuf> {
         return Ok(path.into());
     }
     env::home_dir()
-        .map(|path| path.join(".mobius").join("gateway-tokens.json"))
+        .map(|path| {
+            path.join(crate::config::INSTANCE_DIRECTORY)
+                .join("gateway-tokens.json")
+        })
         .ok_or_else(|| {
             Error::Invalid("cannot determine token path; set MOBIUS_GATEWAY_TOKEN_FILE".into())
         })

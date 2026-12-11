@@ -5,8 +5,9 @@ use super::attachment_stack::FileRow;
 use crate::gateway::RowChild;
 use crate::gateway::{TranscriptEntry, TranscriptStore};
 use crate::ui::primitives::{
-    Notice, Shape as _, Shimmer, Tone, Type, Typography as _, chevron, clock_duration, counted,
-    first_line, glyph, height, icon, morph_icon, motion, palette, space, symbol_icon_or,
+    Notice, Shape as _, Shimmer, THINKING, ThinkingMark, Tone, Type, Typography as _, chevron,
+    clock_duration, counted, first_line, glyph, height, icon, morph_icon, motion, palette, space,
+    symbol_icon_or,
 };
 use crate::ui::theme::Palette;
 use crate::ui::{Workspace, chat};
@@ -25,7 +26,7 @@ use mobius_gateway::wire::ActivityCounts;
 use mobius_gateway::wire::{TranscriptItemContent, TranscriptRow};
 
 /// A disclosure summary row: glyph, one line of muted text and a trailing mark.
-fn summary_row(
+pub(super) fn summary_row(
     glyph: impl IntoElement,
     text: impl IntoElement,
     trailing: AnyElement,
@@ -60,7 +61,7 @@ impl Workspace {
     }
 
     /// A native keyboard-accessible disclosure trigger; resource actions remain siblings.
-    fn disclosure_button(
+    pub(super) fn disclosure_button(
         &self,
         button_id: SharedString,
         id: &str,
@@ -92,12 +93,12 @@ impl Workspace {
     }
 
     /// Whether a disclosure's body shows: expanded, or still closing.
-    fn disclosure_shows(&self, id: &str) -> bool {
+    pub(super) fn disclosure_shows(&self, id: &str) -> bool {
         self.expanded.contains(id) || motion::visible(&format!("{id}:body"))
     }
 
     /// A header over a body that opens and closes to its measured height, fading with it.
-    fn disclosure(
+    pub(super) fn disclosure(
         &self,
         id: &str,
         header: impl IntoElement,
@@ -163,7 +164,7 @@ impl Workspace {
                 .find_map(|entry| activity_line(entry).map(|line| (entry, line)));
             match step {
                 Some((entry, line)) => (activity_glyph(entry), line),
-                None => ("hi.loader", "thinking".into()),
+                None => (THINKING, "thinking".into()),
             }
         });
         let (glyph_name, text) = match &live {
@@ -287,7 +288,7 @@ impl Workspace {
         let heading = summary_row(
             morph_icon(
                 format!("{id}:glyph"),
-                last.map_or("hi.loader", activity_glyph),
+                last.map_or(THINKING, activity_glyph),
                 glyph::INLINE,
                 p.icon_ink(),
             ),
@@ -397,10 +398,7 @@ impl Workspace {
             .typography(Type::Body)
             .text_color(p.muted)
             .cursor_pointer()
-            .child(first_line(
-                Type::Body,
-                icon("hi.loader", &p).size(glyph::INLINE),
-            ))
+            .child(first_line(Type::Body, ThinkingMark(glyph::INLINE)))
             .child(div().flex_1().min_w_0().child(text));
         #[cfg(feature = "snapshot")]
         let line = line.child(crate::ui::snapshot::track(&id));
@@ -712,7 +710,7 @@ pub(in crate::ui) fn activity_summary(counts: ActivityCounts) -> String {
 
 /// The mark a step carries in its own line and, while it is the newest, in its run's header.
 fn activity_glyph(entry: &TranscriptEntry) -> &'static str {
-    entry.block().map_or("hi.loader", event_glyph)
+    entry.block().map_or(THINKING, event_glyph)
 }
 
 /// What a step says it is doing: a reasoning title, or the block's title with the block
@@ -748,7 +746,7 @@ fn event_glyph(block: &FrontendBlock) -> &'static str {
 }
 
 /// Tool output: code type in a control card, scrolling past 320 points.
-fn output_body(id: &str, text: String, p: &Palette) -> AnyElement {
+pub(super) fn output_body(id: &str, text: String, p: &Palette) -> AnyElement {
     div()
         .id(SharedString::from(format!("{id}:output")))
         .max_h(height::LIST_MAX)

@@ -34,6 +34,7 @@ use crate::wire::{
 use crate::{Error, Result};
 use futures_util::future::OptionFuture;
 use mobius::SessionId;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::checkpoint::sqlite::SqliteCheckpoint;
 use mobius::backend::checkpoint::{CheckpointStore, SessionSummary};
 use mobius::backend::session_files::SessionFileStore;
@@ -576,7 +577,7 @@ impl GatewayHost {
             Some(workspace),
             bot_id,
             SessionId::generate(),
-            true,
+            SessionKind::Chat,
             "mobius-gateway",
         )
         .await
@@ -602,7 +603,7 @@ impl GatewayHost {
         workspace: Option<&Path>,
         bot_id: &str,
         session_id: SessionId,
-        catalog_visible: bool,
+        kind: SessionKind,
         origin_label: &str,
     ) -> std::result::Result<HostHandle, Rejection> {
         let mutation = self.begin_mutation().await?;
@@ -620,7 +621,8 @@ impl GatewayHost {
         .await
         .map_err(internal)?
         .map_err(invalid_workspace)?;
-        spec.catalog_visible = catalog_visible;
+        spec.kind = kind;
+        spec.catalog_visible = crate::config::listed(kind);
         let capacity = self.ensure_capacity().await?;
         let state = self.state.lock().await;
         if let Some(host) = state
@@ -639,7 +641,7 @@ impl GatewayHost {
             .start_reserved_session(spec, starting, origin_label, true)
             .await?;
         drop(capacity);
-        if catalog_visible {
+        if crate::config::listed(kind) {
             self.broadcast_sessions().await?;
         }
         Ok(host)
@@ -753,7 +755,7 @@ impl GatewayHost {
                         None,
                         &bot_id,
                         session_id.share(),
-                        true,
+                        SessionKind::Persistent,
                         "persistent chat",
                     )
                     .await?;
@@ -837,6 +839,7 @@ impl GatewayHost {
         .map_err(internal)?
         .map_err(invalid_config)?;
         spec.catalog_visible = checkpoint.catalog_visible;
+        spec.kind = checkpoint.kind;
         if checkpoint.session_context.owner_id != spec.bot_id {
             return Err(invalid_session_bot());
         }
@@ -1132,7 +1135,7 @@ pub(super) async fn require_catalog_session(
 pub(super) fn reject_persistent_session(
     summary: &SessionSummary,
 ) -> std::result::Result<(), Rejection> {
-    if crate::bots::is_persistent(&summary.session_id, &summary.session_context.owner_id) {
+    if summary.kind == SessionKind::Persistent {
         return Err(Rejection::new(
             "persistent_chat",
             "this conversation belongs permanently to its Bot",

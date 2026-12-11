@@ -731,6 +731,7 @@ async fn serve_authenticated_connection(
     let mut samples = bots.storage.samples.subscribe();
     let mut desktop_changes = host.remote_desktop.subscribe();
     view.watch_presets = super::watch_http::presets(client.watch_https)?;
+    view.automation_recipes = crate::bots::automation_recipes(client.watch_https);
     view.desktop_transport = client.desktop_transport;
     view.local = client.local;
     view.client = client.client;

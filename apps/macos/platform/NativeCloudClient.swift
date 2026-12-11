@@ -53,7 +53,8 @@ struct CloudConfig: Codable, Equatable, Sendable {
     var ageGate: Int?
 
     static let file = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: ".mobius/cloud.json")
+        .appending(path: Bundle.main.bundleIdentifier == "app.mobius.desktop.nightly"
+            ? ".mobius-nightly/cloud.json" : ".mobius/cloud.json")
     static let current = load(
         bundled: Bundle.main.object(forInfoDictionaryKey: "MobiusCloud") as? [String: Any])
 
@@ -109,6 +110,16 @@ struct CloudConfig: Codable, Equatable, Sendable {
             NSLog("möbius: ignoring invalid %@", file.path)
             return defaults
         }
+        // Older production builds saved their bundled defaults as a complete user file.
+        if defaults?.api.absoluteString == "https://mobius-prod.thinkingsand.dev/",
+            NSDictionary(dictionary: user).isEqual(to: [
+                "api": "https://mobius.thinkingsand.dev/", "site": "https://mobius.thinkingsand.dev",
+                "gateway": "wss://mobius-{id}.thinkingsand.dev", "providers": ["apple"],
+                "callbackScheme": "app.mobius.desktop", "ageGate": 18,
+            ])
+        {
+            return defaults
+        }
         return config
     }
 
@@ -141,7 +152,8 @@ struct CloudConfig: Codable, Equatable, Sendable {
     var keychainService: String {
         let digest = SHA256.hash(data: Data(api.absoluteString.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        return "app.mobius.desktop.cloud.\(digest)"
+        let bundle = Bundle.main.bundleIdentifier ?? "app.mobius.desktop"
+        return "\(bundle).cloud.\(digest)"
     }
 
     /// What Rust needs for copy, links and sign-in buttons.

@@ -1,13 +1,12 @@
 //! Seals interrupted durable work without replaying tools.
 
-use super::TURN_RESTARTED_REASON;
 use super::unix_timestamp_ms;
 use crate::Error;
 use crate::Result;
 use crate::SessionId;
 use crate::backend::checkpoint::Checkpoint;
-use crate::backend::checkpoint::ExecutionOutcome;
 use crate::backend::checkpoint::ExecutionRecord;
+use crate::backend::checkpoint::TurnEndReason;
 use crate::middleware::MiddlewareStack;
 use crate::middleware::RuntimeContext;
 use crate::middleware::TurnEndContext;
@@ -24,6 +23,15 @@ use std::sync::Arc;
 pub(super) enum Cause {
     Restart,
     Failure,
+}
+
+impl Cause {
+    const fn end_reason(self) -> TurnEndReason {
+        match self {
+            Self::Restart => TurnEndReason::Restarted,
+            Self::Failure => TurnEndReason::RunnerFailed,
+        }
+    }
 }
 
 pub(super) struct Recovery {
@@ -50,10 +58,8 @@ impl Recovery {
                 .is_some_and(|execution| execution.idle),
             cause,
         };
-        let outcome = match cause {
-            Cause::Restart => ExecutionOutcome::Aborted,
-            Cause::Failure => ExecutionOutcome::Failed,
-        };
+        let end_reason = cause.end_reason();
+        let outcome = end_reason.outcome();
         let uncertain_tools = !state.pending_tools.is_empty()
             && (cause == Cause::Failure
                 || state
@@ -161,7 +167,8 @@ impl Recovery {
                         Error::Checkpoint("execution failed-tool count overflow".into())
                     })?;
             }
-            recovery.execution = Some(state.finish_execution(outcome, unix_timestamp_ms()?)?);
+            recovery.execution =
+                Some(state.finish_execution(Some(end_reason), unix_timestamp_ms()?)?);
         }
         Ok(recovery)
     }
@@ -182,11 +189,8 @@ impl Recovery {
             EventMsg::TurnAborted(TurnAbortedEvent {
                 idle,
                 turn_id: Arc::clone(&turn_id),
-                reason: match self.cause {
-                    Cause::Restart => TURN_RESTARTED_REASON,
-                    Cause::Failure => "agent runner failed",
-                }
-                .into(),
+                end_reason: Some(self.cause.end_reason()),
+                reason: self.cause.end_reason().label().into(),
             }),
         );
         let result = if turn_end_turn_id == Some(&*turn_id) {

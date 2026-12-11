@@ -172,7 +172,7 @@ impl Workspace {
             }
         }
         self.request_thumbnails();
-        self.reap_thumbnails(window, cx);
+        self.reap_thumbnails(cx);
         if usage_changed {
             let usage = self.menu_bar_usage();
             if usage != self.shell.menu_bar_usage {

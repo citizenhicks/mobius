@@ -241,6 +241,7 @@ mod tests {
 
     fn session(id: &str, workspace: &str, updated_at: i64, pinned: bool) -> SessionRecord {
         SessionRecord {
+            kind: Default::default(),
             session_id: id.parse().unwrap(),
             session_context: mobius::protocol::SessionContext {
                 owner_id: format!("bot-{id}").into(),

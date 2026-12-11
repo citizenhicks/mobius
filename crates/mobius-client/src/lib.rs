@@ -146,3 +146,10 @@ fn sentence(message: &str) -> String {
     }
     text
 }
+
+/// Application Support directory below the macOS user's home for the packaged client.
+pub const DESKTOP_SUPPORT: &str = if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+    "Library/Application Support/Mobius Nightly"
+} else {
+    "Library/Application Support/Mobius Desktop"
+};

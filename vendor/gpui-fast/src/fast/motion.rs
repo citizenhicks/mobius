@@ -1,4 +1,4 @@
-use collections::FxHashMap;
+use gpui_util::collections::FxHashMap;
 use scheduler::Instant;
 use std::cell::Cell;
 use std::ops::Range;

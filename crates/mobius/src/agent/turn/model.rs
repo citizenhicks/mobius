@@ -14,12 +14,9 @@ use crate::agent::context_estimate::ContextEstimate;
 use crate::agent::input::Wait;
 use crate::agent::recorder::RecorderIngress;
 use crate::agent::tool_step::order_results;
-use crate::agent::{
-    FRONTEND_DISCONNECTED_REASON, Runner, SubmissionInbox, TURN_INTERRUPTED_REASON,
-    unix_timestamp_ms,
-};
+use crate::agent::{Runner, SubmissionInbox, unix_timestamp_ms};
 use crate::backend::checkpoint::{
-    ActiveModelStep, ContextRewrite, ContextRewriteReason, ExecutionOutcome, ExecutionPhase,
+    ActiveModelStep, ContextRewrite, ContextRewriteReason, ExecutionPhase, TurnEndReason,
 };
 use crate::backend::model::{
     MAX_TOOL_CALLS, ModelCancellation, ModelCancellationReason, ModelEventSink, ModelInput,
@@ -42,9 +39,7 @@ use crate::{Error, Result};
 fn record_cancellation<T>(cancellation: &ModelCancellation, result: &Result<Wait<Result<T>>>) {
     let reason = match result {
         Ok(Wait::Interrupted { .. }) => ModelCancellationReason::Interrupted,
-        Err(Error::Stopped(message)) if message == FRONTEND_DISCONNECTED_REASON => {
-            ModelCancellationReason::FrontendDisconnected
-        }
+        Err(Error::FrontendDisconnected) => ModelCancellationReason::FrontendDisconnected,
         Err(_) | Ok(Wait::Ready { value: Err(_), .. }) => ModelCancellationReason::RequestFailed,
         Ok(Wait::Ready { value: Ok(_), .. }) => return,
     };
@@ -444,8 +439,8 @@ impl Runner {
                 self.abort_with_events(
                     &submission_id,
                     turn_id,
-                    TURN_INTERRUPTED_REASON,
-                    ExecutionOutcome::Aborted,
+                    TurnEndReason::Interrupted,
+                    None,
                     events,
                 )
                 .await?;
@@ -689,8 +684,8 @@ impl Runner {
         self.abort_with_events(
             interrupt_submission_id,
             &started.turn_id,
-            TURN_INTERRUPTED_REASON,
-            ExecutionOutcome::Aborted,
+            TurnEndReason::Interrupted,
+            None,
             events,
         )
         .await
@@ -1382,10 +1377,7 @@ impl Runner {
                 .ok_or_else(|| Error::Checkpoint("continued turn has no active execution".into()))?
                 .next_model_step;
             if model_step >= self.config.max_model_steps {
-                return Err(Error::Stopped(format!(
-                    "turn reached the configured limit of {} model steps",
-                    self.config.max_model_steps
-                )));
+                return Err(Error::StepLimit(self.config.max_model_steps));
             }
             let mut rewrite_reasons = Vec::new();
             let (request_input, tools) = loop {

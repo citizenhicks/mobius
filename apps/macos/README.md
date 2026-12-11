@@ -34,7 +34,7 @@ because credentials are now isolated by the complete service URL.
 Cloud account HTTPS and gateway WSS require TLS 1.3, AES-256-GCM and either
 standalone ML-KEM-768 or X25519MLKEM768. Both exchanges accept a hostname-verified
 ML-DSA-65, RSA or ECDSA certificate. The bundled Cloud API at
-`https://mobius.thinkingsand.dev:443` and its matched hosted relay trust public
+`https://mobius-prod.thinkingsand.dev:443` and its matched hosted relay trust public
 CAs only. Custom origins also accept private roots from `SSL_CERT_FILE`.
 Account HTTP refuses redirects. The paired channel inside WSS requires standalone
 ML-KEM-768 and the pinned ML-DSA-65 identity. Browser
@@ -55,7 +55,7 @@ frontend from the repository root, using the shared `.cargo/config.toml` and
 ```sh
 cargo run --locked -p mobius-desktop
 MOBIUS_BUILD_PROFILE=dev apps/macos/scripts/bundle.sh
-open target/bundle/möbius.app
+open "target/bundle/möbius Nightly.app"  # RC versions
 ```
 
 `scripts/bundle.sh` builds a release bundle. Set `MOBIUS_SIGNING_IDENTITY` to a
@@ -64,6 +64,8 @@ bundle carries the gateway, the native bridge, WebRTC, Chromium with its helper 
 and icons, and runs without a source checkout. The build links to a signed bundle under
 `~/Library/Caches`, outside Documents, so FileProvider cannot add metadata that breaks
 the signature.
+
+The nightly RC installs as **möbius Nightly.app**. It uses `~/.mobius-nightly` for its gateway and pairing tokens, port 8742 for the local listener, and a separate Chromium profile. Stable uses port 8741.
 
 Packaged builds follow the same channels as iOS. The app icon and window edge use gold DEV on `dev` and violet NIGHTLY on `nightly`. A bundle from `main` uses the original icon. The packager generates both treatments from the same Icon Composer source.
 

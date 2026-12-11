@@ -175,7 +175,10 @@ impl Workspace {
                 self.session_message(entry, message, session_id, scope, cx)
             }
             TranscriptItemContent::Message { message } => {
-                self.assistant_prose(entry, &message.text, None, session_id, scope, cx)
+                match super::source_event::parse(&message.text) {
+                    Some(event) => self.source_event_line(&entry.id, &event, scope, cx),
+                    None => self.assistant_prose(entry, &message.text, None, session_id, scope, cx),
+                }
             }
             TranscriptItemContent::Assistant {
                 phase: ModelStepContentPhase::Reasoning,
@@ -198,19 +201,25 @@ impl Workspace {
             {
                 self.ui_document(entry, block, session_id, cx)
             }
-            TranscriptItemContent::Block { block, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(space::S)
-                .children(self.file_row(
-                    block.files.iter().chain(block.content.files()),
-                    session_id,
-                    false,
-                    (scope, &entry.id, FileRow::Entry),
-                    cx,
-                ))
-                .child(self.event_line(entry, session_id, scope, cx))
-                .into_any_element(),
+            // A watch's event arrives as a report block: the event line, not a report row.
+            TranscriptItemContent::Block { block, .. } => {
+                match super::source_event::parse(&block.text) {
+                    Some(event) => self.source_event_line(&entry.id, &event, scope, cx),
+                    None => div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S)
+                        .children(self.file_row(
+                            block.files.iter().chain(block.content.files()),
+                            session_id,
+                            false,
+                            (scope, &entry.id, FileRow::Entry),
+                            cx,
+                        ))
+                        .child(self.event_line(entry, session_id, scope, cx))
+                        .into_any_element(),
+                }
+            }
             TranscriptItemContent::Notice {
                 tone: level, text, ..
             } if *level == FrontendTone::Error => {

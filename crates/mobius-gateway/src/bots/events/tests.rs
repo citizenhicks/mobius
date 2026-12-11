@@ -690,4 +690,16 @@ fn reconnecting_a_sender_managed_watch_retains_verification_and_filters() {
     let active = storage.receiver(&id, 103).unwrap().unwrap();
     assert_eq!(active.config, config);
     assert_eq!(active.signing_key.as_deref(), Some(replacement.as_str()));
+    // Changing the accepted events keeps the credential and shows in the watch's status.
+    assert!(storage.set_watch_events(&id, vec![String::new()]).is_err());
+    storage
+        .set_watch_events(&id, vec!["message.received".into()])
+        .unwrap();
+    assert_eq!(
+        storage.watch_history(&id).unwrap().events,
+        ["message.received"]
+    );
+    let changed = storage.receiver(&id, 104).unwrap().unwrap();
+    assert_eq!(changed.signing_key.as_deref(), Some(replacement.as_str()));
+    assert_ne!(changed.revision, active.revision);
 }

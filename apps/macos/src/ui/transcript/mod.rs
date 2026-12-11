@@ -12,6 +12,7 @@ mod links;
 mod pending;
 mod rows;
 mod scroll;
+mod source_event;
 mod turn_diff;
 mod ui_document;
 pub(in crate::ui) use actions::timestamp;

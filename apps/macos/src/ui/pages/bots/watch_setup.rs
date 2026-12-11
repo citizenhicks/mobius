@@ -1,30 +1,31 @@
 //! A Watch sender can be connected and verified while its automation is still a draft.
 use super::Pending;
-use super::routine_form::{RoutineForm, SaveState};
-use super::watch::{command_row, copy, emit_command, webhook_url_row};
+use super::recipes::{source_glyph, watch_source};
+use super::routine_dialog::{Editor, instructions_card, name_row};
+use super::routine_form::{EventRule, RoutineForm, SaveState, Stage, rule_field, saved_rules};
+use super::schedule::format_local;
+use super::watch::{copy, copy_line, emit_command, line, secret_dots};
 use crate::ui::Workspace;
 use crate::ui::primitives::{
-    Card, CardDetail, CardGrid, Group, Row, StackedField, Type, Typography as _, button,
-    dialog_body, inline_button, settings_button, space, symbol_icon_or, text_field,
+    Card, CardGrid, Group, Leading, MenuChoice, Row, Shape as _, Spinner, Type, Typography as _,
+    chevron, glyph, heading, heading_menu, icon, inline_button, inset, palette, settings_button,
+    space, status_dot, text_field, textarea,
 };
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _,
-    WeakEntity, Window, div,
+    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div,
 };
 use gpui_component::Disableable as _;
-use gpui_component::button::ButtonVariants;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::InputEvent;
 use mobius_gateway::wire::{
     ClientMessage, ReceiverPreset, ReceiverSecretSource, ServerMessage, WatchSample,
     WebhookReceiverConfig,
 };
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-enum SecretAction {
+pub(super) enum SecretAction {
     KeepExisting,
     Rotate,
     FromInput,
@@ -41,22 +42,12 @@ pub(super) struct WatchSetup {
     source: usize,
     pub(super) configured_preset: Option<Arc<str>>,
     pub(super) configuring: bool,
-    selected_events: Vec<String>,
-    advanced: Option<WebhookReceiverConfig>,
-    secret_input: Entity<InputState>,
-    custom_events: Entity<InputState>,
-    match_path: Entity<InputState>,
-    match_value: Entity<InputState>,
     pub(super) sample: Option<WatchSample>,
     pub(super) received_at: Option<i64>,
     pub(super) tested: bool,
 }
 
 impl WatchSetup {
-    fn has_external_presets(&self) -> bool {
-        self.url.is_some() && self.presets.iter().any(|preset| preset.config.is_some())
-    }
-
     fn active_preset(&self) -> Option<&ReceiverPreset> {
         self.presets
             .get(self.source)
@@ -80,47 +71,12 @@ impl WatchSetup {
         })
     }
 
-    fn build_config(&self, preset: &ReceiverPreset, cx: &App) -> Option<WebhookReceiverConfig> {
-        let mut config = self.advanced.as_ref().or(preset.config.as_ref())?.clone(); // rules-allow: the gateway owns the submitted copy of the editable receiver configuration
+    /// The preset's receiver rules, accepting `events` (none accepts all).
+    fn build_config(preset: &ReceiverPreset, events: Vec<String>) -> Option<WebhookReceiverConfig> {
+        let mut config = preset.config.as_ref()?.clone(); // rules-allow: the gateway owns the submitted copy of the preset's receiver configuration
         config.secret_source = preset.secret_source;
-        if self.advanced.is_none() {
-            let mut events: Vec<String> = Vec::new();
-            for event in &self.selected_events {
-                if !events.iter().any(|existing| existing == event) {
-                    events.push(event.as_str().to_owned());
-                }
-            }
-            for event in self
-                .custom_events
-                .read(cx)
-                .value()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if !events.iter().any(|existing| existing == event) {
-                    events.push(event.to_owned());
-                }
-            }
-            config.events = events;
-
-            let raw_path = self.match_path.read(cx).value();
-            let raw_value = self.match_value.read(cx).value();
-            let path = raw_path.trim();
-            let value = raw_value.trim();
-            if !path.is_empty() && !value.is_empty() {
-                let pointer = if path.starts_with('/') {
-                    path.to_owned()
-                } else {
-                    format!("/{path}")
-                };
-                let mut matches = BTreeMap::new();
-                matches.insert(pointer, serde_json::Value::String(value.to_owned()));
-                config.matches = matches;
-            } else {
-                config.matches.clear();
-            }
-        }
+        config.events = events;
+        config.matches.clear();
         Some(config)
     }
 }
@@ -209,6 +165,8 @@ impl Workspace {
         if draft.preparing_watch
             || draft.busy()
             || !draft.watch
+            || !matches!(draft.stage, Stage::Connect(_))
+            || !reachable(draft)
             || draft.watch_source.is_none()
             || name.is_empty()
             || name.len() > 128
@@ -265,7 +223,10 @@ impl Workspace {
         };
         form.update(cx, |form, _| form.preparing_watch = false);
         let draft = form.read(cx);
-        if !draft.watch || name != draft.inputs.event.read(cx).value().trim() {
+        // The reply is for a name since changed, or a flow since left.
+        if !matches!(draft.stage, Stage::Connect(_))
+            || name != draft.inputs.event.read(cx).value().trim()
+        {
             self.discard_watch_setup(Arc::clone(id), cx);
             self.prepare_watch(&form, &bot, window, cx);
             return;
@@ -281,18 +242,9 @@ impl Workspace {
             .watch_origin
             .as_deref()
             .map(|origin| SharedString::from(format!("{origin}{path}")));
-        let secret_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Paste signing secret")
-        });
-        let custom_events = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("All events (or comma-separated names)")
-        });
-        let match_path = cx.new(|cx| InputState::new(window, cx).placeholder("/action"));
-        let match_value = cx.new(|cx| InputState::new(window, cx).placeholder("opened"));
         self.bots.watch_form = Some(form.downgrade());
         form.update(cx, |form, _| {
+            form.replaces_secret = false;
             form.watch_setup = Some(WatchSetup {
                 id: Arc::clone(id),
                 name,
@@ -303,12 +255,6 @@ impl Workspace {
                 source,
                 configured_preset: None,
                 configuring: false,
-                selected_events: Vec::new(),
-                advanced: None,
-                secret_input,
-                custom_events,
-                match_path,
-                match_value,
                 sample: None,
                 received_at: None,
                 tested: false,
@@ -326,64 +272,118 @@ impl Workspace {
         window.refresh();
     }
 
-    fn select_watch_source(
+    /// Connect on a source's page: its setup starts, under the source's own name when it
+    /// lists its events and under the name typed on the first step when it does not.
+    pub(super) fn connect_source(
         &mut self,
         form: &Entity<RoutineForm>,
-        source: usize,
         bot: &Arc<str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if form.read(cx).watch_source != Some(source) {
-            let old = form.update(cx, |draft, _| {
-                draft.watch_source = Some(source);
-                draft.watch_setup.take()
-            });
-            if let Some(old) = old {
-                self.discard_watch_setup(old.id, cx);
-            }
-        }
+        let draft = form.read(cx);
+        let Some(source) = draft.source() else { return };
+        let listed = !source.suggested_events.is_empty();
+        let name = if listed { source.id.as_str() } else { "" }.to_owned();
+        let event = Entity::clone(&draft.inputs.event);
+        event.update(cx, |input, cx| input.set_value(&name, window, cx));
+        let rule = listed.then(|| EventRule {
+            event: None,
+            instruction: rule_field("", window, cx),
+        });
+        form.update(cx, |form, _| {
+            form.stage = Stage::Connect(0);
+            form.rules = rule.into_iter().collect();
+        });
         self.prepare_watch(form, bot, window, cx);
-        window.refresh();
     }
 
-    fn toggle_watch_event(
+    /// Back from the first step: the source's page again, and nothing reserved for it.
+    pub(super) fn leave_connect(&mut self, form: &Entity<RoutineForm>, cx: &mut Context<Self>) {
+        let old = form.update(cx, |form, _| {
+            form.stage = Stage::Source;
+            form.rules.clear();
+            form.watch_setup.take()
+        });
+        if let Some(old) = old {
+            self.discard_watch_setup(old.id, cx);
+        }
+    }
+
+    /// The cards changed: a paired receiver takes the events they now name.
+    fn rules_changed(
         &mut self,
         form: &Entity<RoutineForm>,
-        event: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let should_apply = form.update(cx, |f, cx| {
-            let Some(setup) = &mut f.watch_setup else {
-                return false;
-            };
-            setup.advanced = None;
-            if let Some(pos) = setup.selected_events.iter().position(|e| e == event) {
-                setup.selected_events.remove(pos);
-            } else {
-                setup.selected_events.push(event.to_owned());
-            }
-            cx.notify();
+        let paired = form.read(cx).watch_setup.as_ref().is_some_and(|setup| {
             setup
                 .active_preset()
                 .is_some_and(|preset| setup.preset_ready_for_updates(preset))
         });
-        if should_apply {
+        if paired {
             self.configure_watch(form, SecretAction::KeepExisting, window, cx);
-        } else {
-            window.refresh();
         }
     }
 
-    fn configure_watch(
+    /// A saved watch's cards, from the filter its receiver holds and its one instruction.
+    pub(super) fn load_saved_rules(
+        &self,
+        routine: &str,
+        filter: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self
+            .bots
+            .watch_form
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+        else {
+            return;
+        };
+        let draft = form.read(cx);
+        if draft.routine_id.as_deref() != Some(routine) || draft.loaded_events.is_some() {
+            return;
+        }
+        let name = draft.inputs.event.read(cx).value();
+        let recipes = self
+            .client
+            .state
+            .gateway
+            .as_ref()
+            .map_or(&[][..], |gateway| gateway.automation_recipes.as_slice());
+        // Only a source that lists its events has cards.
+        if watch_source(&name, &draft.watch_presets, recipes)
+            .is_none_or(|source| source.suggested_events.is_empty())
+        {
+            return;
+        }
+        let saved = saved_rules(&draft.inputs.instructions.read(cx).value(), filter);
+        let rules: Vec<_> = saved
+            .into_iter()
+            .map(|(event, text)| EventRule {
+                event,
+                instruction: rule_field(&text, window, cx),
+            })
+            .collect();
+        form.update(cx, |form, _| {
+            let events = rules.iter().map(|rule| rule.event.clone()); // rules-allow: the cards are compared with the events they opened on
+            form.loaded_events = Some(events.collect());
+            form.rules = rules;
+        });
+    }
+
+    pub(super) fn configure_watch(
         &mut self,
         form: &Entity<RoutineForm>,
         secret_action: SecretAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(setup) = &form.read(cx).watch_setup else {
+        let draft = form.read(cx);
+        let Some(setup) = &draft.watch_setup else {
             return;
         };
         if setup.configuring {
@@ -396,7 +396,8 @@ impl Workspace {
             SecretAction::KeepExisting => setup.secret.as_deref().map(str::to_owned),
             SecretAction::Rotate => None,
             SecretAction::FromInput => {
-                let raw = setup.secret_input.read(cx).value();
+                // A pasted secret often carries a trailing newline the gateway rejects.
+                let raw = draft.inputs.secret.read(cx).value();
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     self.report("Paste the signing secret from the sender.");
@@ -405,13 +406,13 @@ impl Workspace {
                 Some(trimmed.to_owned())
             }
         };
-        let Some(config) = setup.build_config(preset, cx) else {
+        let Some(config) = WatchSetup::build_config(preset, draft.selected_events()) else {
             return;
         };
         let setup_id = Arc::clone(&setup.id);
         let preset_id: Arc<str> = Arc::from(preset.id.as_str());
         let clear_input = matches!(secret_action, SecretAction::FromInput);
-        let input = Entity::clone(&setup.secret_input);
+        let input = Entity::clone(&draft.inputs.secret);
         let request_id = crate::gateway::request_id();
         if self.track_bots_request(
             Arc::clone(&request_id),
@@ -425,6 +426,7 @@ impl Workspace {
             cx,
         ) {
             form.update(cx, |f, cx| {
+                f.replaces_secret = false;
                 if let Some(s) = &mut f.watch_setup {
                     s.configuring = true;
                     cx.notify();
@@ -438,594 +440,551 @@ impl Workspace {
     }
 }
 
-pub(super) fn source_grid(
-    form: &Entity<RoutineForm>,
-    bot: &Arc<str>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> CardGrid {
-    let draft = form.read(cx);
-    let tiles = draft
-        .watch_presets
-        .iter()
-        .enumerate()
-        .filter(|(_, preset)| preset.config.is_none() || draft.watch_origin.is_some())
-        .map(|(source, preset)| {
-            let workspace = WeakEntity::clone(workspace);
-            let editor = form.downgrade();
-            let bot = Arc::clone(bot);
-            Card::new(
-                SharedString::from(format!("watch-source-{}", preset.id)),
-                SharedString::from(preset.label.as_str()),
-                symbol_icon_or(preset.symbol.as_ref(), "hi.plugsConnected"),
-            )
-            .detail(CardDetail::Selection(draft.watch_source == Some(source)))
-            .disabled(draft.busy())
-            .on_click(move |_, window, cx| {
-                if let (Some(view), Some(editor)) = (workspace.upgrade(), editor.upgrade()) {
-                    view.update(cx, |this, cx| {
-                        if this.gateway_dialog_ready(epoch) {
-                            this.select_watch_source(&editor, source, &bot, window, cx);
-                        }
-                    });
-                }
-            })
-        });
-    CardGrid::paired(tiles)
+/// A webhook needs an address its sender can reach.
+pub(super) fn reachable(f: &RoutineForm) -> bool {
+    f.source()
+        .is_none_or(|source| source.config.is_none() || f.watch_origin.is_some())
 }
 
-pub(super) fn source_details(
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> Option<gpui::Div> {
-    let draft = form.read(cx);
-    let p = cx.global::<crate::ui::theme::Palette>();
-    let Some(setup) = draft.watch_setup.as_ref() else {
-        let instruction = draft
+/// What a new watch can listen to, as cards; one opens its page.
+pub(super) fn sources(editor: &Editor, cx: &App) -> CardGrid {
+    let draft = editor.form.read(cx);
+    CardGrid::paired(
+        draft
             .watch_presets
-            .get(draft.watch_source?)?
-            .instructions
-            .as_str();
-        return Some(
-            div()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .child(SharedString::from(instruction)),
-        );
-    };
-    Some(match setup.active_preset() {
-        Some(preset) => preset_setup_body(setup, preset, form, workspace, epoch, p, cx),
-        None => {
-            dialog_body()
-                .child(div().typography(Type::Caption).text_color(p.muted).child(
-                    SharedString::from(
-                        draft.watch_presets.get(setup.source)?.instructions.as_str(),
-                    ),
-                ))
-                .child(local_script_body(setup, form, workspace, epoch, cx))
-        }
-    })
+            .iter()
+            .enumerate()
+            .map(|(source, preset)| {
+                Card::new(
+                    SharedString::from(format!("watch-source-{}", preset.id)),
+                    SharedString::from(preset.label.as_str()),
+                    source_glyph(&preset.id),
+                )
+                .on_click(editor.act(move |_, form, _, cx| {
+                    form.update(cx, |form, _| {
+                        form.watch_source = Some(source);
+                        form.events_open = false;
+                        form.stage = Stage::Source;
+                    });
+                }))
+            }),
+    )
 }
 
-fn preset_setup_body(
-    setup: &WatchSetup,
-    preset: &ReceiverPreset,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    p: &crate::ui::theme::Palette,
+/// A row that folds the rows after it: its count while shut, a caret either way.
+pub(super) fn fold(
+    id: &'static str,
+    title: &'static str,
+    count: usize,
+    open: bool,
+    editor: &Editor,
+    toggle: fn(&mut RoutineForm),
     cx: &App,
-) -> gpui::Div {
-    let secret_saved = setup.preset_ready_for_updates(preset);
-    dialog_body()
-        .child(
-            div()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .child(SharedString::from(preset.instructions.as_str())),
-        )
-        .child(credentials_group(
-            setup,
-            preset,
-            secret_saved,
-            form,
-            workspace,
-            epoch,
-            cx,
-        ))
-        .child(filters_group(
-            setup,
-            preset,
-            secret_saved,
-            form,
-            workspace,
-            epoch,
-            cx,
-        ))
-        .child(live_status_group(setup, secret_saved, p))
+) -> Row {
+    Row::new(id, title)
+        .value(count.to_string())
+        .control(chevron(open, &palette(cx)))
+        .on_click(editor.act(move |_, form, _, cx| form.update(cx, |form, _| toggle(form))))
 }
 
-fn credentials_group(
-    setup: &WatchSetup,
-    preset: &ReceiverPreset,
-    secret_saved: bool,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> Group {
-    let mut credentials = Group::new();
-    if let Some(url) = &setup.url {
-        credentials = credentials.child(webhook_url_row(url, cx));
-    }
-    match preset.secret_source {
-        ReceiverSecretSource::Generated => {
-            if let Some(secret) = &setup.secret {
-                let rotate_view = WeakEntity::clone(workspace);
-                let rotate_form = form.downgrade();
-                credentials = credentials.child(
-                    Row::new("hook-secret", "Signing secret")
-                        .control(copy("copy-hook-secret", "Copy secret", secret, cx))
-                        .control(
-                            inline_button(
-                                "rotate-hook-secret",
-                                "Rotate secret",
-                                "hi.arrowClockwise",
-                                cx,
-                            )
-                            .disabled(setup.configuring)
-                            .on_click(move |_, window, cx| {
-                                if let (Some(view), Some(editor)) =
-                                    (rotate_view.upgrade(), rotate_form.upgrade())
-                                {
-                                    view.update(cx, |this, cx| {
-                                        if this.gateway_dialog_ready(epoch) {
-                                            this.configure_watch(
-                                                &editor,
-                                                SecretAction::Rotate,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                }
-                            }),
-                        ),
-                );
-            }
-        }
-        ReceiverSecretSource::Provided => {
-            credentials = credentials.child(provided_secret_field(
-                setup,
-                secret_saved,
-                form,
-                workspace,
-                epoch,
-            ));
-        }
-    }
-    credentials
-}
-
-fn provided_secret_field(
-    setup: &WatchSetup,
-    secret_saved: bool,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-) -> StackedField {
-    let save_view = WeakEntity::clone(workspace);
-    let save_form = form.downgrade();
-    let save_label = if secret_saved {
-        "Update secret"
-    } else {
-        "Save secret"
+/// One watch source: what it is and what it sends. Connect, on the bar, starts its setup.
+pub(super) fn source_page(editor: &Editor, cx: &App) -> Vec<AnyElement> {
+    let p = palette(cx);
+    let draft = editor.form.read(cx);
+    let Some(source) = draft.source() else {
+        return Vec::new();
     };
-    let help = if secret_saved {
-        "Signing secret saved. Paste a new secret to replace it."
-    } else {
-        "Paste the signing secret from the sender to start verifying events."
+    let webhook = source.config.is_some();
+    let caption = |text: SharedString| {
+        div()
+            .typography(Type::Caption)
+            .text_color(p.muted)
+            .child(text)
     };
-    StackedField::new("Signing secret").help(help).control(
+    let mut page = vec![
         div()
             .flex()
             .items_center()
             .gap(space::S)
+            .child(icon(source_glyph(&source.id), &p).size(glyph::HERO))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(text_field(&setup.secret_input)),
-            )
-            .child(
-                button("save-hook-secret", save_label)
-                    .when(!secret_saved, ButtonVariants::primary)
-                    .disabled(setup.configuring)
-                    .on_click(move |_, window, cx| {
-                        if let (Some(view), Some(editor)) =
-                            (save_view.upgrade(), save_form.upgrade())
-                        {
-                            view.update(cx, |this, cx| {
-                                if this.gateway_dialog_ready(epoch) {
-                                    this.configure_watch(
-                                        &editor,
-                                        SecretAction::FromInput,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            });
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .child(heading(SharedString::from(source.label.as_str())))
+                    .child(caption(
+                        if webhook {
+                            "Events sent to this bot by webhook"
+                        } else {
+                            "Events from a script on the gateway"
                         }
-                    }),
-            ),
+                        .into(),
+                    )),
+            )
+            .into_any_element(),
+    ];
+    // However many there are, the events are one folded row until asked for.
+    if !source.suggested_events.is_empty() {
+        let mut events = Group::new().child(fold(
+            "watch-events",
+            "Events",
+            source.suggested_events.len(),
+            draft.events_open,
+            editor,
+            |form| form.events_open = !form.events_open,
+            cx,
+        ));
+        if draft.events_open {
+            for (index, event) in source.suggested_events.iter().enumerate() {
+                events = events.child(
+                    Row::new(
+                        SharedString::from(format!("watch-event-{index}")),
+                        SharedString::from(event.as_str()),
+                    )
+                    .mono_title()
+                    .dense(),
+                );
+            }
+        }
+        page.push(events.into_any_element());
+    }
+    let security = match (webhook, source.secret_source) {
+        (false, _) => "Runs on the gateway".to_owned(),
+        (true, ReceiverSecretSource::Generated) => "Secret from möbius".to_owned(),
+        (true, ReceiverSecretSource::Provided) => format!("Secret from {}", source.label),
+    };
+    let mut details = Group::new().child(Row::new("watch-security", "Security").value(security));
+    if webhook {
+        details = details.child(Row::new("watch-needs", "Needs").value("HTTPS address"));
+    }
+    if !reachable(draft) {
+        details = details.footer("This gateway has no HTTPS address a webhook can reach.");
+    }
+    page.push(details.into_any_element());
+    page
+}
+
+/// Pair the source, see an event arrive, then say what to do with each one.
+pub(super) fn connect_flow(editor: &Editor, step: usize, cx: &App) -> Vec<AnyElement> {
+    let p = palette(cx);
+    let draft = editor.form.read(cx);
+    let Some(source) = draft.source() else {
+        return Vec::new();
+    };
+    let label = source.label.as_str();
+    let (title, caption) = match step {
+        0 => (
+            format!("Connect {label}"),
+            source.instructions.as_str().to_owned(),
+        ),
+        1 => (
+            "Send a test event".to_owned(),
+            format!("Send an event from {label}, then check that it arrived."),
+        ),
+        _ => (
+            "Choose what happens".to_owned(),
+            "Say what this bot does with each event, and where it answers.".to_owned(),
+        ),
+    };
+    let progress = div().flex().gap(space::XS).children((0..3).map(|index| {
+        div()
+            .flex_1()
+            .h(space::XS)
+            .pill_corners()
+            .bg(if index <= step { p.accent } else { p.separator })
+    }));
+    let header = div()
+        .flex()
+        .flex_col()
+        .gap(space::S)
+        .child(progress)
+        .child(heading(title))
+        .child(
+            div()
+                .typography(Type::Caption)
+                .text_color(p.muted)
+                .child(caption),
+        );
+    let mut flow = vec![header.into_any_element()];
+    match step {
+        0 => flow.push(pair_card(editor, cx).into_any_element()),
+        1 => flow.push(test_card(editor, cx).into_any_element()),
+        _ => flow.extend(instruction_cards(editor, cx)),
+    }
+    flow
+}
+
+/// Where the sender posts and the secret that signs it, on one card.
+fn pair_card(editor: &Editor, cx: &App) -> Group {
+    let draft = editor.form.read(cx);
+    let mut card = Group::new();
+    let Some(source) = draft.source() else {
+        return card;
+    };
+    // A known service names its own event; your own sender needs one.
+    if source.suggested_events.is_empty() {
+        card = card.child(name_row(draft));
+    }
+    if !reachable(draft) {
+        return card.footer(format!(
+            "{} sends events through a webhook, which needs this gateway to be reachable over HTTPS.",
+            source.label
+        ));
+    }
+    let Some(setup) = &draft.watch_setup else {
+        return if draft.preparing_watch {
+            card.child(line(Spinner::new(glyph::INLINE), None::<AnyElement>))
+        } else {
+            card
+        };
+    };
+    if source.config.is_none() {
+        return card.child(copy_line(
+            "copy-event-command",
+            "Copy command",
+            &setup.command,
+            cx,
+        ));
+    }
+    if let Some(url) = &setup.url {
+        card = card.child(copy_line("copy-hook-url", "Copy URL", url, cx));
+    }
+    let configure = |action: SecretAction| {
+        editor.act(move |this, form, window, cx| this.configure_watch(form, action, window, cx))
+    };
+    match source.secret_source {
+        ReceiverSecretSource::Generated => match &setup.secret {
+            Some(secret) => card.child(line(
+                secret_dots(cx),
+                [
+                    inline_button(
+                        "rotate-hook-secret",
+                        "Rotate secret",
+                        "hi.arrowClockwise",
+                        cx,
+                    )
+                    .disabled(setup.configuring)
+                    .on_click(configure(SecretAction::Rotate))
+                    .into_any_element(),
+                    copy("copy-hook-secret", "Copy secret", secret, cx).into_any_element(),
+                ],
+            )),
+            None => card,
+        },
+        ReceiverSecretSource::Provided
+            if setup.preset_ready_for_updates(source) && !draft.replaces_secret =>
+        {
+            card.child(line(
+                secret_dots(cx),
+                [inline_button(
+                    "replace-hook-secret",
+                    "Replace secret",
+                    "hi.pencilSimple",
+                    cx,
+                )
+                .on_click(editor.act(|_, form, _, cx| {
+                    form.update(cx, |form, _| form.replaces_secret = true);
+                }))
+                .into_any_element()],
+            ))
+        }
+        ReceiverSecretSource::Provided => card.child(line(
+            text_field(&draft.inputs.secret).aria_label("Signing secret"),
+            [
+                inline_button("save-hook-secret", "Save secret", "hi.check", cx)
+                    .disabled(
+                        setup.configuring || draft.inputs.secret.read(cx).value().trim().is_empty(),
+                    )
+                    .on_click(configure(SecretAction::FromInput))
+                    .into_any_element(),
+            ],
+        )),
+    }
+}
+
+/// Whether an event has arrived, and a way to ask again.
+fn test_card(editor: &Editor, cx: &App) -> Group {
+    let p = palette(cx);
+    let draft = editor.form.read(cx);
+    let card = Group::new();
+    let (Some(source), Some(setup)) = (draft.source(), &draft.watch_setup) else {
+        return card;
+    };
+    let webhook = source.config.is_some();
+    let (tone, state) = if setup.configuring {
+        (None, "Updating…".to_owned())
+    } else if let Some(at) = setup.received_at {
+        (Some(p.signal), format!("Received {}", format_local(at)))
+    } else if !webhook {
+        let state = if setup.tested {
+            "Gateway test passed"
+        } else {
+            "Waiting for test event"
+        };
+        (Some(p.muted), state.to_owned())
+    } else if setup.sample.is_some() {
+        (Some(p.muted), "Waiting for a matching event".to_owned())
+    } else {
+        (Some(p.muted), "Waiting for first event".to_owned())
+    };
+    let mark = match tone {
+        Some(tone) => status_dot(tone).into_any_element(),
+        None => Spinner::new(glyph::INLINE).into_any_element(),
+    };
+    // A script's check sends a sample through the gateway; a webhook's asks what arrived.
+    let setup_id = Arc::clone(&setup.id);
+    let check = inline_button(
+        "check-watch",
+        if webhook { "Check" } else { "Test gateway" },
+        if webhook {
+            "hi.arrowClockwise"
+        } else {
+            "hi.link"
+        },
+        cx,
+    )
+    .disabled(setup.configuring)
+    .on_click(editor.act(move |this, form, _, cx| {
+        let request_id = crate::gateway::request_id();
+        let setup_id = Arc::clone(&setup_id);
+        let message = if webhook {
+            ClientMessage::GetWatchSetup {
+                request_id: Arc::clone(&request_id),
+                setup_id,
+            }
+        } else {
+            ClientMessage::TestWatchSetup {
+                request_id: Arc::clone(&request_id),
+                setup_id,
+            }
+        };
+        let pending = Pending::WatchStatus(form.downgrade(), !webhook);
+        this.track_bots_request(request_id, pending, message, cx);
+    }));
+    let card = card.child(
+        Row::new("watch-received", state)
+            .leading(Leading::Content(mark))
+            .control(check),
+    );
+    let Some(sample) = &setup.sample else {
+        return card;
+    };
+    let mut event = Row::new(
+        "sample-event",
+        SharedString::from(sample.event_name.as_str()),
+    )
+    .dense()
+    .value(if sample.matched {
+        "Matched"
+    } else {
+        "Filtered"
+    });
+    if let Some(summary) = sample.headers_summary.as_deref().filter(|s| !s.is_empty()) {
+        event = event.subtitle(SharedString::from(summary));
+    }
+    card.child(event).child(
+        div()
+            .px(space::L)
+            .py(inset::ROW)
+            .typography(Type::Code)
+            .child(SharedString::from(sample.preview.as_str())),
     )
 }
 
-fn filters_group(
-    setup: &WatchSetup,
-    preset: &ReceiverPreset,
-    secret_saved: bool,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> Group {
-    Group::new()
-        .child(events_filter_field(
-            setup,
-            preset,
-            secret_saved,
-            form,
-            workspace,
-            epoch,
-            cx,
-        ))
-        .child(match_filter_field(
-            setup,
-            secret_saved,
-            form,
-            workspace,
-            epoch,
-        ))
-        .child(advanced_rules_row(
-            setup, preset, form, workspace, epoch, cx,
-        ))
-}
-
-fn events_filter_field(
-    setup: &WatchSetup,
-    preset: &ReceiverPreset,
-    secret_saved: bool,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> StackedField {
-    if preset.suggested_events.is_empty() {
-        let apply_view = WeakEntity::clone(workspace);
-        let apply_form = form.downgrade();
-        return StackedField::new("Events")
-            .help("Leave blank to accept all events.")
-            .control(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(text_field(&setup.custom_events)),
-                    )
-                    .child(
-                        settings_button("apply-custom-events", "Apply")
-                            .disabled(setup.configuring || !secret_saved)
-                            .on_click(move |_, window, cx| {
-                                if let (Some(view), Some(editor)) =
-                                    (apply_view.upgrade(), apply_form.upgrade())
-                                {
-                                    view.update(cx, |this, cx| {
-                                        if this.gateway_dialog_ready(epoch) {
-                                            editor.update(cx, |f, _| {
-                                                if let Some(s) = &mut f.watch_setup {
-                                                    s.advanced = None;
-                                                }
-                                            });
-                                            this.configure_watch(
-                                                &editor,
-                                                SecretAction::KeepExisting,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                }
-                            }),
-                    ),
-            );
+/// What the bot does with what the watch receives: one card per event when its source
+/// lists them, else the watch's name and one instruction.
+pub(super) fn instruction_cards(editor: &Editor, cx: &App) -> Vec<AnyElement> {
+    let p = palette(cx);
+    let draft = editor.form.read(cx);
+    let events = editor.events(cx);
+    if events.is_empty() || draft.rules.is_empty() {
+        // The name of a new watch was given when it was paired.
+        let name = (events.is_empty() && draft.stage == Stage::Edit)
+            .then(|| Group::new().child(name_row(draft)).into_any_element());
+        return name
+            .into_iter()
+            .chain([instructions_card(draft).into_any_element()])
+            .collect();
     }
-    let mut choices = div().flex().flex_wrap().gap(space::S);
-    for (index, event) in preset.suggested_events.iter().enumerate() {
-        let selected = setup.selected_events.iter().any(|e| e == event);
-        let event_name: Arc<str> = Arc::from(event.as_str());
-        let view = WeakEntity::clone(workspace);
-        let editor = form.downgrade();
-        choices = choices.child(
-            button(
-                SharedString::from(format!("suggested-event-{index}")),
-                SharedString::from(event.as_str()),
-            )
-            .toggled(selected)
-            .when(selected, |button| {
-                let palette = cx.global::<crate::ui::theme::Palette>();
-                button.primary().icon(
-                    crate::ui::primitives::icon("hi.check", palette).text_color(palette.on_accent),
-                )
-            })
-            .disabled(setup.configuring)
-            .on_click(move |_, window, cx| {
-                if let (Some(view), Some(editor)) = (view.upgrade(), editor.upgrade()) {
-                    view.update(cx, |this, cx| {
-                        if this.gateway_dialog_ready(epoch) {
-                            this.toggle_watch_event(&editor, &event_name, window, cx);
+    let busy = draft.busy()
+        || draft
+            .watch_setup
+            .as_ref()
+            .is_some_and(|setup| setup.configuring);
+    let mut cards: Vec<AnyElement> = Vec::new();
+    for (index, rule) in draft.rules.iter().enumerate() {
+        let choice = |event: Option<&String>| {
+            let label = event.map_or("Any event", String::as_str).to_owned();
+            let event = event.cloned(); // rules-allow: each menu item owns the event it selects
+            MenuChoice::new(
+                label,
+                rule.event == event,
+                editor.act(move |this, form, window, cx| {
+                    let event = event.clone(); // rules-allow: the menu can be reused after the card takes its event
+                    form.update(cx, |form, _| {
+                        if let Some(rule) = form.rules.get_mut(index) {
+                            rule.event = event;
                         }
                     });
-                }
-            }),
+                    this.rules_changed(form, window, cx);
+                }),
+            )
+        };
+        let choices = std::iter::once(choice(None))
+            .chain(events.iter().map(|event| choice(Some(event))))
+            .collect();
+        let current = rule.event.as_deref().unwrap_or("Any event").to_owned();
+        let menu = heading_menu(
+            SharedString::from(format!("automation-event-{index}")),
+            current,
+            choices,
+            p.accent,
+            cx,
+        )
+        .disabled(busy);
+        let remove = (draft.rules.len() > 1).then(|| {
+            inline_button(
+                SharedString::from(format!("remove-event-{index}")),
+                "Remove event",
+                "hi.trash",
+                cx,
+            )
+            .disabled(busy)
+            .on_click(editor.act(move |this, form, window, cx| {
+                form.update(cx, |form, _| {
+                    if index < form.rules.len() {
+                        form.rules.remove(index);
+                    }
+                });
+                this.rules_changed(form, window, cx);
+            }))
+            .into_any_element()
+        });
+        let field = textarea(&rule.instruction)
+            .aria_label("What should this bot do?")
+            .appearance(false)
+            .disabled(draft.busy());
+        cards.push(
+            Group::new()
+                .child(line(div().flex().child(menu), remove))
+                .child(div().px(space::S).py(space::XS).child(field))
+                .into_any_element(),
         );
     }
-    StackedField::new("Events")
-        .help("Select events to filter. With none selected, all events are accepted.")
-        .control(choices)
-}
-
-fn match_filter_field(
-    setup: &WatchSetup,
-    secret_saved: bool,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-) -> StackedField {
-    let match_view = WeakEntity::clone(workspace);
-    let match_form = form.downgrade();
-    StackedField::new("Match field")
-        .help("Optional JSON Pointer filter (for example /action = opened).")
-        .control(
+    if draft.rules.len() < events.len() && !busy {
+        cards.push(
+            // The app's own button, standing free of the cards it adds to.
             div()
                 .flex()
-                .items_center()
-                .gap(space::S)
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text_field(&setup.match_path)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text_field(&setup.match_value)),
-                )
-                .child(
-                    settings_button("apply-match", "Apply")
-                        .disabled(setup.configuring || !secret_saved)
-                        .on_click(move |_, window, cx| {
-                            if let (Some(view), Some(editor)) =
-                                (match_view.upgrade(), match_form.upgrade())
-                            {
-                                view.update(cx, |this, cx| {
-                                    if this.gateway_dialog_ready(epoch) {
-                                        editor.update(cx, |f, _| {
-                                            if let Some(s) = &mut f.watch_setup {
-                                                s.advanced = None;
-                                            }
-                                        });
-                                        this.configure_watch(
-                                            &editor,
-                                            SecretAction::KeepExisting,
-                                            window,
-                                            cx,
-                                        );
-                                    }
+                    settings_button("automation-add-event", "Add event").on_click(editor.act(
+                        |this, form, window, cx| {
+                            let instruction = rule_field("", window, cx);
+                            form.update(cx, |form, _| {
+                                form.rules.push(EventRule {
+                                    event: None,
+                                    instruction,
                                 });
-                            }
-                        }),
-                ),
-        )
-}
-
-fn advanced_rules_row(
-    setup: &WatchSetup,
-    preset: &ReceiverPreset,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> Row {
-    let advanced_view = WeakEntity::clone(workspace);
-    let advanced_form = form.downgrade();
-    let current_config = setup.build_config(preset, cx);
-    let settings = serde_json::to_string_pretty(&current_config).unwrap_or_default();
-    let edit_rules = settings_button("receiver-rules", "Edit JSON")
-        .disabled(setup.configuring)
-        .on_click(move |_, window, cx| {
-            let editor = WeakEntity::clone(&advanced_form);
-            if let Some(view) = advanced_view.upgrade() {
-                view.update(cx, |this, cx| {
-                    this.edit_text(
-                        crate::ui::primitives::TextEdit::new("Receiver rules", settings.as_str())
-                            .kind(crate::ui::primitives::EditKind::Multiline { min: 5, max: 12 })
-                            .caption(
-                                "Set authentication, matching fields and the fields sent to the bot.",
-                            ),
-                        window,
-                        cx,
-                        move |this, value, window, cx| {
-                            let Ok(config) = serde_json::from_str(&value) else {
-                                this.report("Check the receiver rules JSON.");
-                                return false;
-                            };
-                            if let Some(editor) = editor.upgrade() {
-                                let should_apply = editor.update(cx, |f, _| {
-                                    let Some(s) = &mut f.watch_setup else {
-                                        return false;
-                                    };
-                                    s.advanced = Some(config);
-                                    s.active_preset()
-                                        .is_some_and(|p| s.preset_ready_for_updates(p))
-                                });
-                                if should_apply && this.gateway_dialog_ready(epoch) {
-                                    this.configure_watch(
-                                        &editor,
-                                        SecretAction::KeepExisting,
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    window.refresh();
-                                }
-                            }
-                            true
+                            });
+                            this.rules_changed(form, window, cx);
                         },
-                    );
-                });
-            }
+                    )),
+                )
+                .into_any_element(),
+        );
+    }
+    cards
+}
+
+#[cfg(feature = "snapshot")]
+impl Workspace {
+    /// A new watch at a later page, as clicks would leave it, on sources this gateway may
+    /// lack: `step` is a step of Connect, or none for the source's own page.
+    pub(in crate::ui) fn snapshot_watch(
+        &self,
+        bot_id: &Arc<str>,
+        source: usize,
+        step: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::AppContext as _;
+        let preset =
+            |id: &str, label: &str, secret_source, events: &[&str], webhook: bool| ReceiverPreset {
+                id: id.into(),
+                label: label.into(),
+                symbol: None,
+                instructions: format!("Add the address and the secret to {label}'s webhook."),
+                secret_source,
+                suggested_events: events.iter().map(|event| (*event).to_owned()).collect(),
+                config: webhook.then(Default::default),
+            };
+        let (generated, provided) = (
+            ReceiverSecretSource::Generated,
+            ReceiverSecretSource::Provided,
+        );
+        let presets: Arc<[ReceiverPreset]> = Arc::from([
+            preset(
+                "github",
+                "GitHub",
+                generated,
+                &["push", "pull_request", "issues"],
+                true,
+            ),
+            preset(
+                "agentmail",
+                "AgentMail",
+                provided,
+                &["message.received"],
+                true,
+            ),
+            preset("custom", "Custom webhook", generated, &[], true),
+            preset("local", "Local script", generated, &[], false),
+        ]);
+        let Some(picked) = presets.get(source) else {
+            return;
+        };
+        let listed = picked.suggested_events.first().map(String::as_str);
+        let name = listed.map_or("tests-finished", |_| picked.id.as_str());
+        let inputs = super::routine_form::Inputs::new(None, window, cx);
+        inputs
+            .event
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        let rules = listed.map(|event| EventRule {
+            event: Some(event.to_owned()),
+            instruction: rule_field("Summarise what changed and say what needs me.", window, cx),
         });
-    Row::new("advanced-rules", "Advanced rules")
-        .dense()
-        .control(edit_rules)
-}
-
-fn live_status_group(
-    setup: &WatchSetup,
-    secret_saved: bool,
-    p: &crate::ui::theme::Palette,
-) -> Group {
-    let (status_tone, status_label, status_detail) = if let Some(at) = setup.received_at {
-        (
-            p.signal,
-            "Connected",
-            format!("Received {}", super::schedule::format_local(at)),
-        )
-    } else if setup.configuring {
-        (
-            p.muted,
-            "Updating",
-            "Applying receiver settings...".to_owned(),
-        )
-    } else if !secret_saved {
-        (
-            p.warning,
-            "Secret needed",
-            "Save the signing secret from the sender, then send a test event.".to_owned(),
-        )
-    } else {
-        (
-            p.muted,
-            "Waiting",
-            "Send a test event from the sender. The prompt starts running after you create the watch."
-                .to_owned(),
-        )
-    };
-    let mut live = Group::new().child(
-        Row::new("sender-status", "Connection")
-            .status(status_tone, status_label)
-            .subtitle(status_detail),
-    );
-    if let Some(sample) = &setup.sample {
-        let mut event_row = Row::new(
-            "sample-event",
-            SharedString::from(sample.event_name.as_str()),
-        )
-        .dense()
-        .status(
-            if sample.matched { p.signal } else { p.muted },
-            if sample.matched {
-                "Matched"
-            } else {
-                "Filtered"
-            },
-        );
-        if let Some(summary) = sample.headers_summary.as_deref().filter(|s| !s.is_empty()) {
-            event_row = event_row.subtitle(SharedString::from(summary));
-        }
-        live = live.child(event_row).child(
-            StackedField::new("Latest payload").control(
-                div()
-                    .typography(Type::Code)
-                    .child(SharedString::from(sample.preview.as_str())),
-            ),
-        );
+        let form = cx.new(|_| RoutineForm::new(None, &[], inputs, self.min_interval()));
+        self.open_automation(Arc::clone(bot_id), None, Entity::clone(&form), window, cx);
+        let origin = "https://gateway.example.com";
+        let generated = picked.secret_source == generated;
+        let setup = step.map(|step| WatchSetup {
+            id: Arc::from("snapshot"),
+            name: name.to_owned(),
+            command: format!("{} --receiver snapshot", emit_command(bot_id, name)).into(),
+            url: picked
+                .config
+                .as_ref()
+                .map(|_| format!("{origin}/hooks/snapshot").into()),
+            secret: (generated || step > 0).then(|| Arc::from("snapshot")),
+            presets: Arc::clone(&presets),
+            source,
+            configured_preset: (generated || step > 0).then(|| Arc::from(picked.id.as_str())),
+            configuring: false,
+            sample: None,
+            received_at: None,
+            tested: false,
+        });
+        form.update(cx, |form, _| {
+            form.watch = true;
+            form.from_sources = true;
+            form.watch_presets = presets;
+            form.watch_origin = Some(origin.to_owned());
+            form.watch_source = Some(source);
+            form.stage = step.map_or(Stage::Source, Stage::Connect);
+            form.rules = rules.into_iter().collect();
+            form.watch_setup = setup;
+        });
     }
-    live
-}
-
-fn local_script_body(
-    setup: &WatchSetup,
-    form: &Entity<RoutineForm>,
-    workspace: &WeakEntity<Workspace>,
-    epoch: u64,
-    cx: &App,
-) -> gpui::Div {
-    let mut group = Group::new().child(command_row(&setup.command, cx));
-    if let Some(sample) = &setup.sample {
-        group = group.child(
-            StackedField::new(if sample.matched {
-                "Matched event"
-            } else {
-                "Filtered event"
-            })
-            .help(format!(
-                "{}  {}  {}",
-                sample.event_name,
-                sample.headers_summary.as_deref().unwrap_or_default(),
-                sample.preview
-            )),
-        );
-    }
-    let status = setup.received_at.map_or_else(
-        || "Waiting for test event".to_owned(),
-        |at| format!("Received {}", super::schedule::format_local(at)),
-    );
-    let view = WeakEntity::clone(workspace);
-    let editor = form.downgrade();
-    let setup_id = Arc::clone(&setup.id);
-    let test_button = button("send-test", "Test gateway").on_click(move |_, _, cx| {
-        if let Some(view) = view.upgrade() {
-            view.update(cx, |this, cx| {
-                if !this.gateway_dialog_ready(epoch) {
-                    return;
-                }
-                let request_id = crate::gateway::request_id();
-                let key = Arc::clone(&request_id);
-                let setup_id = Arc::clone(&setup_id);
-                let message = ClientMessage::TestWatchSetup {
-                    request_id,
-                    setup_id,
-                };
-                let pending = Pending::WatchStatus(WeakEntity::clone(&editor), true);
-                this.track_bots_request(key, pending, message, cx);
-            });
-        }
-    });
-    let test_label = if setup.tested {
-        "Gateway test passed"
-    } else {
-        "Gateway connection"
-    };
-    group = group
-        .child(Row::new("sender-status", status))
-        .child(Row::new("connection-test", test_label).control(test_button));
-    if !setup.has_external_presets() {
-        group = group.child(
-            StackedField::new("External webhooks").help(
-                "To receive events from another service, configure HTTPS or a public tunnel on this gateway.",
-            ),
-        );
-    }
-    dialog_body().child(group)
 }

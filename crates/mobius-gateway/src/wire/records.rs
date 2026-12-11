@@ -39,6 +39,44 @@ pub enum ComputerView {
     RemoteDesktop,
 }
 
+/// How a guided automation recipe schedules or receives work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AutomationRecipeTrigger {
+    /// Recurring private check separated by `every_seconds`.
+    Interval {
+        /// Seconds between private checks.
+        every_seconds: u64,
+    },
+    /// Signed external watch event matching one gateway receiver preset.
+    Watch {
+        /// Identifier of the gateway receiver preset.
+        preset_id: Arc<str>,
+        /// Default named event for the watch binding.
+        event_name: Arc<str>,
+    },
+}
+
+/// One gateway-advertised guided automation recipe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRecipe {
+    /// Stable recipe identifier (for example `proactive_agent` or `bot_email`).
+    pub id: Arc<str>,
+    /// Default human-readable recipe title.
+    pub label: Arc<str>,
+    /// Short summary of what the recipe does.
+    pub description: Arc<str>,
+    /// Example standing instruction shown during guided setup.
+    pub default_instruction: Arc<str>,
+    /// How this recipe wakes its private routine session.
+    pub trigger: AutomationRecipeTrigger,
+    /// Whether this gateway connection can enable the recipe now.
+    pub available: bool,
+    /// Why the recipe cannot be enabled on this connection, when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<Arc<str>>,
+}
+
 /// Gateway-wide frontend-safe state sent after authentication.
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyPayload {
@@ -51,6 +89,9 @@ pub struct ReadyPayload {
     /// Watch sources available on this authenticated connection.
     #[serde(default)]
     pub watch_presets: Arc<[super::ReceiverPreset]>,
+    /// Guided automation recipes advertised by this gateway connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation_recipes: Vec<AutomationRecipe>,
     /// The bots.
     pub bots: Vec<BotRecord>,
     /// The sessions.
@@ -420,6 +461,9 @@ pub fn apply_session_widget_event(
 /// One visible session with gateway-owned catalog presentation metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
+    /// What the chat is for; a gateway that predates kinds sends none.
+    #[serde(default)]
+    pub kind: mobius::backend::checkpoint::SessionKind,
     /// The session identifier.
     pub session_id: SessionId,
     /// The session context.
@@ -1454,6 +1498,19 @@ pub enum RoutineDestination {
     },
 }
 
+/// How a private routine run (`answer_in = run`) may reach the user after succeeding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoutineCompletionPolicy {
+    /// The run reports at most one message with its `report_to_user` tool; a message is reported to the owning Bot's
+    /// persistent conversation, which tells the user in its next turn.
+    NotifyPersistentChat {
+        /// Guided recipe this routine was set up from; one routine per recipe and Bot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipe: Option<Arc<str>>,
+    },
+}
+
 /// One Bot-owned routine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Routine {
@@ -1471,6 +1528,9 @@ pub struct Routine {
     pub instructions: String,
     /// User-authored event and timer bindings.
     pub bindings: Vec<RoutineBinding>,
+    /// How a private run may reach the user; absent for an ordinary routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<RoutineCompletionPolicy>,
     /// The enabled.
     pub enabled: bool,
     /// The finished.
@@ -1675,6 +1735,9 @@ pub struct RoutineDefinition {
     pub instructions: String,
     /// Event and timer triggers with exact actions.
     pub bindings: Vec<RoutineBinding>,
+    /// How a private run may reach the user; absent for an ordinary routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<RoutineCompletionPolicy>,
 }
 
 /// One user-authored trigger on its containing routine.
@@ -1965,6 +2028,12 @@ pub enum HookData {
         turn_id: Arc<str>,
         /// Core execution outcome.
         outcome: mobius::backend::checkpoint::ExecutionOutcome,
+        /// Why the turn ended early; absent when it completed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_reason: Option<mobius::backend::checkpoint::TurnEndReason>,
+        /// The turn ran in a chat the user does not see; consumers must not notify for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
     },
     /// A session awaits an execution decision.
     SessionApproval {

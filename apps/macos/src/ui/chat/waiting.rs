@@ -4,7 +4,7 @@
 use super::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Type, Typography, Workspace, composer, div, glyph, height,
-    icon, motion, palette, px, space, width,
+    motion, px, space, width,
 };
 use mobius::protocol::ModelStepContentPhase;
 use mobius_gateway::wire::TranscriptItemContent;
@@ -71,6 +71,12 @@ impl Workspace {
         }));
     }
 
+    /// Whether the line draws: it appeared, and the chat is waiting now. Only a server
+    /// message clears the flag, so a gap that ended some other way must not keep the line.
+    pub(super) fn shows_waiting(&self) -> bool {
+        self.chat_ui.waiting.is_some() && self.is_waiting()
+    }
+
     /// The current turn's reasoning title, if it has one.
     fn turn_reasoning_title(&self) -> Option<String> {
         let turn = self
@@ -98,7 +104,9 @@ impl Workspace {
 
     /// The shimmering line: the turn's reasoning title, or "thinking" until there is one.
     pub(in crate::ui) fn waiting_phrase(&self) -> Option<AnyElement> {
-        self.chat_ui.waiting.as_ref()?;
+        if !self.shows_waiting() {
+            return None;
+        }
         let text = self
             .turn_reasoning_title()
             .unwrap_or_else(|| "thinking".into());
@@ -137,7 +145,7 @@ impl Workspace {
             .typography(Type::Body)
             .text_color(self.palette.muted)
             .aria_label("thinking")
-            .child(icon("hi.loader", &palette(cx)).size(glyph::INLINE))
+            .child(crate::ui::primitives::ThinkingMark(glyph::INLINE))
             .child(phrase);
         Some(motion::rise_in(
             line,

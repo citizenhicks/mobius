@@ -31,6 +31,8 @@ use mobius_gateway::wire::{
 };
 use tokio::io::AsyncReadExt as _;
 
+const DEFAULT_BOT_HANDLE: &str = "@mobius";
+
 /// Parsed `mobius` command line.
 #[derive(Debug, Parser)]
 #[command(
@@ -49,8 +51,10 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run one task without opening the terminal interface.
+    #[command(allow_missing_positional = true)]
     Run {
         /// Bot handle or stable identifier.
+        #[arg(default_value = DEFAULT_BOT_HANDLE)]
         bot: String,
 
         /// UTF-8 file containing the task prompt.
@@ -242,23 +246,13 @@ async fn run_task(bot_handle: &str, task_file: &Path) -> Result<()> {
     let task = read_task_file(task_file).await?;
     let Some(Chat {
         sender,
-        mut events,
-        mut gateway,
+        events,
         session,
-        disposable_session,
         ..
     }) = connect(InitialSession::Auto, Some(bot_handle)).await?
     else {
         return Ok(());
     };
-    if gateway.agent_catalog.models.is_empty() {
-        if let Some(session_id) = disposable_session.as_ref() {
-            discard_session(&sender, &mut events, &mut gateway, session_id).await?;
-        }
-        return Err(Error::Invalid(
-            "configure the selected Bot's provider before using `mobius run`".into(),
-        ));
-    }
     if let Some(message) =
         frontend::run_headless(sender, events, session.session.session_id.share(), task).await?
     {
@@ -402,6 +396,11 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
         local: local_gateway,
         endpoint,
     } = connect_gateway(options).await?;
+    if local_gateway && preferred_bot.is_some() && gateway.agent_catalog.models.is_empty() {
+        return Err(Error::Invalid(
+            "configure a chat provider before using `mobius run`".into(),
+        ));
+    }
     let is_reconnect = matches!(
         &initial,
         InitialSession::Reconnect {
@@ -435,7 +434,7 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
             && preferred_bot.is_none()
             && !gateway.agent_catalog.auto_routing.targets.is_empty() =>
         {
-            let bot = resolve_bot(&gateway.bots, "@mobius")?;
+            let bot = resolve_bot(&gateway.bots, DEFAULT_BOT_HANDLE)?;
             let Some((session, message)) = frontend::compose_new_chat(
                 &sender,
                 &mut events,
@@ -453,10 +452,7 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
             (session, None)
         }
         None if local_gateway => {
-            let bot_id = preferred_bot.map_or_else(
-                || resolve_bot(&gateway.bots, "@mobius"),
-                |preferred| resolve_bot(&gateway.bots, preferred),
-            )?;
+            let bot_id = resolve_bot(&gateway.bots, preferred_bot.unwrap_or(DEFAULT_BOT_HANDLE))?;
             let session = create_session(
                 &sender,
                 &mut events,
@@ -931,6 +927,22 @@ fn missing_token(endpoint: &Endpoint) -> mobius_gateway::Error {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn run_accepts_a_task_with_or_without_a_bot() {
+        for (args, expected) in [
+            (vec!["mobius", "run", "task.md"], "@mobius"),
+            (vec!["mobius", "run", "@builder", "task.md"], "@builder"),
+        ] {
+            let Some(Command::Run { bot, task_file }) = Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected run");
+            };
+            assert_eq!(bot, expected);
+            assert_eq!(task_file, Path::new("task.md"));
+        }
+        assert!(Cli::try_parse_from(["mobius", "run"]).is_err());
+    }
 
     #[tokio::test]
     async fn task_files_are_bounded_before_gateway_startup() {

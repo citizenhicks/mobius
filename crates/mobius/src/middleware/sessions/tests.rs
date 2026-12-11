@@ -373,6 +373,7 @@ fn fork_prefix_rejects_a_message_with_an_open_tool_call() {
 #[test]
 fn resume_excludes_only_current_and_explicitly_hidden_chats() {
     let summary = |session_id: &str, catalog_visible: bool| SessionSummary {
+        kind: crate::backend::checkpoint::SessionKind::Chat,
         session_id: session_id.parse().expect("session ID"),
         session_context: Default::default(),
         parent_session_id: None,

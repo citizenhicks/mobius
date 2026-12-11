@@ -406,6 +406,12 @@ pub enum Error {
     #[error("agent stopped: {0}")]
     /// Selects the stopped case.
     Stopped(String),
+    /// The frontend that submitted the active turn closed its channel.
+    #[error("agent stopped: frontend disconnected")]
+    FrontendDisconnected,
+    /// The turn used its whole budget of model steps.
+    #[error("agent stopped: turn reached the configured limit of {0} model steps")]
+    StepLimit(usize),
     #[error("{primary}; rollback failed: {rollback}")]
     /// Selects the rollback case.
     Rollback {
@@ -437,6 +443,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the agent stopped working, for any of the reasons it can.
+    #[must_use]
+    pub const fn is_stopped(&self) -> bool {
+        matches!(
+            self,
+            Self::Stopped(_) | Self::FrontendDisconnected | Self::StepLimit(_)
+        )
+    }
+
     /// Why a model provider call failed, when this error is one.
     #[must_use]
     pub fn failure(&self) -> Option<FailureClass> {

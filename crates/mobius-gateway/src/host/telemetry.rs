@@ -4,15 +4,14 @@ use super::profile::{gateway_run_stats, gateway_session_summaries, local_machine
 use super::rejection::{Rejection, internal, invalid_config};
 
 use crate::bots::TelemetryEvent;
-use crate::harness::mobius::{
-    FRONTEND_DISCONNECTED_REASON, TURN_INTERRUPTED_REASON, TURN_RESTARTED_REASON,
-};
 use crate::telemetry::{TelemetrySection, TelemetrySink, TelemetrySinkReport};
 
 use crate::wire::{HookData, HookEvent, HookSource};
 use crate::{Error, Result};
 
-use mobius::backend::checkpoint::{CheckpointStore, EventPageRequest, ExecutionOutcome};
+use mobius::backend::checkpoint::{
+    CheckpointStore, EventPageRequest, ExecutionOutcome, TurnEndReason,
+};
 use mobius::protocol::EventMsg;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -34,12 +33,14 @@ struct CompletedStorageMeasurement {
     usage: Arc<crate::storage_usage::StorageUsage>,
 }
 
-pub(super) fn cancellation_reason(reason: &str, failed: bool) -> &str {
-    // Provider and middleware reasons may contain request content or credentials.
-    match reason {
-        TURN_INTERRUPTED_REASON | TURN_RESTARTED_REASON | FRONTEND_DISCONNECTED_REASON => reason,
-        _ if failed => "failed",
-        _ => "aborted",
+/// The reason reported for an ended turn: its typed label, never its display detail, which
+/// may hold request content or credentials.
+pub(super) fn cancellation_reason(end_reason: Option<TurnEndReason>, failed: bool) -> &'static str {
+    match end_reason {
+        Some(end_reason) => end_reason.label(),
+        // A turn recorded before reasons were typed.
+        None if failed => "failed",
+        None => "aborted",
     }
 }
 
@@ -52,6 +53,7 @@ async fn session_cancellation(
         session_id,
         turn_id,
         outcome: outcome @ (ExecutionOutcome::Aborted | ExecutionOutcome::Failed),
+        ..
     } = &event.data
     else {
         return Ok(None);
@@ -80,7 +82,7 @@ async fn session_cancellation(
         };
         (record.sequence == sequence && *turn.turn_id == **turn_id).then(|| {
             json!({
-                "reason": cancellation_reason(&turn.reason, *outcome == ExecutionOutcome::Failed),
+                "reason": cancellation_reason(turn.end_reason, *outcome == ExecutionOutcome::Failed),
                 "timestamp_ms": record.recorded_at_ms,
                 "submission_id": record.event.submission_id,
             })

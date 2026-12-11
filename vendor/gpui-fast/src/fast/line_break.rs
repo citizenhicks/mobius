@@ -298,7 +298,7 @@ mod tests {
             descent: px(4.),
             runs: vec![ShapedRun {
                 font_id: FontId(0),
-                glyphs,
+                glyphs: crate::ShapedGlyphs::from_vec(glyphs),
             }],
             len: text.len(),
         }

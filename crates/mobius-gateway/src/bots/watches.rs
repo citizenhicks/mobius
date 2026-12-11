@@ -173,6 +173,34 @@ impl BotStorage {
         })
     }
 
+    /// Replace the accepted event names of a saved receiver, keeping its credential.
+    pub(crate) fn set_watch_events(&self, routine: &str, events: Vec<String>) -> Result<()> {
+        if events.len() > 32
+            || events
+                .iter()
+                .any(|name| name.is_empty() || name.len() > 128)
+        {
+            return Err(Error::Invalid("Invalid event names".into()));
+        }
+        self.transaction(|tx| {
+            let mut config = receiver_config(tx, routine)?;
+            config.events = events;
+            // A new revision drops deliveries verified against the earlier filter.
+            if tx.execute(
+                "UPDATE watch_profiles SET config=?2, revision=?3 WHERE id=?1",
+                params![
+                    routine,
+                    serde_json::to_string(&config)?,
+                    Uuid::new_v4().to_string()
+                ],
+            )? != 1
+            {
+                return Err(Error::Invalid("This watch has no receiver settings".into()));
+            }
+            Ok(())
+        })
+    }
+
     /// Authenticate before reserving memory for the request body.
     #[cfg(test)]
     pub(crate) fn watch_credential_matches(&self, routine: &str, bearer: &str) -> Result<bool> {
@@ -511,6 +539,7 @@ enum Sender {
 pub(crate) struct ReceiverHistory {
     pub(crate) connected: bool,
     pub(crate) secret_source: ReceiverSecretSource,
+    pub(crate) events: Vec<String>,
     pub(crate) deliveries: Vec<WatchDelivery>,
 }
 
@@ -691,7 +720,7 @@ impl BotStorage {
     }
     pub(crate) fn watch_history(&self, id: &str) -> Result<ReceiverHistory> {
         let conn = self.lock()?;
-        let secret_source = receiver_config(&conn, id)?.secret_source;
+        let config = receiver_config(&conn, id)?;
         let connected = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM watch_credentials WHERE routine_id=?1 AND NOT EXISTS(SELECT 1 FROM disconnected_watches WHERE routine_id=?1))",
             [id],
@@ -711,7 +740,8 @@ impl BotStorage {
         drop(conn);
         Ok(ReceiverHistory {
             connected,
-            secret_source,
+            secret_source: config.secret_source,
+            events: config.events,
             deliveries: rows,
         })
     }

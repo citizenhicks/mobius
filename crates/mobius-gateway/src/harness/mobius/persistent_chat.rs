@@ -27,6 +27,9 @@ struct Definition {
     schedule_at: String,
     schedule_interval: String,
     schedule_ends_at: String,
+    check_prompt: String,
+    report_to_user: String,
+    report_message: String,
 }
 struct Text {
     label: String,
@@ -34,16 +37,25 @@ struct Text {
     description: String,
     prompt: String,
     tools: [Arc<ToolDefinition>; 7],
+    check_prompt: String,
+    report: Arc<ToolDefinition>,
 }
 static TEXT: std::sync::LazyLock<Text> = std::sync::LazyLock::new(|| {
     let mut definition: Definition = mobius::config::embedded(include_str!("persistent_chat.toml"));
     let tools = ACTIONS.map(|action| Arc::new(action.definition(&mut definition)));
+    let report = Arc::new(ToolDefinition {
+        name: REPORT_TOOL.into(),
+        description: definition.report_to_user,
+        parameters: json!({"type":"object","properties":{"message":{"type":"string","description":definition.report_message}},"required":["message"],"additionalProperties":false}),
+    });
     Text {
         label: definition.label,
         symbol: definition.symbol,
         description: definition.description,
         prompt: definition.prompt,
         tools,
+        check_prompt: definition.check_prompt,
+        report,
     }
 });
 pub(crate) static MANIFEST: std::sync::LazyLock<MiddlewareManifest> =
@@ -75,8 +87,7 @@ impl Middleware for PersistentChat {
         true
     }
     fn register(&self, catalog: &mut Catalog, runtime: &RuntimeContext) -> Result<()> {
-        if !crate::bots::is_persistent(&runtime.session_id, &self.bot_id)
-            || !matches!(runtime.role, ::mobius::agent::AgentRole::Main)
+        if !matches!(runtime.role, ::mobius::agent::AgentRole::Main)
             || *runtime.session_context.owner_id != *self.bot_id
             || runtime.session_context.workspace_id.is_some()
         {
@@ -248,6 +259,7 @@ impl Tool for RoutineTool {
                         workspace: args.workspace.unwrap_or_default(),
                         instructions: args.instructions,
                         bindings: args.bindings,
+                        completion_policy: None,
                     };
                     serde_json::to_value(
                         host.create_routine(&self.bot_id, &definition, None)
@@ -298,6 +310,92 @@ impl Tool for RoutineTool {
         })
     }
 }
+/// The one tool of a private check; its call is all the user hears of the run.
+const REPORT_TOOL: &str = "report_to_user";
+/// Longest message one check may report, in bytes.
+const MAX_REPORT_BYTES: usize = 4096;
+
+/// Gives a hidden check chat the tool it reports to its user with.
+pub(crate) struct PrivateCheck;
+
+impl Middleware for PrivateCheck {
+    fn name(&self) -> &'static str {
+        "private_check"
+    }
+    fn main_agent_only(&self) -> bool {
+        true
+    }
+    fn register(&self, catalog: &mut Catalog, _: &RuntimeContext) -> Result<()> {
+        catalog.register(Arc::new(ReportTool {
+            reported: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+    fn render(
+        &self,
+        event: &mobius::protocol::EventMsg,
+        _: &str,
+    ) -> Option<mobius::protocol::FrontendBlock> {
+        mobius::middleware::tools::render_named_tool_event(event, REPORT_TOOL)
+    }
+    fn prompt_section(&self, _: &RuntimeContext) -> Result<Option<PromptSection>> {
+        Ok(Some(PromptSection::new(&TEXT.check_prompt)))
+    }
+}
+
+struct ReportTool {
+    reported: std::sync::atomic::AtomicBool,
+}
+
+impl Tool for ReportTool {
+    fn definition(&self) -> &Arc<ToolDefinition> {
+        &TEXT.report
+    }
+    fn execution_mode(&self) -> ExecutionMode {
+        ExecutionMode::Exclusive
+    }
+    fn call(
+        &self,
+        _: ToolContext,
+        arguments: Value,
+    ) -> BoxFuture<'_, Result<mobius::protocol::ToolResponse>> {
+        Box::pin(async move {
+            report_message(&arguments)?;
+            if self
+                .reported
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(mobius::Error::Tool("this check already reported".into()));
+            }
+            Ok(String::from("Reported.").into())
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportArgs {
+    message: String,
+}
+
+/// The message a `report_to_user` call carries.
+fn report_message(arguments: &Value) -> Result<Arc<str>> {
+    let ReportArgs { message } = ReportArgs::deserialize(arguments)?;
+    let message = message.trim();
+    if message.is_empty() || message.len() > MAX_REPORT_BYTES {
+        return Err(mobius::Error::Tool(format!(
+            "message must be 1 to {MAX_REPORT_BYTES} bytes"
+        )));
+    }
+    Ok(message.into())
+}
+
+/// What a private check's tool call reports, when `call` is a valid report.
+pub(crate) fn reported(call: &mobius::protocol::ToolCallBeginEvent) -> Option<Arc<str>> {
+    (*call.name == *REPORT_TOOL)
+        .then(|| report_message(&call.arguments).ok())
+        .flatten()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -386,6 +484,37 @@ fn binding_schema(action: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_is_one_bounded_message_from_the_report_tool() {
+        let call = |name: &str, arguments: Value| mobius::protocol::ToolCallBeginEvent {
+            model_step_id: None,
+            turn_id: "t".into(),
+            call_id: "c".into(),
+            name: name.into(),
+            arguments,
+        };
+        assert_eq!(
+            reported(&call(
+                REPORT_TOOL,
+                json!({"message": " Rent is due Friday. "})
+            ))
+            .as_deref(),
+            Some("Rent is due Friday.")
+        );
+        for refused in [
+            call("emit_hook", json!({"message": "Rent"})),
+            call(REPORT_TOOL, json!({"message": "  "})),
+            call(
+                REPORT_TOOL,
+                json!({"message": "x".repeat(MAX_REPORT_BYTES + 1)}),
+            ),
+            call(REPORT_TOOL, json!({"message": "Rent", "urgent": true})),
+        ] {
+            assert_eq!(reported(&refused), None);
+        }
+        assert_eq!(TEXT.report.name, REPORT_TOOL);
+    }
 
     #[test]
     fn only_snapshot_actions_are_read_only() {

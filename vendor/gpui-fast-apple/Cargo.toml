@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-fast-apple"
-version = "0.1.20"
+version = "0.1.22"
 authors = ["Longbridge"]
 build = "build.rs"
 include = [
@@ -31,8 +31,7 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "gpui_apple: GPUI with gpui-fast rendering and layout optimizations"
-homepage = "https://github.com/longbridge/gpui-fast"
-documentation = "https://docs.rs/gpui-fast-apple/0.1.20/gpui_apple/"
+documentation = "https://docs.rs/gpui-fast-apple/0.1.22/gpui_apple/"
 readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/longbridge/gpui-fast"
@@ -56,7 +55,7 @@ path = "src/gpui_apple.rs"
 doctest = false
 
 [dependencies.gpui]
-version = "^0.1.20"
+version = "^0.1.22"
 default-features = false
 package = "gpui-fast"
 
@@ -68,10 +67,6 @@ version = "4.7"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.block2]
 version = "0.6"
-
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.collections]
-version = "=0.3.15"
-package = "gpui-pre-collections"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.core-foundation]
 version = "0.10"
@@ -108,7 +103,7 @@ package = "zed-font-kit"
 version = "0.3.34"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.gpui_util]
-version = "=0.3.15"
+version = "=0.3.16"
 package = "gpui-pre-util"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.image]
@@ -173,6 +168,7 @@ features = [
     "std",
     "CTFont",
     "CTFontDescriptor",
+    "CTParagraphStyle",
 ]
 optional = true
 default-features = false
@@ -229,6 +225,7 @@ features = [
     "std",
     "block2",
     "dispatch2",
+    "objc2-core-foundation",
     "MTLAllocation",
     "MTLBlitCommandEncoder",
     "MTLBuffer",

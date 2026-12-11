@@ -19,6 +19,39 @@ use super::*;
 use crate::Error;
 
 #[tokio::test]
+async fn gateway_and_client_accept_the_last_valid_websocket_byte() {
+    for role in [Role::Client, Role::Server] {
+        let (a, b) = tokio::io::duplex(131_072);
+        let other = if role == Role::Client {
+            Role::Server
+        } else {
+            Role::Client
+        };
+        let mut receiver =
+            WebSocketStream::from_raw_socket(a, role, Some(websocket_config())).await;
+        let mut sender = WebSocketStream::from_raw_socket(b, other, None).await;
+        for size in [65_535, 65_536] {
+            sender
+                .send(Message::Binary(vec![13; size].into()))
+                .await
+                .unwrap();
+            let result = receiver.next().await.unwrap();
+            if size == 65_535 {
+                assert_eq!(result.unwrap().len(), size);
+            } else {
+                assert!(
+                    matches!(
+                        result,
+                        Err(tokio_tungstenite::tungstenite::Error::Capacity(_))
+                    ),
+                    "oversized messages must fail"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn paired_channel_requires_the_pinned_signer_and_standalone_mlkem() {
     let dir = tempfile::tempdir().unwrap();
     let id = Identity::open(&dir.path().join("auth.json")).unwrap();

@@ -15,7 +15,7 @@ mod turn;
 
 pub use self::config::*;
 pub use self::handle::*;
-pub use self::runner::*;
+use self::runner::{LiveCheckpoint, Runner, unix_timestamp_ms};
 pub use self::sender::*;
 pub use self::startup::create_agent;
 

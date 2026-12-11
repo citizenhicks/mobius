@@ -58,6 +58,7 @@ pub struct AgentConfig {
     pub(super) session_context: Arc<SessionContext>,
     pub(super) metadata: BTreeMap<String, Value>,
     pub(super) catalog_visible: bool,
+    pub(super) kind: crate::backend::checkpoint::SessionKind,
     pub(super) usage_observer: Option<UsageObserver>,
     pub(super) metadata_configured: bool,
     pub(super) model_route_configured: bool,
@@ -103,6 +104,7 @@ impl AgentConfig {
             session_context: Arc::default(),
             metadata: BTreeMap::new(),
             catalog_visible: true,
+            kind: crate::backend::checkpoint::SessionKind::Chat,
             usage_observer: None,
             metadata_configured: false,
             model_route_configured: false,
@@ -141,6 +143,13 @@ impl AgentConfig {
     #[must_use]
     pub fn catalog_visible(mut self, visible: bool) -> Self {
         self.catalog_visible = visible;
+        self
+    }
+
+    /// Sets what a newly created session is for.
+    #[must_use]
+    pub const fn kind(mut self, kind: crate::backend::checkpoint::SessionKind) -> Self {
+        self.kind = kind;
         self
     }
 
@@ -262,6 +271,8 @@ impl AgentConfig {
             session_context: Arc::clone(&self.session_context),
             metadata: BTreeMap::new(),
             catalog_visible: self.catalog_visible,
+            // A child agent's session is an ordinary one, whatever its parent is for.
+            kind: crate::backend::checkpoint::SessionKind::Chat,
             usage_observer: self.usage_observer.as_ref().map(Arc::clone),
             metadata_configured: false,
             model_route_configured: false,

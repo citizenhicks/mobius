@@ -290,14 +290,8 @@ static RELEASE_NOTES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
             Some((version.to_owned(), body.trim().to_owned()))
         })
         .collect();
-    notes.sort_by_cached_key(|(version, _)| {
-        std::cmp::Reverse(
-            version
-                .split('.')
-                .map(|part| part.parse::<u32>().unwrap_or_default())
-                .collect::<Vec<_>>(),
-        )
-    });
+    notes
+        .sort_by_cached_key(|(version, _)| std::cmp::Reverse(semver::Version::parse(version).ok()));
     notes
 });
 
@@ -1102,7 +1096,51 @@ impl Workspace {
             }
             grid = grid.card(card);
         }
-        page("settings", PageHeader::new("Settings").subtitle(version)).child(grid)
+        // The signature is a footer: the cards scroll in the space above it.
+        page("settings", PageHeader::new("Settings").subtitle(version))
+            .fill(true)
+            .child(
+                div()
+                    .id("settings-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(grid),
+            )
+            .child(self.signature())
+    }
+
+    /// Who makes the app, at the foot of Settings; it opens thinkingsand's site.
+    fn signature(&self) -> Div {
+        let p = self.palette;
+        let layer = |name: &str, tint: Hsla| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(icon(name, &p).text_color(tint).size_full())
+        };
+        let signature = div()
+            .id("settings-signature")
+            .flex()
+            .items_center()
+            .gap(space::S)
+            .cursor_pointer()
+            .typography(Type::Caption)
+            .text_color(p.muted)
+            .role(gpui::Role::Link)
+            .aria_label("möbius by thinkingsand")
+            .child(
+                div()
+                    .relative()
+                    .size(glyph::INLINE)
+                    .child(layer("MobiusLogoRibbon", p.accent))
+                    .child(layer("MobiusLogoFold", p.ink)),
+            )
+            .child("möbius by")
+            .child(icon(crate::ui::primitives::THINKING, &p).size(glyph::INLINE))
+            .child("thinkingsand si")
+            .on_click(|_, _, cx| cx.open_url("https://thinkingsand.dev"));
+        div().flex().justify_center().pt(space::L).child(signature)
     }
 
     /// The one quick fact a section's card carries, where it has one.
@@ -1153,5 +1191,16 @@ mod tests {
         assert_eq!(newest, env!("CARGO_PKG_VERSION"));
         assert!(!notes.starts_with('#') && !notes.is_empty());
         assert!(RELEASE_NOTES.iter().any(|(version, _)| version == "0.1.0"));
+    }
+
+    #[test]
+    fn final_notes_appear_before_their_release_candidates() {
+        let position = |version: &str| {
+            RELEASE_NOTES
+                .iter()
+                .position(|(entry, _)| entry == version)
+                .expect("published release notes")
+        };
+        assert!(position("0.18.0") < position("0.18.0-rc.3"));
     }
 }

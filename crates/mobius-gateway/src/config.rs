@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::mobius::DEFAULT_MAX_MODEL_STEPS;
 use crate::harness::mobius::provider_catalog;
+use mobius::backend::checkpoint::SessionKind;
 use mobius::backend::model::provider::{
     BaseUrl, ModelPreset, ProviderAuth, ProviderDefinition, default_provider, provider,
 };
@@ -90,8 +91,20 @@ const SECONDS_PER_DAY: u64 = 86_400;
 const USAGE_HISTORY_DAYS: u64 = 52 * 7;
 
 /// Default loopback listener used by a local gateway.
-pub const DEFAULT_LISTEN: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8741);
+pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+    if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+        8742
+    } else {
+        8741
+    },
+);
+
+pub(crate) const INSTANCE_DIRECTORY: &str = if option_env!("MOBIUS_NIGHTLY_DESKTOP").is_some() {
+    ".mobius-nightly"
+} else {
+    ".mobius"
+};
 
 /// Default system prompt installed by `mobius-gateway init`.
 pub const DEFAULT_SYSTEM_PROMPT: &str = include_str!("config/default_prompt.md");
@@ -233,6 +246,11 @@ pub(crate) struct ProviderRegistration {
     pub(crate) operator_managed: bool,
 }
 
+/// Whether clients list a chat of this kind when the gateway starts it.
+pub(crate) const fn listed(kind: SessionKind) -> bool {
+    matches!(kind, SessionKind::Chat | SessionKind::Persistent)
+}
+
 /// Chat ownership and workspace, independent of Bot configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,11 +262,14 @@ pub(crate) struct ChatSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) memory: Option<bool>,
     /// A chat read back from its checkpoint is listed.
-    #[serde(skip, default = "listed")]
+    #[serde(skip, default = "visible")]
     pub(crate) catalog_visible: bool,
+    /// Set by whoever starts the chat and read back from its checkpoint.
+    #[serde(skip)]
+    pub(crate) kind: SessionKind,
 }
 
-const fn listed() -> bool {
+const fn visible() -> bool {
     true
 }
 
@@ -796,6 +817,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: SessionKind::Chat,
         })
     }
 
@@ -840,6 +862,7 @@ impl ChatSpec {
             bot_id: Arc::clone(&bot.id),
             memory: None,
             catalog_visible: true,
+            kind: SessionKind::Chat,
         }
     }
 
