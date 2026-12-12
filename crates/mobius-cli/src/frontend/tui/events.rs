@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{
     BlockKey, Evict, MAX_ENTRY_BYTES, PickerState, PreviewContent, PreviewState, TranscriptTone,
@@ -213,11 +214,15 @@ impl TuiState {
     fn handle_frontend_event(&mut self, update: FrontendEvent) {
         match update {
             FrontendEvent::Widget { .. } | FrontendEvent::RemoveWidget { .. } => {
+                if let FrontendEvent::Widget { capability, item } = &update {
+                    self.note_live_tail(capability, item, Instant::now());
+                }
                 crate::frontend::dashboard::apply_widget_event(
                     update,
                     Some(&mut self.widgets),
                     self.capability_overlay.as_mut(),
                 );
+                self.prune_live_tails();
             }
             FrontendEvent::Picker { title, options } => {
                 self.preview = None;

@@ -193,11 +193,7 @@ fn append_live_decorations(
     width: u16,
 ) {
     let mut has_content = has_content;
-    for (capability, item) in state
-        .widgets
-        .iter()
-        .filter(|(_, item)| item.slot == FrontendSlot::TranscriptTail)
-    {
+    for (capability, item) in state.visible_transcript_tails(std::time::Instant::now()) {
         if has_content {
             lines.push(Line::default());
         }

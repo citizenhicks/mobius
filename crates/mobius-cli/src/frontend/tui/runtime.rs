@@ -176,8 +176,11 @@ pub(in crate::frontend) async fn run(
             replaying,
             &mut next_frame,
         )?;
+        let redraw_deadline = next_redraw_deadline(dirty, replaying, &next_frame, &state);
         tokio::select! {
-            () = tokio::time::sleep_until(next_frame.deadline().into()), if dirty && !replaying => {}
+            () = sleep_until_optional(redraw_deadline), if redraw_deadline.is_some() => {
+                wake_redraw(&mut dirty, replaying, &mut next_frame);
+            }
             event = events.next(), if events_open => {
                 match event {
                     Ok(Some(frame)) => {
@@ -268,7 +271,7 @@ pub(in crate::frontend) async fn run(
                 state.reader.status(status);
                 mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
-            () = sleep_until_reconnect(state.reconnect_at), if state.reconnect_at.is_some() => {
+            () = sleep_until_optional(state.reconnect_at), if state.reconnect_at.is_some() => {
                 if let Some(next_exit) =
                     probe_reconnect(&gateway_endpoint, &mut state, &mut reconnect_attempt).await
                 {
@@ -1229,7 +1232,28 @@ fn reconnect_delay(attempt: usize) -> Duration {
         .unwrap_or(Duration::from_secs(15))
 }
 
-async fn sleep_until_reconnect(at: Option<Instant>) {
+fn next_redraw_deadline(
+    dirty: bool,
+    replaying: bool,
+    next_frame: &super::frames::Pacer,
+    state: &TuiState,
+) -> Option<Instant> {
+    if replaying {
+        return None;
+    }
+    if dirty {
+        return Some(next_frame.deadline());
+    }
+    state.next_tail_reveal(Instant::now())
+}
+
+fn wake_redraw(dirty: &mut bool, replaying: bool, next_frame: &mut super::frames::Pacer) {
+    if !*dirty {
+        mark_dirty(dirty, replaying, next_frame);
+    }
+}
+
+async fn sleep_until_optional(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at.into()).await,
         None => std::future::pending().await,
