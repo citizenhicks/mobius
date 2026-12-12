@@ -17,7 +17,9 @@ use ratatui::widgets::{Block, ListState, Paragraph, Wrap};
 
 use super::terminal::{MAX_ENDPOINT_BYTES, Screen, append_text, next_input_batch, open_screen};
 use super::terminal_text;
-use super::theme::{Role, brand_header, current, selectable_list};
+use super::theme::{
+    PAGE_WIDTH_WIDE, Role, brand_header, current, key_legend_compact, panel, selectable_list,
+};
 use crate::frontend::response::ScreenEvents;
 use crate::gateway_error;
 
@@ -465,7 +467,7 @@ fn request_action(
 
 fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &ReadyPayload) {
     let theme = current();
-    let area = crate::frontend::terminal::page_canvas(frame, 100);
+    let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_WIDE);
     let prompt_height = match &state.mode {
         Mode::Install(_) => 3,
         Mode::Confirm(_) => 2,
@@ -493,15 +495,19 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &Rea
     render_catalog(frame, catalog, state, gateway);
     render_details(frame, details, state, gateway);
     render_prompt(frame, prompt, state);
-    let footer_text = matches!(state.mode, Mode::Browse)
-        .then_some(
-            "↑↓ select · i install · u update · x uninstall · t trust/untrust hooks · q close",
-        )
-        .unwrap_or_default();
-    frame.render_widget(
-        Paragraph::new(footer_text).style(theme.style(Role::Muted)),
-        footer,
-    );
+    if matches!(state.mode, Mode::Browse) {
+        frame.render_widget(
+            Paragraph::new(key_legend_compact(&[
+                ("↑↓", "select"),
+                ("i", "install"),
+                ("u", "update"),
+                ("x", "uninstall"),
+                ("t", "trust/untrust hooks"),
+                ("q", "close"),
+            ])),
+            footer,
+        );
+    }
 }
 
 fn render_catalog(
@@ -511,12 +517,10 @@ fn render_catalog(
     gateway: &ReadyPayload,
 ) {
     let theme = current();
-    let block = Block::bordered()
-        .title(format!(
-            " Installed ({}) ",
-            gateway.agent_catalog.extensions.len()
-        ))
-        .border_style(theme.style(Role::Border));
+    let block = panel(
+        format!("Installed ({})", gateway.agent_catalog.extensions.len()),
+        matches!(state.mode, Mode::Browse),
+    );
     if gateway.agent_catalog.extensions.is_empty() {
         frame.render_widget(
             Paragraph::new(" No extensions installed")
@@ -539,10 +543,7 @@ fn render_catalog(
             "hooks untrusted"
         };
         Line::from(vec![
-            Span::styled(
-                terminal_text(&extension.name),
-                theme.style(Role::Text).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(terminal_text(&extension.name), theme.heading()),
             Span::styled(
                 format!(
                     " · {}{} · {hook_status}",

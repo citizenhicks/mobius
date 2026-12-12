@@ -18,12 +18,16 @@ use crate::frontend::catalog::{MenuItem, UiCatalog, background_jobs, is_backgrou
 use crate::frontend::dashboard::render_capability_overlay;
 use crate::frontend::popup;
 use crate::frontend::terminal::{borrow_line, terminal_text};
-use crate::frontend::theme::{LOGO, MESSAGE_INSET, Role, current};
+use crate::frontend::theme::{
+    CHEVRON_PREFIX, CURSOR_BLOCK, CURSOR_CARET, DOTTED_BORDER, LOGO_LINE, MESSAGE_INSET,
+    POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, Role,
+    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_SPLIT_WIDTH, SIDEBAR_MIN_WIDTH, current, key_legend, pad_line,
+    page_title, render_vertical_rule, rule_line, rule_with_counter,
+};
 use mobius::protocol::{
     ActiveMessageDelivery, FrontendBlockFormat, FrontendBlockRole, FrontendSlot, FrontendTone,
     FrontendWidget,
 };
-use ratatui::symbols::border;
 
 const MAX_MENU_ROWS: usize = 6;
 const COMPOSER_PROMPT: &str = "» ";
@@ -34,17 +38,6 @@ const FAILED_MARKER: &str = "✕ ";
 /// Your messages lead with this bar instead of their stored "› " prefix.
 const USER_BAR: &str = "▍ ";
 const USER_PREFIX: &str = "› ";
-/// The composer's rim: braille dots on every side, matching the decision cards.
-const DOTTED: border::Set<'static> = border::Set {
-    top_left: "⢀",
-    top_right: "⡀",
-    bottom_left: "⠈",
-    bottom_right: "⠁",
-    vertical_left: "⢸",
-    vertical_right: "⡇",
-    horizontal_top: "⡀",
-    horizontal_bottom: "⠁",
-};
 const WELCOME_MIN_TEXT_WIDTH: usize = 24;
 const WELCOME_RULE_WIDTH: u16 = 64;
 /// Columns of the sweeping loader at the start of the activity row.
@@ -54,34 +47,52 @@ const MIN_ACTIVITY_LABEL_WIDTH: usize = 12;
 
 pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCatalog) {
     let theme = current();
+    let total_area = frame.area();
     frame.render_widget(
         Block::default().style(theme.style(Role::Canvas)),
-        frame.area(),
+        total_area,
     );
-    let reference_suggestions = state
-        .picker
-        .is_none()
+    let chat_area = if state.tasks_centre.open {
+        if total_area.width >= SIDEBAR_MIN_SPLIT_WIDTH {
+            let sidebar_width = (total_area.width / 3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+            let [sidebar_area, divider_area, right_area] = Layout::horizontal([
+                Constraint::Length(sidebar_width),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(total_area);
+            super::tasks_centre::render(frame, sidebar_area, &mut state.tasks_centre);
+            render_vertical_rule(frame, divider_area);
+            right_area
+        } else {
+            super::tasks_centre::render(frame, total_area, &mut state.tasks_centre);
+            return;
+        }
+    } else {
+        total_area
+    };
+    let reference_suggestions = (state.picker.is_none() && !state.tasks_centre.open)
         .then(|| {
             state
                 .reference_suggestions(catalog)
                 .map(|(_, matches)| matches.len())
         })
         .flatten();
-    let slash_suggestions = (state.picker.is_none() && reference_suggestions.is_none())
-        .then(|| state.slash_suggestions(catalog))
-        .flatten();
+    let slash_suggestions =
+        (state.picker.is_none() && !state.tasks_centre.open && reference_suggestions.is_none())
+            .then(|| state.slash_suggestions(catalog))
+            .flatten();
     let menu_height = reference_suggestions
         .or_else(|| slash_suggestions.as_ref().map(Vec::len))
         .map_or(0, |length| {
             u16::try_from(length.clamp(1, MAX_MENU_ROWS)).unwrap_or(0)
         });
     let (input, cursor_end) = marked_input(state);
-    let max_composer_height = frame
-        .area()
+    let max_composer_height = chat_area
         .height
         .saturating_sub(menu_height.saturating_add(3))
         .max(3);
-    let budget = Rect::new(0, 0, frame.area().width, max_composer_height);
+    let budget = Rect::new(0, 0, chat_area.width, max_composer_height);
     let block = composer_block(state, budget);
     let inner = block.inner(budget);
     let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner.width);
@@ -105,7 +116,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         Constraint::Length(composer_height),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
+    .areas(chat_area);
 
     render_transcript(frame, state, transcript_area);
     if reference_suggestions.is_some()
@@ -114,12 +125,18 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         state.reference_selection = state
             .reference_selection
             .min(suggestions.len().saturating_sub(1));
-        render_menu(frame, menu_area, suggestions, state.reference_selection);
+        render_menu(
+            frame,
+            menu_area,
+            suggestions,
+            state.reference_selection,
+            false,
+        );
     } else if let Some(suggestions) = slash_suggestions {
         state.slash_selection = state
             .slash_selection
             .min(suggestions.len().saturating_sub(1));
-        render_menu(frame, menu_area, &suggestions, state.slash_selection);
+        render_menu(frame, menu_area, &suggestions, state.slash_selection, false);
     }
     frame.render_widget(
         Paragraph::new(composer_header_line(state, header_area.width)),
@@ -139,19 +156,18 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
 
 fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
     let block = Block::bordered()
-        .border_set(DOTTED)
+        .border_set(DOTTED_BORDER)
         .border_style(current().style(Role::Neutral))
         .title(composer_title(state, budget.width));
     let inner = block.inner(budget);
-    // Only pad an axis if three cells remain for editing on that axis.
-    let inset = |extent| {
-        if extent >= 3 + 2 * MESSAGE_INSET {
-            MESSAGE_INSET
-        } else {
-            0
-        }
+    // Keep horizontal padding when three cells remain for editing; vertical air comes from
+    // the shifted top/bottom braille border dots so a single-line draft stays compact.
+    let horizontal = if inner.width >= 3 + 2 * MESSAGE_INSET {
+        MESSAGE_INSET
+    } else {
+        0
     };
-    block.padding(Padding::symmetric(inset(inner.width), inset(inner.height)))
+    block.padding(Padding::horizontal(horizontal))
 }
 
 fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
@@ -486,6 +502,10 @@ pub(super) fn render_overlay(frame: &mut Frame<'_>, state: &mut TuiState, chat: 
             );
             return;
         }
+        PreviewContent::Help(commands) => {
+            render_help_overlay(frame, &preview.title, commands, &mut preview.viewport);
+            return;
+        }
         PreviewContent::Diff(browser) => {
             browser.render(frame, frame.area(), &preview.title);
             return;
@@ -493,7 +513,11 @@ pub(super) fn render_overlay(frame: &mut Frame<'_>, state: &mut TuiState, chat: 
         PreviewContent::Snapshot(snapshot) => snapshot,
     };
     let theme = current();
-    let area = popup::centered_area(frame.area(), 92, 88);
+    let area = popup::centered_area(
+        frame.area(),
+        PREVIEW_POPUP_WIDTH_PCT,
+        PREVIEW_POPUP_HEIGHT_PCT,
+    );
     if area.width < 3 || area.height < 3 {
         return;
     }
@@ -519,7 +543,7 @@ pub(super) fn render_overlay(frame: &mut Frame<'_>, state: &mut TuiState, chat: 
     ));
     let block = Block::bordered()
         .style(theme.style(Role::Canvas))
-        .border_style(theme.style(Role::Info))
+        .border_style(theme.border(true))
         .title(Line::from(title_spans));
     let inner = popup::render(frame, area, block);
     let (lines, scroll) =
@@ -529,6 +553,146 @@ pub(super) fn render_overlay(frame: &mut Frame<'_>, state: &mut TuiState, chat: 
         .scroll((scroll, 0));
 
     frame.render_widget(paragraph, inner);
+}
+
+fn render_help_overlay(
+    frame: &mut Frame<'_>,
+    title: &str,
+    commands: &[MenuItem],
+    viewport: &mut super::Viewport,
+) {
+    let area = popup::centered_area(frame.area(), POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT);
+    if area.width < 3 || area.height < 5 {
+        return;
+    }
+    let theme = current();
+    let block = Block::bordered()
+        .style(theme.style(Role::Canvas))
+        .border_style(theme.border(true));
+    let inner = popup::render(frame, area, block);
+    let padded = Rect::new(
+        inner.x.saturating_add(1),
+        inner.y,
+        inner.width.saturating_sub(2),
+        inner.height,
+    );
+    if padded.width == 0 || padded.height < 4 {
+        return;
+    }
+    let [
+        title_area,
+        top_rule_area,
+        body_area,
+        bottom_rule_area,
+        footer_area,
+    ] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(padded);
+
+    frame.render_widget(Paragraph::new(page_title(title)), title_area);
+    frame.render_widget(
+        Paragraph::new(rule_line(top_rule_area.width)),
+        top_rule_area,
+    );
+
+    let lines = help_overlay_lines(commands, usize::from(body_area.width));
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total_lines = paragraph.line_count(body_area.width.max(1));
+    viewport.update(total_lines, usize::from(body_area.height));
+    let effective_scroll = viewport.effective_scroll();
+    let scroll = u16::try_from(effective_scroll).unwrap_or(u16::MAX);
+    frame.render_widget(paragraph.scroll((scroll, 0)), body_area);
+
+    let max_scroll = viewport.max_scroll();
+    let bottom_rule = if max_scroll > 0 {
+        let notice = (effective_scroll < max_scroll).then_some(("↓ more", Role::Info));
+        rule_with_counter(
+            bottom_rule_area.width,
+            notice,
+            effective_scroll,
+            max_scroll + 1,
+        )
+    } else {
+        rule_line(bottom_rule_area.width)
+    };
+    frame.render_widget(Paragraph::new(bottom_rule), bottom_rule_area);
+    frame.render_widget(
+        Paragraph::new(key_legend(&[
+            ("esc", "close"),
+            ("q", "close"),
+            ("↑/↓", "scroll"),
+            ("PgUp/PgDn", "page"),
+        ])),
+        footer_area,
+    );
+}
+
+fn help_overlay_lines(commands: &[MenuItem], width: usize) -> Vec<Line<'static>> {
+    let theme = current();
+    let key_width = UiCatalog::KEY_HINTS
+        .iter()
+        .chain(UiCatalog::EDIT_HINTS)
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(16)
+        + 2;
+    let mut lines = Vec::new();
+    lines.push(Line::styled("Keyboard", theme.subheading()));
+    for &(key, label) in UiCatalog::KEY_HINTS {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {key:<key_width$}"), theme.key_hint()),
+            Span::styled(label, theme.style(Role::Muted)),
+        ]));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Editing", theme.subheading()));
+    for &(key, label) in UiCatalog::EDIT_HINTS {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {key:<key_width$}"), theme.key_hint()),
+            Span::styled(label, theme.style(Role::Muted)),
+        ]));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Commands", theme.subheading()));
+    let cmd_width = commands
+        .iter()
+        .map(|item| item.label.chars().count())
+        .max()
+        .unwrap_or(16)
+        .min(width / 2)
+        + 2;
+    for (index, item) in commands.iter().enumerate() {
+        let stripe = index % 2 == 1;
+        let label_style = if stripe {
+            theme
+                .row_stripe()
+                .patch(theme.style(Role::Accent).add_modifier(Modifier::BOLD))
+        } else {
+            theme.style(Role::Accent).add_modifier(Modifier::BOLD)
+        };
+        let desc_style = if stripe {
+            theme.row_stripe().patch(theme.style(Role::Muted))
+        } else {
+            theme.style(Role::Muted)
+        };
+        let mut spans = vec![
+            Span::styled(
+                format!("  {:<cmd_width$}", terminal_text(&item.label)),
+                label_style,
+            ),
+            Span::styled(terminal_text(&item.description), desc_style),
+        ];
+        if stripe {
+            pad_line(&mut spans, width, theme.row_stripe());
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
 }
 
 fn snapshot_preview_window<'a>(
@@ -940,8 +1104,8 @@ const fn transcript_role(tone: TranscriptTone) -> Role {
     }
 }
 
-/// The chat header shown before the first message: the dithered loop beside the name and the
-/// Bot's summary, over a rule that fades out to the right.
+/// The chat header shown before the first message: the animated 16×16 thinkingsand moon
+/// cycling its phases beside the Bot summary, over a gently shimmering dotted rule.
 fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     let theme = current();
     let mut summary = state.agent_summary.lines().map(terminal_text);
@@ -951,47 +1115,68 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
         .unwrap_or(&heading)
         .to_owned();
     let details = summary.next().unwrap_or_default();
+    let workspace_line = summary
+        .find(|line| line.starts_with("workspace: "))
+        .unwrap_or_else(|| format!("workspace: {}", state.cwd));
     let name = Span::styled(
         "möbius",
         theme.style(Role::Text).add_modifier(Modifier::BOLD),
     );
-    let logo_columns = LOGO[0].len();
-    if usize::from(width) < logo_columns + WELCOME_MIN_TEXT_WIDTH {
+    if usize::from(width) < motion::MOON_LOGO_COLS + WELCOME_MIN_TEXT_WIDTH {
         return vec![Line::from(vec![
+            Span::styled(format!("{LOGO_LINE} "), theme.style(Role::ThinkingSand)),
             name,
             Span::styled(format!(" {heading}"), theme.style(Role::Muted)),
         ])];
     }
-    let mark = |row: &[(&'static str, Role); 6]| {
-        let mut spans = vec![Span::raw(" ")];
-        spans.extend(
-            row.iter()
-                .map(|(cell, role)| Span::styled(*cell, theme.style(*role))),
-        );
-        spans.push(Span::raw("  "));
-        spans
+    let moon = motion::moon_logo(motion::enabled());
+    let moon_style = theme.style(Role::ThinkingSand);
+    let row_prefix = |cell: String| {
+        vec![
+            Span::raw(" "),
+            Span::styled(cell, moon_style),
+            Span::raw("   "),
+        ]
     };
-    let mut top = mark(&LOGO[0]);
-    top.push(name);
-    top.push(Span::styled(
-        format!("  {heading}"),
-        theme.style(Role::Info),
-    ));
-    let mut bottom = mark(&LOGO[1]);
-    if let Some(model) = details.strip_prefix("model: ") {
-        bottom.push(Span::styled("model: ", theme.style(Role::Muted)));
-        bottom.push(Span::styled(model.to_owned(), theme.style(Role::Reasoning)));
-    } else {
-        bottom.push(Span::styled(details, theme.style(Role::Muted)));
+    let [r0, r1, r2, r3] = moon;
+    let mut line0 = row_prefix(r0);
+    line0.push(name);
+    if !heading.is_empty() {
+        line0.push(Span::styled(
+            format!("  {heading}"),
+            theme.style(Role::Info),
+        ));
     }
-    vec![
-        Line::from(top),
-        Line::from(bottom),
-        Line::default(),
-        Line::styled(
-            dither::trailing_rule(width.min(WELCOME_RULE_WIDTH)),
+    let mut line1 = row_prefix(r1);
+    if let Some(model) = details.strip_prefix("model: ") {
+        line1.push(Span::styled("model: ", theme.style(Role::Muted)));
+        line1.push(Span::styled(model.to_owned(), theme.style(Role::Reasoning)));
+    } else {
+        line1.push(Span::styled(details, theme.style(Role::Muted)));
+    }
+    let mut line2 = row_prefix(r2);
+    if let Some(path) = workspace_line.strip_prefix("workspace: ") {
+        line2.push(Span::styled("workspace: ", theme.style(Role::Muted)));
+        line2.push(Span::styled(
+            crate::frontend::terminal::shorten_home(path),
             theme.style(Role::Neutral),
-        ),
+        ));
+    } else {
+        line2.push(Span::styled(workspace_line, theme.style(Role::Muted)));
+    }
+    let mut line3 = row_prefix(r3);
+    line3.push(Span::styled(
+        "Esc tasks centre · /resume chats · /help",
+        theme.style(Role::Muted),
+    ));
+    let rule = dither::shimmer_trailing_rule(width.min(WELCOME_RULE_WIDTH), motion::elapsed());
+    vec![
+        Line::from(line0),
+        Line::from(line1),
+        Line::from(line2),
+        Line::from(line3),
+        Line::default(),
+        Line::styled(rule, theme.style(Role::Neutral)),
     ]
 }
 
@@ -1314,24 +1499,79 @@ pub(super) fn widget_status(widgets: &[(Arc<str>, Arc<FrontendWidget>)]) -> Stri
 }
 
 fn render_picker_menu(frame: &mut Frame<'_>, area: Rect, picker: &super::PickerState) {
-    let [header_area, menu_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            if picker.query.is_empty() {
-                format!("  {}", picker.title)
-            } else {
-                format!(
-                    "  {} · filter: {}",
-                    picker.title,
-                    terminal_text(&picker.query)
-                )
-            },
-            current().style(Role::Accent).add_modifier(Modifier::BOLD),
-        )),
-        header_area,
+    let theme = current();
+    if area.height < 5 {
+        let items = picker_menu_items(picker);
+        render_menu(frame, area, &items, picker.selected, true);
+        return;
+    }
+    let padded = Rect::new(
+        area.x.saturating_add(1),
+        area.y,
+        area.width.saturating_sub(2),
+        area.height,
     );
-    let items = picker
+    let [
+        title_area,
+        search_area,
+        menu_area,
+        divider_area,
+        footer_area,
+    ] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(padded);
+
+    frame.render_widget(Paragraph::new(page_title(&picker.title)), title_area);
+    let search_line = if picker.query.is_empty() {
+        Line::from(vec![
+            Span::styled(CURSOR_CARET, theme.style(Role::Accent)),
+            Span::styled("Type to filter", theme.style(Role::Muted)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(terminal_text(&picker.query), theme.style(Role::Text)),
+            Span::styled(CURSOR_BLOCK, theme.style(Role::Accent)),
+        ])
+    };
+    frame.render_widget(Paragraph::new(search_line), search_area);
+
+    let items = picker_menu_items(picker);
+    render_menu(frame, menu_area, &items, picker.selected, true);
+
+    frame.render_widget(
+        Paragraph::new(rule_with_counter(
+            divider_area.width,
+            None,
+            picker.selected,
+            items.len(),
+        )),
+        divider_area,
+    );
+
+    let esc_label = if picker.query.is_empty() {
+        "close"
+    } else {
+        "clear"
+    };
+    let mut keys = vec![("enter", "open")];
+    if picker
+        .selected_option()
+        .is_some_and(|option| option.secondary.is_some())
+    {
+        keys.push(("del", "delete"));
+    }
+    keys.push(("esc", esc_label));
+    keys.push(("↑/↓", "select"));
+    frame.render_widget(Paragraph::new(key_legend(&keys)), footer_area);
+}
+
+fn picker_menu_items(picker: &super::PickerState) -> Vec<MenuItem> {
+    picker
         .matching_options()
         .map(|option| {
             let description = if !option.shows_detail || option.detail.is_empty() {
@@ -1346,43 +1586,29 @@ fn render_picker_menu(frame: &mut Frame<'_>, area: Rect, picker: &super::PickerS
                 requires_arguments: false,
             }
         })
-        .collect::<Vec<_>>();
-    render_menu(frame, menu_area, &items, picker.selected);
+        .collect()
 }
 
 fn render_picker_popup(frame: &mut Frame<'_>, picker: &super::PickerState) {
-    let area = popup::centered_area(frame.area(), 86, 70);
+    let area = popup::centered_area(frame.area(), POPUP_WIDTH_PCT, POPUP_HEIGHT_PCT);
     if area.width < 3 || area.height < 3 {
         return;
     }
     let theme = current();
-    let delete_hint = if picker
-        .selected_option()
-        .is_some_and(|option| option.secondary.is_some())
-    {
-        " · Del delete"
-    } else {
-        ""
-    };
     let block = Block::bordered()
         .style(theme.style(Role::Canvas))
-        .border_style(theme.style(Role::Info))
-        .title(Line::styled(
-            format!(
-                " ↑↓ select · type to filter · Enter open{delete_hint} · {} ",
-                if picker.query.is_empty() {
-                    "Esc close"
-                } else {
-                    "Esc clear, again to close"
-                }
-            ),
-            theme.style(Role::Accent).add_modifier(Modifier::BOLD),
-        ));
+        .border_style(theme.border(true));
     let inner = popup::render(frame, area, block);
     render_picker_menu(frame, inner, picker);
 }
 
-fn render_menu(frame: &mut Frame<'_>, area: Rect, items: &[MenuItem], selected: usize) {
+fn render_menu(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    items: &[MenuItem],
+    selected: usize,
+    striped: bool,
+) {
     let theme = current();
     if items.is_empty() {
         frame.render_widget(
@@ -1398,25 +1624,39 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, items: &[MenuItem], selected: 
         .unwrap_or_default();
     let visible_rows = usize::from(area.height);
     let start = selected.saturating_add(1).saturating_sub(visible_rows);
+    let width = usize::from(area.width);
     let lines = items
         .iter()
         .enumerate()
         .skip(start)
         .take(visible_rows)
-        .map(|(index, item)| {
+        .enumerate()
+        .map(|(slot, (index, item))| {
             let is_selected = index == selected;
+            let stripe = striped && slot % 2 == 1;
+            let row_bg = if is_selected {
+                theme.selection_bar()
+            } else if stripe {
+                theme.row_stripe()
+            } else {
+                Style::default()
+            };
             let style = if is_selected {
-                theme.style(Role::Selection)
+                theme.selection_bar()
+            } else if stripe {
+                theme.row_stripe().patch(theme.style(Role::Text))
             } else {
                 theme.style(Role::Text)
             };
             let description_style = if is_selected {
-                style
+                theme.selection_bar_muted()
+            } else if stripe {
+                theme.row_stripe().patch(theme.style(Role::Muted))
             } else {
                 theme.style(Role::Muted)
             };
-            Line::from(vec![
-                Span::styled(if is_selected { "› " } else { "  " }, style),
+            let mut spans = vec![
+                Span::styled(if is_selected { CHEVRON_PREFIX } else { "  " }, style),
                 Span::styled(
                     format!(
                         "{:<width$}",
@@ -1426,7 +1666,11 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, items: &[MenuItem], selected: 
                     style,
                 ),
                 Span::styled(terminal_text(&item.description), description_style),
-            ])
+            ];
+            if is_selected || stripe {
+                pad_line(&mut spans, width, row_bg);
+            }
+            Line::from(spans)
         })
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines), area);

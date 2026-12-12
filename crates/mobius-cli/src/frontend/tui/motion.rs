@@ -11,6 +11,16 @@ const SPINNER_FRAMES: u128 = 10;
 const SPINNER_FRAME_MILLIS: u128 = 80;
 const MOON_FRAME_MILLIS: u128 = 125;
 const MOON_CYCLE_FRAMES: u128 = 34;
+const MOON_GRID: u32 = 16;
+const MOON_RESTING_FRAME: u32 = 8;
+/// Last lit column on each row of the 16×16 thinkingsand moon disc, matching the native apps.
+const MOON_ENDS: [u32; 16] = [
+    10, 12, 13, 14, 14, 15, 15, 15, 15, 15, 15, 14, 14, 13, 12, 10,
+];
+/// Braille dot bits by dot row (0..4) then dot column (0..2).
+const BRAILLE_DOTS: [[u32; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+/// Width of the 16×16 moon mark in terminal columns (2 dots per column).
+pub(super) const MOON_LOGO_COLS: usize = 8;
 
 const _: () = {
     assert!(SPINNER.len() == SPINNER_MARKERS.len());
@@ -57,6 +67,60 @@ pub(super) fn thinking_marker(active: bool) -> &'static str {
     } else {
         HALF_MOON
     }
+}
+
+/// The 16×16 pixel-exact thinkingsand moon mark rendered into 4 rows × 8 braille cells.
+/// Reduced motion shows the resting half-moon (frame 8); when animated it starts at the
+/// half-moon and cycles through the 34-frame phase loop at 8 fps, matching macOS and iOS.
+pub(super) fn moon_logo(animated: bool) -> [String; 4] {
+    let frame = if animated && enabled() {
+        let step = elapsed_since_start().as_millis() / MOON_FRAME_MILLIS % MOON_CYCLE_FRAMES;
+        let offset = u32::try_from(step).unwrap_or(0);
+        (MOON_RESTING_FRAME + offset) % 34
+    } else {
+        MOON_RESTING_FRAME
+    };
+    moon_logo_at(frame)
+}
+
+/// Whether cell (`column`, `row`) of the 16×16 moon is lit at `frame`, carrying the same
+/// bowed terminator and checker dither as `apps/macos/src/ui/primitives/moon.rs` and `MobiusLogo.swift`.
+const fn moon_lit(column: u32, row: u32, end: u32, frame: u32) -> bool {
+    let step = frame % 34;
+    let mirror = 34 - step;
+    let middle = if step < mirror { step } else { mirror };
+    let reach = 6 * (end - 7) + 32;
+    let edge = (680 + middle * reach - 8 * reach) / 80;
+    column <= end
+        && column + end >= MOON_GRID - 1
+        && (column + 1 > edge
+            || ((column + 1 == edge || column + 2 == edge) && (row + column).is_multiple_of(2)))
+}
+
+fn moon_logo_at(frame: u32) -> [String; 4] {
+    std::array::from_fn(|band| {
+        let mut row_text = String::with_capacity(MOON_LOGO_COLS * 3);
+        let base_row = u32::try_from(band * 4).unwrap_or(0);
+        for col in 0_u32..8 {
+            let mut code = 0_u32;
+            for (dy, bits) in (0_u32..4).zip(BRAILLE_DOTS.iter()) {
+                let row = base_row + dy;
+                let Some(&end) = MOON_ENDS.get(usize::try_from(row).unwrap_or(usize::MAX)) else {
+                    continue;
+                };
+                for (dx, &bit) in (0_u32..2).zip(bits.iter()) {
+                    if moon_lit(col * 2 + dx, row, end, frame) {
+                        code |= bit;
+                    }
+                }
+            }
+            let glyph = char::from_u32(0x2800 + code)
+                .filter(|_| code != 0)
+                .unwrap_or(' ');
+            row_text.push(glyph);
+        }
+        row_text
+    })
 }
 
 const fn thinking_marker_at(elapsed: Duration) -> &'static str {
@@ -150,5 +214,27 @@ mod tests {
             assert!(matches!(chars.next(), Some('\u{2801}'..='\u{28ff}')));
             assert_eq!(chars.as_str(), " ");
         }
+    }
+
+    #[test]
+    fn moon_logo_matches_native_phases_and_is_symmetric() {
+        assert_eq!(
+            moon_logo_at(MOON_RESTING_FRAME),
+            ["   ⢕⣿⣷⣦⡀", "   ⢕⣿⣿⣿⣷", "   ⢕⣿⣿⣿⡿", "   ⢕⣿⡿⠟⠁"]
+        );
+        assert_eq!(
+            moon_logo_at(0),
+            ["⢀⣴⣾⣿⣿⣷⣦⡀", "⣾⣿⣿⣿⣿⣿⣿⣷", "⢿⣿⣿⣿⣿⣿⣿⡿", "⠈⠻⢿⣿⣿⡿⠟⠁"]
+        );
+        for frame in 1..17 {
+            assert_eq!(moon_logo_at(frame), moon_logo_at(34 - frame));
+        }
+        let new_moon = moon_logo_at(17);
+        assert!(new_moon.iter().any(|row| row.trim() != ""));
+        assert!(
+            new_moon
+                .iter()
+                .all(|row| row.chars().count() == MOON_LOGO_COLS)
+        );
     }
 }

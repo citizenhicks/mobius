@@ -199,6 +199,7 @@ fn completed(turn: &str) -> EventMsg {
 
 fn call_begin(turn: &str, id: &str) -> EventMsg {
     EventMsg::ToolCallBegin(ToolCallBeginEvent {
+        output_index: None,
         model_step_id: None,
         turn_id: turn.into(),
         call_id: id.into(),
@@ -1227,4 +1228,116 @@ fn prompt_precedes_its_work_even_when_a_hook_warning_arrives_first() {
     assert_eq!(chat.client.order(), ["message:prompt", "worked:hook-turn"]);
     assert_eq!(chat.client.shown("worked:hook-turn").len(), 1);
     assert_eq!(Client::from_page(&chat.reducer.page()), chat.client);
+}
+
+#[test]
+fn hosted_discovery_separates_same_step_commentary_live_and_after_journal_compaction() {
+    for count in [2, 7] {
+        for streamed in [None, Some(Commentary), Some(FinalAnswer)] {
+            let mut chat = Chat::new(0);
+            chat.send(None, started("t"), vec![]);
+            if let Some(phase) = streamed {
+                chat.send(None, delta("t", "s", phase, "Checking."), vec![]);
+            }
+            for i in 0..count {
+                if i == 1
+                    && let Some(phase) = streamed
+                {
+                    for text in ["Found ", "five."] {
+                        chat.send(None, delta("t", "s", phase, text), vec![]);
+                    }
+                }
+                let id = format!("search{i}");
+                let EventMsg::ToolCallBegin(mut begin) = call_begin("t", &id) else {
+                    unreachable!()
+                };
+                begin.model_step_id = Some("s".into());
+                begin.output_index = Some(if i == 0 { 2 } else { 4 + 2 * i });
+                chat.send(
+                    None,
+                    EventMsg::ToolCallBegin(begin),
+                    tool(&id, FrontendBlock::default()),
+                );
+                chat.send(None, call_end("t", &id, false), vec![]);
+            }
+            let check = |client: &Client| {
+                let shown = client.worked("worked:t").0;
+                assert_eq!(shown.len(), count + 2);
+                for (index, expected) in [(0, "Checking."), (2, "Found five.")] {
+                    assert!(matches!(&client.item(shown[index]).content,
+                        TranscriptItemContent::Assistant { text, .. } if text == expected));
+                    assert!(client.item(shown[index]).target.is_none());
+                }
+                assert_eq!(shown[1], "block:tools:search0");
+                for i in 1..count {
+                    assert_eq!(shown[i + 2], format!("block:tools:search{i}"));
+                }
+                assert_eq!(client.row("worked:t").items.len(), 4);
+            };
+            if streamed.is_some() {
+                chat.send(None, delta("t", "s", FinalAnswer, "Done."), vec![]);
+                check(&chat.client);
+            }
+            let EventMsg::AssistantMessage(mut message) = answer(
+                "t",
+                "s",
+                &[
+                    (Commentary, "Checking."),
+                    (Commentary, "Found five."),
+                    (FinalAnswer, "Done."),
+                ],
+            ) else {
+                unreachable!()
+            };
+            for (part, index) in message.content.iter_mut().zip([1, 5, 20]) {
+                part.output_index = index;
+            }
+            chat.send(None, EventMsg::AssistantMessage(message), vec![]);
+            chat.send(None, completed("t"), vec![]);
+            check(&chat.client);
+            let last = chat.client.item(chat.client.order().last().unwrap());
+            assert!(last.terminal && last.target.is_some());
+            assert_eq!(chat.client, Client::from_page(&chat.reducer.snapshot()));
+        }
+    }
+}
+
+#[test]
+fn late_discovery_moves_the_streamed_answer_after_the_call_without_duplication() {
+    let mut chat = Chat::new(0);
+    chat.send(None, started("t"), vec![]);
+    chat.send(None, delta("t", "s", Commentary, "Looking."), vec![]);
+    chat.send(None, delta("t", "s", FinalAnswer, "Done."), vec![]);
+    // Some providers first disclose the call in response.completed.
+    let EventMsg::ToolCallBegin(mut begin) = call_begin("t", "late") else {
+        unreachable!()
+    };
+    begin.model_step_id = Some("s".into());
+    begin.output_index = Some(1);
+    chat.send(
+        None,
+        EventMsg::ToolCallBegin(begin),
+        tool("late", FrontendBlock::default()),
+    );
+    chat.send(None, call_end("t", "late", false), vec![]);
+    let EventMsg::AssistantMessage(mut message) = answer(
+        "t",
+        "s",
+        &[(Commentary, "Looking."), (FinalAnswer, "Done.")],
+    ) else {
+        unreachable!()
+    };
+    message.content[1].output_index = 2;
+    chat.send(None, EventMsg::AssistantMessage(message), vec![]);
+    chat.send(None, completed("t"), vec![]);
+    assert_eq!(
+        chat.client.worked("worked:t").0,
+        ["assistant:s:commentary", "block:tools:late"]
+    );
+    assert_eq!(
+        chat.client.order(),
+        ["worked:t", "assistant:s:final_answer"]
+    );
+    assert_eq!(chat.client.items.len(), 3);
+    assert_eq!(chat.client, Client::from_page(&chat.reducer.snapshot()));
 }

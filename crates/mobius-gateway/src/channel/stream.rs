@@ -134,6 +134,20 @@ pub(crate) async fn verify_gateway<S: AsyncRead + AsyncWrite + Unpin>(
     .map_err(crypto_error)?
 }
 
+/// A readiness probe verifies the upgrade only. Never accept any application or TLS data.
+pub(crate) async fn finish_probe<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: WebSocketStream<S>,
+) -> Result<()> {
+    match socket.next().await.transpose().map_err(tunnel_error)? {
+        Some(Message::Close(Some(frame))) if u16::from(frame.code) == 1000 => {
+            socket.flush().await.map_err(tunnel_error)
+        }
+        _ => Err(Error::Protocol(
+            "expected normal readiness close before TLS".into(),
+        )),
+    }
+}
+
 pub(crate) fn byte_stream<S>(
     socket: WebSocketStream<S>,
     connection_id: Option<uuid::Uuid>,
@@ -153,7 +167,9 @@ where
                 Err(_) => ("protocol_error", None, None),
             };
             let age_ms = started.elapsed().as_millis();
-            if cause == "local_stream_ended" || (cause == "peer_close" && code == Some(1000)) {
+            if cause == "local_stream_ended"
+                || (cause == "peer_close" && matches!(code, Some(1000 | 1001)))
+            {
                 tracing::info!(%connection_id, cause, code, age_ms, "gateway_websocket_closed");
             } else {
                 tracing::warn!(%connection_id, cause, code, ?io_kind, age_ms, "gateway_websocket_closed");

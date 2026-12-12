@@ -214,6 +214,7 @@ impl Runner {
         let author = Arc::clone(self.active_author()?);
         let model_step_id = self.state.tool_step_id().map(Arc::clone);
         let begin = ToolCallBeginEvent {
+            output_index: None,
             model_step_id: model_step_id.as_ref().map(Arc::clone),
             turn_id: Arc::clone(&turn_id),
             call_id: Arc::clone(&call.call_id),

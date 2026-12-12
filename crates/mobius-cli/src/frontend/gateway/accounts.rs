@@ -8,7 +8,6 @@ use mobius::Result;
 use mobius_gateway::client::{Endpoint, GatewayClient, GatewayEvents, GatewaySender};
 use mobius_gateway::wire::{ClientCapabilities, ReadyPayload};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
@@ -16,7 +15,10 @@ use crate::frontend::terminal::{
     MAX_ENDPOINT_BYTES, Screen, TextForm, choice_row, next_input_batch,
 };
 use crate::frontend::terminal_text;
-use crate::frontend::theme::{Role, brand_header, current};
+use crate::frontend::theme::{
+    CHEVRON, CURSOR_CARET, PAGE_WIDTH_COMPACT, Role, STATUS_ACTIVE, brand_header, current,
+    key_legend_indented,
+};
 use crate::gateway_error;
 use mobius_gateway::gateway_accounts::{GatewayAccounts, environment_override_message};
 
@@ -343,7 +345,7 @@ fn draw(terminal: &mut Screen, state: &State) -> Result<()> {
 
 fn render(frame: &mut ratatui::Frame<'_>, state: &State) {
     let theme = current();
-    let area = crate::frontend::terminal::page_canvas(frame, 82);
+    let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
     let page = match state.page {
         Page::Accounts => 1,
         Page::Add => 2,
@@ -374,12 +376,9 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &State) {
 
 fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
     let theme = current();
-    lines.push(Line::styled(
-        "  Current gateway",
-        theme.style(Role::Text).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled("  Current gateway", theme.heading()));
     lines.push(Line::from(vec![
-        Span::styled("  ● ", theme.style(Role::Success)),
+        Span::styled(format!("  {STATUS_ACTIVE} "), theme.style(Role::Success)),
         Span::styled(terminal_text(&state.connected), theme.style(Role::Text)),
         Span::styled(" · connected", theme.style(Role::Muted)),
     ]));
@@ -391,10 +390,7 @@ fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
         ));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "  Saved gateways",
-        theme.style(Role::Text).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled("  Saved gateways", theme.heading()));
     if state.accounts.endpoints().len() == 0 {
         lines.push(Line::styled(
             "  None saved · möbius uses the automatic local gateway by default.",
@@ -424,22 +420,28 @@ fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
         );
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        if state.override_message.is_some() {
-            "  n new chats · i dictation · ↑↓/j k inspect · esc/q return"
-        } else {
-            "  n new chats · i dictation · enter/r reconnect · a add · d delete · esc/q return"
-        },
-        theme.style(Role::Muted),
-    ));
+    lines.push(if state.override_message.is_some() {
+        key_legend_indented(&[
+            ("n", "new chats"),
+            ("i", "dictation"),
+            ("↑↓/jk", "inspect"),
+            ("esc/q", "return"),
+        ])
+    } else {
+        key_legend_indented(&[
+            ("n", "new chats"),
+            ("i", "dictation"),
+            ("enter/r", "reconnect"),
+            ("a", "add"),
+            ("d", "delete"),
+            ("esc/q", "return"),
+        ])
+    });
 }
 
 fn render_add(lines: &mut Vec<Line<'static>>, state: &State) {
     let theme = current();
-    lines.push(Line::styled(
-        "  Add gateway",
-        theme.style(Role::Text).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled("  Add gateway", theme.heading()));
     lines.push(Line::styled(
         "  Use tcp:// only for loopback; remote gateways require tls://.",
         theme.style(Role::Muted),
@@ -458,24 +460,22 @@ fn render_add(lines: &mut Vec<Line<'static>>, state: &State) {
         state.field == Field::PairingCode,
     );
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        if state.pairing {
-            "  Pairing securely…"
-        } else {
-            "  tab/↑↓ switch field · enter continue/pair · esc back · ctrl-c return"
-        },
-        theme.style(if state.pairing {
-            Role::Info
-        } else {
-            Role::Muted
-        }),
-    ));
+    if state.pairing {
+        lines.push(Line::styled("  Pairing securely…", theme.style(Role::Info)));
+    } else {
+        lines.push(key_legend_indented(&[
+            ("tab/↑↓", "switch field"),
+            ("enter", "continue/pair"),
+            ("esc", "back"),
+            ("ctrl-c", "return"),
+        ]));
+    }
 }
 
 fn field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, selected: bool) {
     let theme = current();
     lines.push(Line::styled(
-        format!("{} {label}", if selected { "›" } else { " " }),
+        format!("{} {label}", if selected { CHEVRON } else { " " }),
         theme.style(if selected {
             Role::Selection
         } else {
@@ -483,7 +483,7 @@ fn field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, selected: boo
         }),
     ));
     lines.push(Line::styled(
-        format!("    {value}{}", if selected { "▏" } else { "" }),
+        format!("    {value}{}", if selected { CURSOR_CARET } else { "" }),
         theme.style(if selected { Role::Info } else { Role::Muted }),
     ));
 }

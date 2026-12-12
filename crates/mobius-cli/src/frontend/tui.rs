@@ -10,11 +10,12 @@ mod events;
 mod frames;
 mod highlight;
 mod input;
-mod markdown;
+pub(in crate::frontend) mod markdown;
 mod motion;
 mod reader;
 mod references;
 pub(super) mod runtime;
+mod tasks_centre;
 mod view;
 
 use std::sync::Arc;
@@ -284,6 +285,17 @@ impl PreviewState {
         }
     }
 
+    fn help(commands: Vec<crate::frontend::catalog::MenuItem>) -> Self {
+        let mut viewport = Viewport::default();
+        viewport.top();
+        Self {
+            title: "Help & commands".into(),
+            subtitle: String::new(),
+            content: PreviewContent::Help(commands),
+            viewport,
+        }
+    }
+
     fn diff(title: &str, text: &str) -> Self {
         Self {
             title: bounded_title(title),
@@ -314,6 +326,7 @@ impl PreviewState {
 
 enum PreviewContent {
     BackgroundCommands,
+    Help(Vec<crate::frontend::catalog::MenuItem>),
     Diff(Box<diff::DiffBrowser>),
     Snapshot(Box<SnapshotPreview>),
 }
@@ -422,6 +435,7 @@ struct TuiState {
     preview: Option<PreviewState>,
     preview_request_id: Option<Arc<str>>,
     capability_overlay: Option<CapabilityOverlay>,
+    tasks_centre: tasks_centre::TasksCentreState,
     requested_resume: Option<SessionResumeRequestedEvent>,
     background_approval_count: usize,
     history_cursor: Option<mobius_gateway::wire::HistoryCursor>,
@@ -462,9 +476,28 @@ impl TuiState {
         self.active_turn().is_some() && self.approval().is_none() && !self.disconnected
     }
 
-    /// Whether a spinner is on screen: a working turn or a pending reconnect.
+    /// Whether the empty-chat welcome moon header is currently visible.
+    fn shows_welcome(&self) -> bool {
+        self.transcript.is_empty()
+            && self.approval().is_none()
+            && self.inline_question().is_none()
+            && !self
+                .widgets
+                .iter()
+                .any(|(_, item)| item.slot == mobius::protocol::FrontendSlot::TranscriptTail)
+            && self.picker.is_none()
+            && self.preview.is_none()
+            && self.capability_overlay.is_none()
+    }
+
+    /// Whether any animated indicator is on screen: a working turn, reconnect, running task
+    /// in Tasks Centre, or the welcome moon.
     fn is_animating(&self) -> bool {
-        motion::enabled() && (self.is_working() || self.reconnect_at.is_some())
+        motion::enabled()
+            && (self.is_working()
+                || self.reconnect_at.is_some()
+                || self.shows_welcome()
+                || (self.tasks_centre.open && self.tasks_centre.has_running()))
     }
 
     /// Puts composer text carried over from a previous connection back in place.

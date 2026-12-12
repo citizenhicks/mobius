@@ -23,7 +23,7 @@ use super::{Evict, InputDraft, TranscriptTone, TuiState};
 use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
 use crate::frontend::terminal::{Screen, TerminalGuard, next_input_batch};
-use crate::frontend::{FrontendExit, bots, extensions, gateway, setup};
+use crate::frontend::{FrontendExit, bots, extensions, gateway, resume, setup};
 use mobius::backend::checkpoint::ExecutionOutcome;
 use mobius::protocol::{
     Event, EventMsg, FrontendEvent, MessageAuthor, ModelInfo, Op, SessionFileReference,
@@ -288,6 +288,15 @@ pub(in crate::frontend) async fn run(
     Ok((exit, sender, events))
 }
 
+/// Result of the pre-session new-chat composer.
+#[derive(Debug)]
+pub(crate) enum NewChatOutcome {
+    /// A new session was created with the user's first message.
+    Started(Box<(SessionReadyPayload, mobius::protocol::MessageSubmission)>),
+    /// The user chose an existing session from Tasks Centre or Resume.
+    Resume(mobius::SessionId),
+}
+
 /// Uses the regular composer and Bot picker while the first message has no session yet.
 pub(crate) async fn compose_new_chat(
     sender: &GatewaySender,
@@ -297,12 +306,17 @@ pub(crate) async fn compose_new_chat(
     mut workspace: PathBuf,
     mut bot_id: Arc<str>,
     mut explicit_workspace: bool,
-) -> Result<Option<(SessionReadyPayload, mobius::protocol::MessageSubmission)>> {
+) -> Result<Option<NewChatOutcome>> {
     use mobius_gateway::wire::RouteTarget;
     let (_guard, mut terminal) = crate::frontend::terminal::open_screen()?;
     let mut catalog = UiCatalog::for_new_chat(&workspace)?;
     let mut state = TuiState::default();
     let mut explicit_bot = false;
+    state
+        .tasks_centre
+        .sync(&gateway.sessions, &gateway.bots, None, None);
+    let mut animation = tokio::time::interval(ANIMATION_INTERVAL);
+    animation.set_missed_tick_behavior(MissedTickBehavior::Skip);
     if !gateway
         .agent_catalog
         .auto_routing
@@ -330,11 +344,28 @@ pub(crate) async fn compose_new_chat(
         draw(&mut terminal, &mut state, &catalog)?;
         let batch = tokio::select! {
             batch = next_input_batch() => batch,
+            _ = animation.tick(), if state.is_animating() => continue,
             event = events.next() => {
                 let frame = event.map_err(crate::gateway_error)?.ok_or_else(|| Error::Stopped("gateway disconnected while composing".into()))?;
                 match frame.message {
-                    ServerMessage::Ready { payload } => gateway.update(payload),
-                    ServerMessage::SessionsChanged { sessions, .. } => apply_session_changes(&mut gateway.sessions,sessions),
+                    ServerMessage::Ready { payload } => {
+                        gateway.update(payload);
+                        state
+                            .tasks_centre
+                            .sync(&gateway.sessions, &gateway.bots, None, None);
+                    }
+                    ServerMessage::Sessions { sessions, .. } => {
+                        gateway.sessions = sessions;
+                        state
+                            .tasks_centre
+                            .sync(&gateway.sessions, &gateway.bots, None, None);
+                    }
+                    ServerMessage::SessionsChanged { sessions, .. } => {
+                        apply_session_changes(&mut gateway.sessions, sessions);
+                        state
+                            .tasks_centre
+                            .sync(&gateway.sessions, &gateway.bots, None, None);
+                    }
                     _ => {}
                 }
                 continue;
@@ -344,6 +375,48 @@ pub(crate) async fn compose_new_chat(
             let mut dirty = false;
             match terminal_action(event?, &mut state, &catalog, &mut dirty) {
                 UiAction::Exit => return Ok(None),
+                UiAction::Resume(session_id) => {
+                    return Ok(Some(NewChatOutcome::Resume(session_id)));
+                }
+                UiAction::ResumePicker => {
+                    let context = resume::ResumeContext {
+                        current_session_id: None,
+                        current_workspace_id: None,
+                        current_cwd: Some(workspace.display().to_string()),
+                    };
+                    match resume::run(&mut terminal, sender, events, gateway, context).await {
+                        Ok(Some(chosen)) => return Ok(Some(NewChatOutcome::Resume(chosen))),
+                        Ok(None) => {
+                            state
+                                .tasks_centre
+                                .sync(&gateway.sessions, &gateway.bots, None, None);
+                        }
+                        Err(error) => state.push(error.to_string(), TranscriptTone::Error),
+                    }
+                }
+                UiAction::TasksCentre => {
+                    if state.tasks_centre.open {
+                        state.tasks_centre.close();
+                    } else {
+                        state
+                            .tasks_centre
+                            .sync(&gateway.sessions, &gateway.bots, None, None);
+                        state.tasks_centre.open();
+                    }
+                }
+                UiAction::SetSessionPinned { session_id, pinned } => {
+                    let request_id: Arc<str> = crate::fresh_id();
+                    if let Err(error) = sender
+                        .send(ClientMessage::SetSessionPinned {
+                            request_id,
+                            session_id,
+                            pinned,
+                        })
+                        .await
+                    {
+                        state.push(error.to_string(), TranscriptTone::Error);
+                    }
+                }
                 UiAction::GatewaySettings => {
                     if open_gateway_settings(
                         &mut terminal,
@@ -403,7 +476,11 @@ pub(crate) async fn compose_new_chat(
                         )
                         .await;
                         match response {
-                            Ok(opened) => return Ok(Some((opened, message))),
+                            Ok(opened) => {
+                                return Ok(Some(NewChatOutcome::Started(Box::new((
+                                    opened, message,
+                                )))));
+                            }
                             Err(error) => {
                                 state.restore_unsent(Some(message.text));
                                 state.push(error.to_string(), TranscriptTone::Error);
@@ -564,6 +641,7 @@ async fn handle_terminal_input(
                 && state.picker.is_none()
                 && state.preview.is_none()
                 && state.capability_overlay.is_none()
+                && !state.tasks_centre.open
         )
         .then(|| state.snapshot_input_draft());
         let action = terminal_action(event, state, catalog, dirty);
@@ -623,6 +701,37 @@ async fn handle_terminal_input(
                 send_and_report(sender, &session.session.session_id, *op, state, draft).await;
             }
             UiAction::Resume(session_id) => return Ok(Some(FrontendExit::Resume(session_id))),
+            UiAction::ResumePicker => {
+                if let Some(exit) =
+                    open_resume_picker(terminal, sender, events, gateway, session, state).await
+                {
+                    return Ok(Some(exit));
+                }
+                *dirty = true;
+            }
+            UiAction::TasksCentre => {
+                if state.tasks_centre.open {
+                    state.tasks_centre.close();
+                } else {
+                    sync_tasks_centre(state, session, gateway);
+                    state.tasks_centre.open();
+                }
+                *dirty = true;
+            }
+            UiAction::SetSessionPinned { session_id, pinned } => {
+                let request_id: Arc<str> = crate::fresh_id();
+                if let Err(error) = sender
+                    .send(ClientMessage::SetSessionPinned {
+                        request_id,
+                        session_id,
+                        pinned,
+                    })
+                    .await
+                {
+                    state.push(error.to_string(), TranscriptTone::Error);
+                }
+                *dirty = true;
+            }
             UiAction::Gateway(action) => {
                 send_gateway_action(sender, &session.session.session_id, action, state).await;
             }
@@ -943,9 +1052,13 @@ fn handle_server_message(
             gateway.update(payload);
             refresh_session_info(state, session, gateway);
         }
-        ServerMessage::Sessions { sessions, .. } => gateway.sessions = sessions,
+        ServerMessage::Sessions { sessions, .. } => {
+            gateway.sessions = sessions;
+            sync_tasks_centre(state, session, gateway);
+        }
         ServerMessage::SessionsChanged { sessions, .. } => {
             apply_session_changes(&mut gateway.sessions, sessions);
+            sync_tasks_centre(state, session, gateway);
         }
         ServerMessage::BackgroundApprovals { approvals } => {
             gateway.background_approvals = approvals;
@@ -1137,7 +1250,8 @@ fn terminal_action(
         TerminalEvent::Paste(text) => {
             if state.capability_overlay.is_some() {
                 *dirty |= state.insert_capability_overlay_paste(&text);
-            } else if state.preview.is_none() && state.picker.is_none() {
+            } else if state.preview.is_none() && state.picker.is_none() && !state.tasks_centre.open
+            {
                 let before = (state.composer.text.len(), state.input_limit_reached);
                 state.insert_paste(&text);
                 *dirty |= before != (state.composer.text.len(), state.input_limit_reached);
@@ -1535,6 +1649,44 @@ async fn open_extensions(
     }
 }
 
+async fn open_resume_picker(
+    terminal: &mut Screen,
+    sender: &GatewaySender,
+    events: &mut GatewayEvents,
+    gateway: &mut ReadyPayload,
+    session: &SessionReadyPayload,
+    state: &mut TuiState,
+) -> Option<FrontendExit> {
+    let current_session_id = session.session.session_id.share();
+    let context = resume::ResumeContext {
+        current_session_id: Some(current_session_id.share()),
+        current_workspace_id: session.workspace.as_ref().map(|workspace| {
+            workspace.id.clone() // rules-allow: ResumeContext owns the workspace ID while the session keeps its workspace
+        }),
+        current_cwd: session
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.path.display().to_string()),
+    };
+    let result = resume::run(terminal, sender, events, gateway, context).await;
+    if !gateway
+        .sessions
+        .iter()
+        .any(|candidate| candidate.session_id == current_session_id)
+    {
+        return Some(FrontendExit::Fresh);
+    }
+    refresh_session_info(state, session, gateway);
+    match result {
+        Ok(Some(chosen)) if chosen != current_session_id => {
+            return Some(FrontendExit::Resume(chosen));
+        }
+        Ok(_) => {}
+        Err(error) => state.push(error.to_string(), TranscriptTone::Error),
+    }
+    None
+}
+
 async fn open_bots(
     terminal: &mut Screen,
     sender: &GatewaySender,
@@ -1662,7 +1814,20 @@ fn sync_session_info(
     state.context_limit = session.context_limit_tokens;
     state.usage.apply_context_limit(state.context_limit);
     state.background_approval_count = gateway.background_approvals.len();
+    sync_tasks_centre(state, session, gateway);
     Ok(())
+}
+
+fn sync_tasks_centre(state: &mut TuiState, session: &SessionReadyPayload, gateway: &ReadyPayload) {
+    state.tasks_centre.sync(
+        &gateway.sessions,
+        &gateway.bots,
+        Some(&session.session.session_id),
+        session
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.id.as_str()),
+    );
 }
 
 fn enrich_resume_picker(

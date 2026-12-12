@@ -165,12 +165,13 @@ async fn access_lease_stops_the_server_and_closes_existing_clients() {
 #[test]
 fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname() {
     let browser = Request::builder()
+        .header("x-mobius-probe", "readiness")
         .uri("/")
         .header(ORIGIN, "https://attacker.example")
         .body(())
         .expect("request");
     let rejection = WebSocketUpgradePolicy {
-        relay_id: &mut None,
+        trace: &mut crate::server::transport::ConnectionTrace::new(),
         expected_host: None,
     }
     .on_request(&browser, Response::new(()))
@@ -180,13 +181,14 @@ fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname()
     let request = Request::builder()
         .uri("/")
         .header(HOST, "bright-river.trycloudflare.com")
+        .header("x-mobius-probe", "readiness")
         .header(SEC_WEBSOCKET_PROTOCOL, crate::channel::SUBPROTOCOL)
         .body(())
         .expect("request");
     let hostname = std::sync::OnceLock::new();
 
     let rejection = WebSocketUpgradePolicy {
-        relay_id: &mut None,
+        trace: &mut crate::server::transport::ConnectionTrace::new(),
         expected_host: Some(&hostname),
     }
     .on_request(&request, Response::new(()))
@@ -197,7 +199,7 @@ fn websocket_upgrade_rejects_browser_origins_and_waits_for_the_tunnel_hostname()
         .set("bright-river.trycloudflare.com".to_owned())
         .expect("hostname");
     WebSocketUpgradePolicy {
-        relay_id: &mut None,
+        trace: &mut crate::server::transport::ConnectionTrace::new(),
         expected_host: Some(&hostname),
     }
     .on_request(&request, Response::new(()))
@@ -325,6 +327,7 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
                 access_lease: None,
             },
             PlaintextHandshake {
+                trace: &mut crate::server::transport::ConnectionTrace::new(),
                 verify_websocket_host: false,
                 auth_deadline,
             },

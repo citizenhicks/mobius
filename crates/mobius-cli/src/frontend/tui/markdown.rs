@@ -16,7 +16,7 @@ fn options() -> Options {
     options
 }
 
-pub(super) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
+pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
     render_with_mode(source, base, width, true)
 }
 

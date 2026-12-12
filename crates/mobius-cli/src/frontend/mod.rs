@@ -20,6 +20,7 @@ mod headless;
 mod popup;
 mod reinitialize;
 mod response;
+mod resume;
 pub(crate) use response::request;
 pub use response::{await_response, wait_ready};
 mod setup;
@@ -29,12 +30,13 @@ mod tui;
 
 pub use headless::run as run_headless;
 pub use terminal::terminal_text;
-pub(crate) use tui::runtime::compose_new_chat;
+pub(crate) use tui::runtime::{NewChatOutcome, compose_new_chat};
 
 pub use cloudflare_setup::{CloudflareInit, run as run_cloudflare_setup};
 pub use dashboard::{run as run_gateway_dashboard, run_provider as run_gateway_provider};
 pub use extensions::standalone as run_extensions;
 pub use reinitialize::confirm as confirm_gateway_reinitialize;
+pub(crate) use resume::standalone as run_resume_picker;
 pub use setup::run_gateway_login;
 
 async fn submit(
