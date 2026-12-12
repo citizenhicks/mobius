@@ -226,11 +226,12 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &State) {
         ));
         lines.push(Line::from(""));
     }
-    lines.push(Line::styled(
-        "  tab/↑↓ select · enter continue · esc cancel",
-        theme.style(Role::Muted),
-    ));
-    super::terminal::render_dialog(frame, " Cloudflare Tunnel ", lines);
+    lines.push(super::theme::key_legend_indented(&[
+        ("tab/↑↓", "select"),
+        ("enter", "continue"),
+        ("esc", "cancel"),
+    ]));
+    super::terminal::render_dialog(frame, "Cloudflare Tunnel", lines);
 }
 
 #[cfg(test)]

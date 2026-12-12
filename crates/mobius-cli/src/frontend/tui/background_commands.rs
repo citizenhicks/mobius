@@ -5,13 +5,15 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 
 use super::PreviewState;
 use crate::frontend::catalog::BackgroundJobs;
 use crate::frontend::popup;
 use crate::frontend::terminal::terminal_line;
-use crate::frontend::theme::{Role, current};
+use crate::frontend::theme::{
+    PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, Role, current, key_legend_compact, panel,
+};
 
 const HOTKEY: &str = "Ctrl+G";
 
@@ -55,14 +57,19 @@ pub(super) fn render(
     items: &[FrontendActionListItem],
     offline: bool,
 ) {
-    let area = popup::centered_area(if chat.height >= 5 { chat } else { frame.area() }, 92, 86);
+    let area = popup::centered_area(
+        if chat.height >= 5 { chat } else { frame.area() },
+        PREVIEW_POPUP_WIDTH_PCT,
+        PREVIEW_POPUP_HEIGHT_PCT,
+    );
     let theme = current();
     let qualifier = if offline { " · last reported" } else { "" };
-    let block = Block::bordered()
-        .style(theme.style(Role::Canvas))
-        .border_style(theme.style(Role::BackgroundCommand))
-        .title(format!(" {}{qualifier} ", preview.title))
-        .title_bottom(" Esc close · ↑↓ / PgUp/PgDn scroll ");
+    let block =
+        panel(format!("{}{qualifier}", preview.title), true).title_bottom(key_legend_compact(&[
+            ("esc", "close"),
+            ("↑/↓", "scroll"),
+            ("PgUp/PgDn", "page"),
+        ]));
     let inner = popup::render(frame, area, block);
     if inner.is_empty() {
         return;

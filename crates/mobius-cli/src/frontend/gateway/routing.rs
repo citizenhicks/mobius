@@ -1,7 +1,10 @@
 //! Gateway-wide settings for routing the first message in a new chat.
 
 use crate::frontend::terminal::{Screen, TextForm, choice_row, next_input_batch};
-use crate::frontend::theme::{Role, brand_header, current};
+use crate::frontend::theme::{
+    PAGE_WIDTH_COMPACT, Role, STATUS_ACTIVE, STATUS_IDLE, brand_header, current,
+    key_legend_indented,
+};
 use crate::frontend::{setup, terminal_text, wrap_step};
 use mobius::Result;
 use mobius::protocol::{FrontendSettingKind, FrontendSettingValue};
@@ -26,7 +29,7 @@ pub(in crate::frontend) async fn new_chats(
     let mut editing: Option<TextForm> = None;
     loop {
         terminal.draw(|frame| {
-            let area = crate::frontend::terminal::page_canvas(frame, 82);
+            let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
             let mut lines = vec![brand_header("New chats"), Line::from("")];
             for (index, setting) in fields.iter().enumerate() {
                 let (value, _) = setup::view::setting_value(setting, values.get(&setting.id));
@@ -37,11 +40,17 @@ pub(in crate::frontend) async fn new_chats(
                 choice_row(&mut lines, index, &setting.label, text, index == row);
             }
             choice_row(&mut lines, fields.len(), "Save", "", row == fields.len());
-            lines.push(Line::from(if editing.is_some() {
-                "  enter apply · esc discard field"
+            lines.push(Line::from(""));
+            lines.push(if editing.is_some() {
+                key_legend_indented(&[("enter", "apply"), ("esc", "discard field")])
             } else {
-                "  ↑↓ select · ←→ adjust · enter edit/save · esc cancel"
-            }));
+                key_legend_indented(&[
+                    ("↑↓", "select"),
+                    ("←→", "adjust"),
+                    ("enter", "edit/save"),
+                    ("esc", "cancel"),
+                ])
+            });
             let scroll = setup::view::selection_scroll(&lines, area);
             frame.render_widget(
                 Paragraph::new(lines)
@@ -129,9 +138,9 @@ pub(in crate::frontend) async fn dictation(
             let mut lines = vec![brand_header("Dictation"), Line::from("")];
             for (row, (choice, label)) in choices.iter().enumerate() {
                 let marker = if choice.target == catalog.selection {
-                    '●'
+                    STATUS_ACTIVE
                 } else {
-                    '○'
+                    STATUS_IDLE
                 };
                 lines.push(Line::styled(
                     format!("  {marker} {}", terminal_text(label)),
@@ -142,8 +151,13 @@ pub(in crate::frontend) async fn dictation(
                     }),
                 ));
             }
-            lines.push(Line::from("  ↑↓ choose · enter save · esc back"));
-            let area = crate::frontend::terminal::page_canvas(frame, 82);
+            lines.push(Line::from(""));
+            lines.push(key_legend_indented(&[
+                ("↑↓", "choose"),
+                ("enter", "save"),
+                ("esc", "back"),
+            ]));
+            let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
             frame.render_widget(Paragraph::new(lines), area);
         })?;
         for event in next_input_batch().await {

@@ -3,7 +3,6 @@ use mobius::Result;
 use mobius::protocol::{FrontendSetting, FrontendSettingKind, FrontendSettingValue};
 use mobius_gateway::wire::{MiddlewareConfig, ProviderAuthKind};
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use std::borrow::Cow;
@@ -14,7 +13,9 @@ use super::{
     UPDATE_BOT_DESCRIPTION, UPDATE_BOT_LABEL,
 };
 use crate::frontend::terminal::{Screen, terminal_text};
-use crate::frontend::theme::{Role, brand_header, current};
+use crate::frontend::theme::{
+    CHEVRON, CURSOR_CARET, PAGE_WIDTH_COMPACT, Role, brand_header, current, key_legend_indented,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct AgentLayout {
@@ -30,7 +31,7 @@ pub(super) fn draw(terminal: &mut Screen, state: &SetupState) -> Result<()> {
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &SetupState) {
     let theme = current();
-    let area = crate::frontend::terminal::page_canvas(frame, 82);
+    let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
     let mut lines = header(state);
     lines.push(Line::from(""));
     if let Some(progress) = &state.progress {
@@ -97,10 +98,7 @@ pub(super) fn render_editing(lines: &mut Vec<Line<'static>>, state: &SetupState,
     }
     lines.push(Line::from(""));
     let (title, context) = page_prompt(state);
-    lines.push(Line::styled(
-        format!("  {title}"),
-        theme.style(Role::Text).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled(format!("  {title}"), theme.heading()));
     lines.push(Line::styled(
         format!("  {context}"),
         theme.style(if state.discard_armed {
@@ -119,7 +117,7 @@ pub(super) fn render_editing(lines: &mut Vec<Line<'static>>, state: &SetupState,
         ));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled(footer(state), theme.style(Role::Muted)));
+    lines.push(footer_line(state));
 }
 
 pub(super) fn login_page(state: &SetupState) -> Option<u8> {
@@ -202,8 +200,8 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
     let focused = state.auth_field == AuthField::Label;
     lines.push(Line::styled(
         format!(
-            "{} Name (optional)  {}▏",
-            if focused { "›" } else { " " },
+            "{} Name (optional)  {}{CURSOR_CARET}",
+            if focused { CHEVRON } else { " " },
             terminal_text(&state.label)
         ),
         theme.style(if focused { Role::Selection } else { Role::Text }),
@@ -222,8 +220,8 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
             let focused = state.auth_field == AuthField::Credential;
             lines.push(Line::styled(
                 format!(
-                    "{} API key  {}▏",
-                    if focused { "›" } else { " " },
+                    "{} API key  {}{CURSOR_CARET}",
+                    if focused { CHEVRON } else { " " },
                     masked_credential(&state.credential, 32)
                 ),
                 theme.style(if focused { Role::Selection } else { Role::Text }),
@@ -252,8 +250,8 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
         lines.push(Line::from(""));
         lines.push(Line::styled(
             format!(
-                "{} Base URL  {}▏",
-                if focused { "›" } else { " " },
+                "{} Base URL  {}{CURSOR_CARET}",
+                if focused { CHEVRON } else { " " },
                 terminal_text(&state.endpoint)
             ),
             theme.style(if focused { Role::Selection } else { Role::Text }),
@@ -529,7 +527,7 @@ pub(super) fn setting_choice(
     let value_role = if focused { Role::Selection } else { value_role };
     let mut label = format!(
         "{} {:3}   {}",
-        if focused { "›" } else { " " },
+        if focused { CHEVRON } else { " " },
         "",
         terminal_text(label)
     );
@@ -569,7 +567,7 @@ pub(super) fn agent_choice(
         vec![Span::styled(
             format!(
                 "{}{indent} {:3} {}",
-                if focused { "›" } else { " " },
+                if focused { CHEVRON } else { " " },
                 marker,
                 terminal_text(label)
             ),
@@ -596,11 +594,11 @@ pub(super) fn push_described_row(
 ) {
     let theme = current();
     let row_style = theme.style(if focused { Role::Selection } else { Role::Text });
-    let description_style = theme.style(if focused {
-        Role::Selection
+    let description_style = if focused {
+        theme.selection_bar_muted()
     } else {
-        Role::Muted
-    });
+        theme.style(Role::Muted)
+    };
     let content_width = content.iter().map(Span::width).sum::<usize>();
 
     if let Some(column) = layout
@@ -753,7 +751,7 @@ pub(in crate::frontend) fn choice(
             Span::styled(
                 format!(
                     "{} {:3} {}  ",
-                    if focused { "›" } else { " " },
+                    if focused { CHEVRON } else { " " },
                     marker,
                     terminal_text(label)
                 ),
@@ -761,34 +759,61 @@ pub(in crate::frontend) fn choice(
             ),
             Span::styled(
                 terminal_text(description),
-                theme.style(if focused {
-                    Role::Selection
+                if focused {
+                    theme.selection_bar_muted()
                 } else {
-                    Role::Muted
-                }),
+                    theme.style(Role::Muted)
+                },
             ),
         ])
         .style(theme.style(role)),
     );
 }
 
-pub(super) fn footer(state: &SetupState) -> &'static str {
+pub(super) fn footer_line(state: &SetupState) -> Line<'static> {
     if state.remove_confirmation.is_some() {
-        return "  Remove selected provider? · y confirm · n cancel";
+        return Line::styled(
+            "  Remove selected provider? · y confirm · n cancel",
+            current().style(Role::Warning),
+        );
     }
     match state.page {
-        Page::Provider if state.instance().is_some() => {
-            "  ↑↓ select · enter edit · x remove · esc cancel"
+        Page::Provider if state.instance().is_some() => key_legend_indented(&[
+            ("↑↓", "select"),
+            ("enter", "edit"),
+            ("x", "remove"),
+            ("esc", "cancel"),
+        ]),
+        Page::Provider => {
+            key_legend_indented(&[("↑↓", "select"), ("enter", "add"), ("esc", "cancel")])
         }
-        Page::Provider => "  ↑↓ select · enter add · esc cancel",
-        Page::Authentication => "  type/paste · tab switch field · enter continue · esc back",
-        Page::Models if state.mode == SetupMode::BotModel => {
-            "  ↑↓ move · space select · enter activate · ctrl+s apply · esc cancel"
-        }
-        Page::Models => "  ↑↓ move · enter open/apply · t test group · esc back",
-        Page::Agent => {
-            "  ↑↓ move · space change · ←→ close/open/adjust · enter open/apply · ctrl+s apply · esc cancel"
-        }
+        Page::Authentication => key_legend_indented(&[
+            ("type/paste", "edit"),
+            ("tab", "switch field"),
+            ("enter", "continue"),
+            ("esc", "back"),
+        ]),
+        Page::Models if state.mode == SetupMode::BotModel => key_legend_indented(&[
+            ("↑↓", "move"),
+            ("space", "select"),
+            ("enter", "activate"),
+            ("ctrl+s", "apply"),
+            ("esc", "cancel"),
+        ]),
+        Page::Models => key_legend_indented(&[
+            ("↑↓", "move"),
+            ("enter", "open/apply"),
+            ("t", "test group"),
+            ("esc", "back"),
+        ]),
+        Page::Agent => key_legend_indented(&[
+            ("↑↓", "move"),
+            ("space", "change"),
+            ("←→", "adjust"),
+            ("enter", "open/apply"),
+            ("ctrl+s", "apply"),
+            ("esc", "cancel"),
+        ]),
     }
 }
 
@@ -796,7 +821,7 @@ pub(super) fn render_progress(lines: &mut Vec<Line<'static>>, progress: &Progres
     let theme = current();
     lines.push(Line::styled(
         format!("  {}", progress.title),
-        theme.style(Role::Text).add_modifier(Modifier::BOLD),
+        theme.heading(),
     ));
     lines.push(Line::styled(
         format!("  {}", terminal_text(&progress.detail)),
@@ -810,7 +835,7 @@ pub(super) fn render_progress(lines: &mut Vec<Line<'static>>, progress: &Progres
         ));
         lines.push(Line::styled(
             format!("  Code: {}", terminal_text(user_code)),
-            theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+            theme.subheading(),
         ));
     }
     lines.push(Line::from(""));
