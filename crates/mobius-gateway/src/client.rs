@@ -34,7 +34,7 @@ impl<T> Transport for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 
 type BoxedTransport = Box<dyn Transport>;
 
-const GATEWAY_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const GATEWAY_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Validated plaintext-loopback, authenticated-root TLS, or WSS endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]

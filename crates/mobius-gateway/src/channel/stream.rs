@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
@@ -14,8 +14,9 @@ use tokio::sync::Notify;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{Bytes, Error as WebSocketError, Message};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Bytes, Error as WebSocketError, Message, Utf8Bytes};
 
 use super::tls;
 use crate::wire::{WRITE_TIMEOUT, websocket_error};
@@ -26,6 +27,42 @@ const MAX_TLS_PLAINTEXT_BYTES: usize = 16_384;
 pub(super) const MAX_RECORD: usize = MAX_TLS_PLAINTEXT_BYTES + 256 + 5;
 
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 65_535;
+/// Application-defined WebSocket close code (RFC 6455 §7.4.2) emitted when a
+/// connection misses the pre-authentication handshake deadline.
+pub(crate) const AUTH_TIMEOUT_CLOSE_CODE: u16 = 4008;
+
+/// Shared close-code slot that lets the server classify a local EOF on the
+/// inner duplex stream before the WebSocket forwarder emits its Close frame.
+#[derive(Debug)]
+pub(crate) struct CloseSignal(Arc<AtomicU16>);
+
+impl CloseSignal {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicU16::new(0)))
+    }
+
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
+    pub(crate) fn set_auth_timeout(&self) {
+        self.0.store(AUTH_TIMEOUT_CLOSE_CODE, Ordering::Release);
+    }
+
+    fn take_frame(&self) -> Option<(u16, CloseFrame)> {
+        let code = self.0.swap(0, Ordering::Acquire);
+        if code == 0 {
+            return None;
+        }
+        Some((
+            code,
+            CloseFrame {
+                code: CloseCode::from(code),
+                reason: Utf8Bytes::default(),
+            },
+        ))
+    }
+}
 
 pub(crate) fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
@@ -148,9 +185,20 @@ pub(crate) async fn finish_probe<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-pub(crate) fn byte_stream<S>(
+pub(super) fn byte_stream<S>(
     socket: WebSocketStream<S>,
     connection_id: Option<uuid::Uuid>,
+) -> DuplexStream
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    byte_stream_with_close_signal(socket, connection_id, None)
+}
+
+pub(crate) fn byte_stream_with_close_signal<S>(
+    socket: WebSocketStream<S>,
+    connection_id: Option<uuid::Uuid>,
+    close_signal: Option<CloseSignal>,
 ) -> DuplexStream
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -158,7 +206,7 @@ where
     let (tls, transport) = tokio::io::duplex(MAX_RECORD);
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
-        let result = forward(socket, transport).await;
+        let result = forward_with_close_signal(socket, transport, close_signal).await;
         if let Some(connection_id) = connection_id {
             // The inner TLS stream only sees EOF. Never log peer-controlled close reasons.
             let (cause, code, io_kind) = match result {
@@ -181,9 +229,18 @@ where
     tls
 }
 
+#[cfg(test)]
 pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
     socket: WebSocketStream<S>,
     transport: DuplexStream,
+) -> Result<(&'static str, Option<u16>)> {
+    forward_with_close_signal(socket, transport, None).await
+}
+
+async fn forward_with_close_signal<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: WebSocketStream<S>,
+    transport: DuplexStream,
+    close_signal: Option<CloseSignal>,
 ) -> Result<(&'static str, Option<u16>)> {
     let (mut outgoing, mut incoming) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(transport);
@@ -198,6 +255,7 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
         let mut sequence = 0u64;
         let mut buf = vec![0; MAX_RECORD];
         loop {
+            let mut local_close_code = None;
             let message = tokio::select! {
                 biased;
                 () = flush.notified() => {
@@ -215,7 +273,16 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
                     Message::Ping(Bytes::copy_from_slice(&sequence.to_be_bytes()))
                 }
                 read = reader.read(&mut buf) => match read? {
-                    0 => Message::Close(None),
+                    0 => {
+                        if let Some((code, frame)) =
+                            close_signal.as_ref().and_then(CloseSignal::take_frame)
+                        {
+                            local_close_code = Some(code);
+                            Message::Close(Some(frame))
+                        } else {
+                            Message::Close(None)
+                        }
+                    }
                     n => Message::Binary(Bytes::copy_from_slice(
                         buf.get(..n).ok_or_else(|| {
                             Error::Protocol("WebSocket read exceeded buffer".into())
@@ -230,7 +297,12 @@ pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
             };
             result.map_err(tunnel_error)?;
             if closed {
-                return Ok(("local_stream_ended", None));
+                let cause = if local_close_code == Some(AUTH_TIMEOUT_CLOSE_CODE) {
+                    "auth_timeout"
+                } else {
+                    "local_stream_ended"
+                };
+                return Ok((cause, local_close_code));
             }
         }
     };

@@ -399,7 +399,13 @@ pub(super) fn connection_diagnostic(error: &Error) -> impl std::fmt::Display + '
     })
 }
 
-fn authentication_deadline(elapsed: &tokio::time::error::Elapsed) -> Error {
+fn authentication_deadline(
+    elapsed: &tokio::time::error::Elapsed,
+    close_signal: Option<&crate::channel::CloseSignal>,
+) -> Error {
+    if let Some(signal) = close_signal {
+        signal.set_auth_timeout();
+    }
     tracing::debug!(%elapsed, "connection missed its authentication deadline");
     Error::Unauthorized
 }
@@ -414,13 +420,13 @@ pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let mut stream = tokio::io::BufReader::with_capacity(1, stream);
     let first = tokio::time::timeout_at(deadline, stream.fill_buf())
         .await
-        .map_err(|e| authentication_deadline(&e))??;
+        .map_err(|e| authentication_deadline(&e, None))??;
     if matches!(first.first(), Some(b'P' | b'G')) {
         return super::watch_http::serve(stream, &connection, deadline, None).await;
     }
     let exporter = crate::channel::tls::exporter(stream.get_ref().get_ref().1)
         .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
-    serve_bound_connection(stream, connection, deadline, exporter, trace).await
+    serve_bound_connection(stream, connection, deadline, exporter, trace, None).await
 }
 
 pub(super) async fn serve_ingress_connection(
@@ -435,7 +441,7 @@ pub(super) async fn serve_ingress_connection(
     let mut prefix = [0; 11];
     tokio::time::timeout_at(handshake.auth_deadline, reader.read_exact(&mut prefix))
         .await
-        .map_err(|elapsed| authentication_deadline(&elapsed))??;
+        .map_err(|elapsed| authentication_deadline(&elapsed, None))??;
     let stream = tokio::io::join(Cursor::new(prefix).chain(reader), writer);
     if prefix.starts_with(b"POST ") || &prefix == b"GET /hooks/" {
         let hostname = if handshake.verify_websocket_host {
@@ -463,7 +469,7 @@ pub(super) async fn serve_plaintext_connection(
     let mut first = [0_u8; 1];
     let read = tokio::time::timeout_at(auth_deadline, stream.peek(&mut first))
         .await
-        .map_err(|elapsed| authentication_deadline(&elapsed))??;
+        .map_err(|elapsed| authentication_deadline(&elapsed, None))??;
     if read == 1
         && matches!(first[0], b'P' | b'G')
         && connection.local
@@ -478,7 +484,15 @@ pub(super) async fn serve_plaintext_connection(
     if read == 1 && first[0] == b'G' {
         serve_websocket(stream, connection, handshake).await
     } else {
-        serve_connection_inner(stream, connection, auth_deadline, None, handshake.trace).await
+        serve_connection_inner(
+            stream,
+            connection,
+            auth_deadline,
+            None,
+            handshake.trace,
+            None,
+        )
+        .await
     }
 }
 
@@ -512,30 +526,41 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
         ),
     )
     .await
-    .map_err(|elapsed| authentication_deadline(&elapsed))?
+    .map_err(|elapsed| authentication_deadline(&elapsed, None))?
     .map_err(websocket_error)?;
     if trace.probe {
         trace.stage = "readiness";
         tokio::time::timeout_at(auth_deadline, crate::channel::finish_probe(websocket))
             .await
-            .map_err(|e| authentication_deadline(&e))??;
+            .map_err(|e| authentication_deadline(&e, None))??;
         tracing::debug!(connection_id = %trace.id, "gateway_readiness_checked");
         return Ok(());
     }
     trace.stage = "tls_accept";
+    let close_signal = crate::channel::CloseSignal::new();
     let tls = tokio::time::timeout_at(
         auth_deadline,
-        connection
-            .shared
-            .auth
-            .channel_acceptor()
-            .accept(crate::channel::byte_stream(websocket, Some(trace.id))),
+        connection.shared.auth.channel_acceptor().accept(
+            crate::channel::byte_stream_with_close_signal(
+                websocket,
+                Some(trace.id),
+                Some(close_signal.share()),
+            ),
+        ),
     )
     .await
-    .map_err(|e| authentication_deadline(&e))??;
+    .map_err(|e| authentication_deadline(&e, Some(&close_signal)))??;
     let exporter = crate::channel::tls::exporter(tls.get_ref().1)
         .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
-    serve_bound_connection(tls, connection, auth_deadline, exporter, trace).await
+    serve_bound_connection(
+        tls,
+        connection,
+        auth_deadline,
+        exporter,
+        trace,
+        Some(&close_signal),
+    )
+    .await
 }
 
 struct ChannelCredential {
@@ -549,6 +574,7 @@ async fn serve_bound_connection<S: AsyncRead + AsyncWrite + Unpin>(
     deadline: Instant,
     exporter: [u8; 32],
     trace: &mut ConnectionTrace,
+    close_signal: Option<&crate::channel::CloseSignal>,
 ) -> Result<()> {
     use crate::channel::tls;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -574,13 +600,14 @@ async fn serve_bound_connection<S: AsyncRead + AsyncWrite + Unpin>(
         verified
     })
     .await
-    .map_err(|e| authentication_deadline(&e))??;
+    .map_err(|e| authentication_deadline(&e, close_signal))??;
     serve_connection_inner(
         stream,
         connection,
         deadline,
         Some(ChannelCredential { digest, exporter }),
         trace,
+        close_signal,
     )
     .await
 }
@@ -636,6 +663,7 @@ where
         auth_deadline,
         None,
         &mut ConnectionTrace::new(),
+        None,
     )
     .await
 }
@@ -646,6 +674,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     auth_deadline: Instant,
     credential: Option<ChannelCredential>,
     trace: &mut ConnectionTrace,
+    close_signal: Option<&crate::channel::CloseSignal>,
 ) -> Result<()> {
     trace.stage = "pre_auth";
     let ConnectionContext {
@@ -676,6 +705,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         admission,
         auth_deadline,
         credential.as_ref(),
+        close_signal,
     )
     .await?
     else {
@@ -961,13 +991,14 @@ async fn authenticate_connection(
     admission: PreAuthConnectionAdmission,
     auth_deadline: Instant,
     credential: Option<&ChannelCredential>,
+    close_signal: Option<&crate::channel::CloseSignal>,
 ) -> Result<Option<(String, ClientCapabilities, OwnedSemaphorePermit, ClientView)>> {
     let mut first = tokio::time::timeout_at(
         auth_deadline,
         read_frame_with_limit::<PreAuthClientFrame>(reader, MAX_PRE_AUTH_FRAME_BYTES),
     )
     .await
-    .map_err(|elapsed| authentication_deadline(&elapsed))??
+    .map_err(|elapsed| authentication_deadline(&elapsed, close_signal))??
     .ok_or(Error::Unauthorized)?;
     if let Err(error) = validate_wire(first.wire) {
         // The previous client validates the envelope before it can display the refusal.

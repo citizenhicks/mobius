@@ -337,10 +337,14 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
     let mut stream = TcpStream::connect(listen).await.expect("connect gateway");
     accepted_rx.await.expect("connection accepted");
 
-    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        ConnectionPolicy::default().authentication_timeout_seconds,
+        15
+    );
+    tokio::time::advance(Duration::from_secs(6)).await;
     stream.write_all(b"G").await.expect("start upgrade");
     tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::advance(Duration::from_secs(6)).await;
     stream
         .write_all(
             format!(
@@ -360,16 +364,19 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
     assert!(response.starts_with(b"HTTP/1.1 101"));
     let mut websocket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
 
-    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::advance(Duration::from_secs(4)).await;
     tokio::time::resume();
     let closed = tokio::time::timeout(Duration::from_secs(1), websocket.next())
         .await
         .expect("authentication deadline must close the socket");
 
-    assert!(matches!(
-        closed,
-        None | Some(Ok(Message::Close(_)) | Err(_))
-    ));
+    assert!(
+        matches!(
+            closed,
+            Some(Ok(Message::Close(Some(ref frame)))) if u16::from(frame.code) == 4008
+        ),
+        "expected auth timeout close code 4008, got {closed:?}"
+    );
     assert!(matches!(
         serving.await.expect("gateway task"),
         Err(Error::Unauthorized)
