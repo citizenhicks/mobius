@@ -226,6 +226,7 @@ pub fn tool(
 ) -> ToolFixture {
     ToolFixture {
         call: ToolCallBeginEvent {
+            output_index: None,
             model_step_id: None,
             turn_id: turn.into(),
             call_id: id.into(),

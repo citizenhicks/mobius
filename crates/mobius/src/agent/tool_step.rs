@@ -140,6 +140,7 @@ impl Runner {
             self.emit(
                 Arc::clone(submission_id),
                 EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                    output_index: None,
                     model_step_id: self.state.tool_step_id().map(Arc::clone),
                     turn_id: Arc::clone(turn_id),
                     call_id: Arc::clone(&call.call_id),

@@ -84,6 +84,119 @@ pub(super) fn elapsed_label(elapsed: std::time::Duration) -> String {
     }
 }
 
+/// Current wall-clock time as Unix seconds (matching checkpoint `created_at`/`updated_at`).
+pub(super) fn now_unix_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// A compact relative age (`5s ago`, `12m ago`, `4h ago`, `2d ago`, `1y ago`) from Unix seconds.
+pub(super) fn relative_time(timestamp_secs: i64, now_secs: i64) -> String {
+    let delta_secs = now_secs.saturating_sub(timestamp_secs).max(0);
+    if delta_secs < 60 {
+        format!("{delta_secs}s ago")
+    } else if delta_secs < 3_600 {
+        format!("{}m ago", delta_secs / 60)
+    } else if delta_secs < 86_400 {
+        format!("{}h ago", delta_secs / 3_600)
+    } else if delta_secs < 86_400 * 365 {
+        format!("{}d ago", delta_secs / 86_400)
+    } else {
+        format!("{}y ago", delta_secs / (86_400 * 365))
+    }
+}
+
+/// Replaces a leading `$HOME` prefix (or its canonical path) with `~` for compact display.
+pub(super) fn shorten_home(path: &str) -> String {
+    let clean = terminal_line(path);
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        if let Some(shortened) = strip_home_prefix(&clean, &home) {
+            return shortened;
+        }
+        if let Ok(canonical) = std::fs::canonicalize(&home)
+            && let Some(canonical_str) = canonical.to_str()
+            && canonical_str != home
+            && let Some(shortened) = strip_home_prefix(&clean, canonical_str)
+        {
+            return shortened;
+        }
+    }
+    clean
+}
+
+fn strip_home_prefix(path: &str, home: &str) -> Option<String> {
+    if path == home {
+        return Some("~".into());
+    }
+    path.strip_prefix(home)
+        .filter(|rest| rest.starts_with('/'))
+        .map(|rest| format!("~{rest}"))
+}
+
+/// Whether a session is a disposable empty chat with no title, messages, runs, pins, or activity.
+pub(super) fn is_pristine_empty(session: &mobius_gateway::wire::SessionRecord) -> bool {
+    session.title.is_none()
+        && session.first_user_message.is_none()
+        && session.execution_stats.run_count == 0
+        && !session.pinned
+        && !session_needs_you(session)
+        && session.activity.state == mobius_gateway::wire::SessionActivityState::Idle
+}
+
+/// Truncates `value` to at most `width` terminal display columns, appending `…` if clipped.
+pub(super) fn truncate_width(value: &str, width: usize) -> String {
+    if Line::from(value).width() <= width {
+        return value.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut clipped = String::new();
+    let mut used = 0;
+    let content_width = width.saturating_sub(1);
+    for character in value.chars() {
+        let mut buf = [0_u8; 4];
+        let character_width = Line::from(&*character.encode_utf8(&mut buf)).width();
+        if used + character_width > content_width {
+            break;
+        }
+        clipped.push(character);
+        used += character_width;
+    }
+    clipped.push('…');
+    clipped
+}
+
+/// Single-line display title for a session record.
+pub(super) fn session_title(session: &mobius_gateway::wire::SessionRecord) -> String {
+    if let Some(title) = session
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        return terminal_line(title);
+    }
+    if let Some(first) = session
+        .first_user_message
+        .as_deref()
+        .and_then(|message| message.lines().find(|line| !line.trim().is_empty()))
+    {
+        return terminal_line(first.trim());
+    }
+    let short: String = session.session_id.chars().take(8).collect();
+    format!("chat {short}")
+}
+
+/// Whether a session currently requires user attention (approval or pending questions).
+pub(super) const fn session_needs_you(session: &mobius_gateway::wire::SessionRecord) -> bool {
+    matches!(
+        session.activity.state,
+        mobius_gateway::wire::SessionActivityState::AwaitingApproval
+    ) || session.activity.attention > 0
+}
+
 pub(super) fn borrow_line<'a>(line: &'a Line<'_>) -> Line<'a> {
     Line {
         style: line.style,
@@ -265,10 +378,10 @@ pub(super) fn masked_credential(value: &str, limit: usize) -> String {
 }
 
 pub(super) fn render_dialog(frame: &mut ratatui::Frame<'_>, title: &str, lines: Vec<Line<'_>>) {
-    use super::theme::{Role, current};
-    use ratatui::widgets::{Block, Paragraph, Wrap};
+    use super::theme::{Role, current, panel};
+    use ratatui::widgets::{Paragraph, Wrap};
     let content = Paragraph::new(lines)
-        .block(Block::bordered().title(title))
+        .block(panel(title.trim(), true))
         .style(current().style(Role::Canvas))
         .wrap(Wrap { trim: false });
     frame.render_widget(content, frame.area());
@@ -403,29 +516,30 @@ pub(super) fn choice_row(
     selected: bool,
 ) {
     use super::terminal_text;
-    use super::theme::{Role, current};
+    use super::theme::{CHEVRON, Role, current};
     let theme = current();
-    let role = if selected {
-        Role::Selection
+    let title_style = if selected {
+        theme.selection_bar()
     } else {
-        Role::Text
+        theme.style(Role::Text)
+    };
+    let detail_style = if selected {
+        theme.selection_bar_muted()
+    } else {
+        theme.style(Role::Muted)
     };
     lines.push(Line::styled(
         format!(
             "{} {}. {}",
-            if selected { "›" } else { " " },
+            if selected { CHEVRON } else { " " },
             index + 1,
             terminal_text(label)
         ),
-        theme.style(role),
+        title_style,
     ));
     lines.push(Line::styled(
         format!("     {}", terminal_text(description)),
-        theme.style(if selected {
-            Role::Selection
-        } else {
-            Role::Muted
-        }),
+        detail_style,
     ));
 }
 
@@ -464,5 +578,16 @@ mod tests {
             !should_restore_terminal_on_current_thread(),
             "released guard should no longer trigger panic restore"
         );
+    }
+
+    #[test]
+    fn relative_time_formats_unix_seconds_compactly() {
+        let now = 1_800_000_000;
+        assert_eq!(relative_time(now - 5, now), "5s ago");
+        assert_eq!(relative_time(now - 44, now), "44s ago");
+        assert_eq!(relative_time(now - 180, now), "3m ago");
+        assert_eq!(relative_time(now - 4 * 3_600, now), "4h ago");
+        assert_eq!(relative_time(now - 26 * 86_400, now), "26d ago");
+        assert_eq!(relative_time(now + 10, now), "0s ago");
     }
 }

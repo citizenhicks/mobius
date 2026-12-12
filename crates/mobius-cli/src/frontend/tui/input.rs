@@ -3,6 +3,7 @@ use ratatui::crossterm::event::{
 };
 
 use super::references::{ReferenceToken, active_reference_token, replace_reference_token};
+use super::tasks_centre::TasksAction;
 use super::view::widget_status;
 use super::{PreviewContent, PreviewState, TranscriptTone, TuiState, background_commands};
 pub(super) use crate::frontend::catalog::UiAction;
@@ -38,7 +39,11 @@ impl TuiState {
     }
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Option<UiAction> {
-        if self.picker.is_some() || self.capability_overlay.is_some() || self.preview.is_some() {
+        if self.picker.is_some()
+            || self.capability_overlay.is_some()
+            || self.preview.is_some()
+            || self.tasks_centre.open
+        {
             return None;
         }
         if self.composer.text.is_empty()
@@ -93,6 +98,9 @@ impl TuiState {
         }
         if self.picker.is_some() {
             return self.handle_picker_key(key);
+        }
+        if self.tasks_centre.open {
+            return self.handle_tasks_centre_key(key, catalog);
         }
         if background_commands::toggle_key(key) {
             if key.kind == KeyEventKind::Press && !background_jobs(&self.widgets).items.is_empty() {
@@ -181,6 +189,10 @@ impl TuiState {
                         turn_id: Arc::clone(turn_id),
                     })
                 })
+            }
+            KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                self.tasks_centre.open();
+                UiAction::None
             }
             KeyCode::Backspace => {
                 if self.composer.text.is_empty() {
@@ -331,6 +343,10 @@ impl TuiState {
         if kind != KeyEventKind::Press || self.picker.take().is_some() {
             return UiAction::None;
         }
+        if self.tasks_centre.open {
+            self.tasks_centre.close();
+            return UiAction::None;
+        }
         if let Some(id) = self.take_approval() {
             return UiAction::submit(Op::ExecApproval {
                 id,
@@ -361,6 +377,10 @@ impl TuiState {
 
     fn handle_control_key(&mut self, code: KeyCode, catalog: &UiCatalog) -> UiAction {
         match code {
+            KeyCode::Char('b') => {
+                self.tasks_centre.open();
+                UiAction::None
+            }
             KeyCode::Char('d') if self.composer.text.is_empty() => UiAction::Exit,
             KeyCode::Char('j') => {
                 self.insert_text("\n");
@@ -499,6 +519,12 @@ impl TuiState {
                     return UiAction::None;
                 }
             }
+            PreviewContent::Help(_) => {
+                if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('?') {
+                    self.preview = None;
+                    return UiAction::None;
+                }
+            }
             PreviewContent::Diff(browser) => {
                 browser.handle_key(key);
                 return UiAction::None;
@@ -553,6 +579,9 @@ impl TuiState {
         if self.picker.is_some() || self.capability_overlay.is_some() {
             return (false, UiAction::None);
         }
+        if let Some((changed, action)) = self.tasks_centre.handle_mouse(mouse) {
+            return (changed, map_tasks_action(action, None));
+        }
         if let Some(PreviewState {
             content: PreviewContent::Diff(browser),
             ..
@@ -590,6 +619,11 @@ impl TuiState {
             UiAction::None
         };
         (changed, action)
+    }
+
+    fn handle_tasks_centre_key(&mut self, key: KeyEvent, catalog: &UiCatalog) -> UiAction {
+        let action = self.tasks_centre.handle_key(key);
+        map_tasks_action(action, Some(catalog))
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) -> UiAction {
@@ -1216,7 +1250,9 @@ impl TuiState {
                 }
                 CommandAction::Ui(action) => action,
                 CommandAction::ShowMenu => {
-                    self.push(catalog.menu(), TranscriptTone::Neutral);
+                    self.picker = None;
+                    self.capability_overlay = None;
+                    self.preview = Some(super::PreviewState::help(catalog.command_items()));
                     UiAction::None
                 }
                 CommandAction::Print(message) => {
@@ -1453,4 +1489,22 @@ fn next_word_boundary(value: &str, cursor: usize) -> usize {
         }
     }
     value.len()
+}
+
+fn map_tasks_action(action: TasksAction, catalog: Option<&UiCatalog>) -> UiAction {
+    match action {
+        TasksAction::None | TasksAction::Close => UiAction::None,
+        TasksAction::Open(session_id) => UiAction::Resume(session_id),
+        TasksAction::SetPinned { session_id, pinned } => {
+            UiAction::SetSessionPinned { session_id, pinned }
+        }
+        TasksAction::NewChat => UiAction::ChooseBot {
+            workspace: catalog
+                .and_then(UiCatalog::workspace)
+                .map(Path::to_path_buf),
+            explicit_workspace: false,
+            clear: false,
+        },
+        TasksAction::OpenResume => UiAction::ResumePicker,
+    }
 }

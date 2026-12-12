@@ -332,3 +332,35 @@ async fn peer_ping_is_answered_on_an_idle_tunnel() {
     assert_eq!(reply.unwrap().unwrap(), Message::Pong(payload));
     task.abort();
 }
+
+#[tokio::test]
+async fn readiness_requires_a_normal_close_before_any_tls_bytes() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    for (data, code, expected) in [
+        (false, Some(CloseCode::Normal), true),
+        (true, Some(CloseCode::Normal), false),
+        (false, Some(CloseCode::Away), false),
+        (false, Some(CloseCode::Protocol), false),
+        (false, None, false),
+    ] {
+        let (a, b) = tokio::io::duplex(4096);
+        let socket = WebSocketStream::from_raw_socket(a, Role::Server, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Client, None).await;
+        if data {
+            peer.send(Message::Binary(Bytes::from_static(&[22])))
+                .await
+                .unwrap();
+        }
+        peer.close(code.map(|code| CloseFrame {
+            code,
+            reason: "".into(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(finish_probe(socket).await.is_ok(), expected);
+    }
+    let (a, b) = tokio::io::duplex(4096);
+    let socket = WebSocketStream::from_raw_socket(a, Role::Server, None).await;
+    drop(b);
+    assert!(finish_probe(socket).await.is_err());
+}

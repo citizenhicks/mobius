@@ -2,7 +2,7 @@
 use super::state::{SetupState, step_setting};
 use super::view::{choice, selection_scroll, setting_value};
 use crate::frontend::terminal::{Screen, TextForm, next_input_batch, page_canvas};
-use crate::frontend::theme::brand_header;
+use crate::frontend::theme::{PAGE_WIDTH_COMPACT, brand_header, key_legend_indented};
 use crate::frontend::wrap_step;
 use mobius::Result;
 use mobius::protocol::{FrontendSettingKind, FrontendSettingValue};
@@ -87,12 +87,17 @@ async fn text_input(
     let mut text = TextForm::new(value, limit);
     loop {
         terminal.draw(|frame| {
-            let area = page_canvas(frame, 82);
+            let area = page_canvas(frame, PAGE_WIDTH_COMPACT);
             frame.render_widget(
                 Paragraph::new(vec![
                     brand_header(title),
                     Line::from(text.value.as_str()),
-                    Line::from("  enter apply · ctrl+u clear · esc cancel"),
+                    Line::from(""),
+                    key_legend_indented(&[
+                        ("enter", "apply"),
+                        ("ctrl+u", "clear"),
+                        ("esc", "cancel"),
+                    ]),
                 ]),
                 area,
             );
@@ -113,7 +118,7 @@ fn render(
     focus: usize,
     message: Option<&'static str>,
 ) {
-    let area = page_canvas(frame, 82);
+    let area = page_canvas(frame, PAGE_WIDTH_COMPACT);
     let mut lines = vec![brand_header(&group.label), Line::from("")];
     for (i, row) in rows.iter().enumerate() {
         let selected = focus == i;
@@ -140,9 +145,14 @@ fn render(
     if let Some(message) = message {
         lines.push(Line::from(message));
     }
-    lines.push(Line::from(
-        "  ↑↓ move · enter edit · ←→ select · delete remove model · esc done",
-    ));
+    lines.push(Line::from(""));
+    lines.push(key_legend_indented(&[
+        ("↑↓", "move"),
+        ("enter", "edit"),
+        ("←→", "select"),
+        ("delete", "remove model"),
+        ("esc", "done"),
+    ]));
     let scroll = selection_scroll(&lines, area);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
 }

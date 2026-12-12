@@ -236,6 +236,7 @@ pub fn events<V: std::borrow::Borrow<Value>>(
                     (Arc::clone(&name), Arc::clone(&item_id)),
                 );
                 events.push(EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                    output_index: None,
                     model_step_id: None,
                     turn_id: item_id,
                     call_id,

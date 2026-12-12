@@ -185,6 +185,7 @@ impl FrontendExtensions {
     pub fn preview_approvals(&self, request: &mut crate::protocol::ExecApprovalRequestEvent) {
         for call in &mut request.calls {
             let event = EventMsg::ToolCallBegin(crate::protocol::ToolCallBeginEvent {
+                output_index: None,
                 model_step_id: None,
                 turn_id: Arc::clone(&request.turn_id),
                 call_id: Arc::clone(&call.call_id),
@@ -1032,6 +1033,7 @@ fn validate_tool_rendering(
         (
             "ToolCallBegin",
             EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                output_index: None,
                 model_step_id: None,
                 turn_id: "validation".into(),
                 call_id: "validation".into(),

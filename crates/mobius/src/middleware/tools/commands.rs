@@ -710,6 +710,7 @@ mod tests {
         let id = "1a2b3c4d-0000-4000-8000-000000000000";
         let begin = |name: &str, arguments| {
             EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                output_index: None,
                 model_step_id: None,
                 turn_id: "turn".into(),
                 call_id: "call".into(),

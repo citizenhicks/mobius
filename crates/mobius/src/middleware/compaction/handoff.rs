@@ -298,6 +298,7 @@ async fn prepare_checkpoint(
     context
         .events
         .push(EventMsg::ToolCallBegin(ToolCallBeginEvent {
+            output_index: None,
             model_step_id: None,
             turn_id: context.turn_id.into(),
             call_id: Arc::clone(&call.call_id),

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::time::SystemTime;
 
 use mobius::protocol::{
@@ -9,13 +8,16 @@ use mobius_gateway::wire::{DailyUsage, ProfileSnapshot, SessionActivityState};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, HighlightSpacing, List, ListState, Paragraph, Wrap};
 
 use super::state::{
     ActionInput, CapabilityOverlay, DashboardFocus, DashboardState, ordered_sessions,
 };
 use crate::frontend::terminal::terminal_text;
-use crate::frontend::theme::{Role, current, selectable_list};
+use crate::frontend::theme::{
+    CHEVRON_PREFIX, LOGO_LINE, POPUP_WIDTH_PCT, Role, STATUS_ACTIVE, STATUS_IDLE, current,
+    key_legend_compact, panel, selectable_list, selectable_list_focused,
+};
 
 pub(super) struct DashboardAreas {
     pub(super) header: Rect,
@@ -40,25 +42,41 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &mut DashboardState)
     render_providers(frame, areas.providers, state);
     render_bots(frame, areas.bots, state);
     render_usage(frame, areas.usage, state.profile.as_ref());
-    let (footer, role): (Cow<'_, str>, _) = if let Some((_, label)) = &state.pending_unpair {
-        (
-            format!(" Unpair {}? · y confirm · n cancel ", terminal_text(label)).into(),
-            Role::Warning,
-        )
+    if let Some((_, label)) = &state.pending_unpair {
+        frame.render_widget(
+            Paragraph::new(format!(
+                " Unpair {}? · y confirm · n cancel ",
+                terminal_text(label)
+            ))
+            .style(theme.style(Role::Warning)),
+            areas.footer,
+        );
     } else if let Some(error) = &state.error {
-        (Cow::Borrowed(error), Role::Error)
+        frame.render_widget(
+            Paragraph::new(terminal_text(error)).style(theme.style(Role::Error)),
+            areas.footer,
+        );
     } else if state.pending_open.is_some() {
-        (" opening chat capabilities… ".into(), Role::Muted)
+        frame.render_widget(
+            Paragraph::new(" opening chat capabilities… ").style(theme.style(Role::Muted)),
+            areas.footer,
+        );
     } else {
-        (
-            " tab devices/chats/Bots · ↑↓ scroll · enter open · u unpair · p provider · n new chats · i dictation · r refresh · q quit ".into(),
-            Role::Muted,
-        )
-    };
-    frame.render_widget(
-        Paragraph::new(terminal_text(&footer)).style(theme.style(role)),
-        areas.footer,
-    );
+        frame.render_widget(
+            Paragraph::new(key_legend_compact(&[
+                ("tab", "devices/chats/Bots"),
+                ("↑↓", "scroll"),
+                ("enter", "open"),
+                ("u", "unpair"),
+                ("p", "provider"),
+                ("n", "new chats"),
+                ("i", "dictation"),
+                ("r", "refresh"),
+                ("q", "quit"),
+            ])),
+            areas.footer,
+        );
+    }
     if let Some(overlay) = state.overlay.as_mut() {
         render_capability_overlay(frame, overlay);
     }
@@ -68,15 +86,15 @@ pub(in crate::frontend) fn render_capability_overlay(
     frame: &mut ratatui::Frame<'_>,
     overlay: &mut CapabilityOverlay,
 ) {
-    let area = crate::frontend::popup::centered_area(frame.area(), 86, 82);
+    let area = crate::frontend::popup::centered_area(frame.area(), POPUP_WIDTH_PCT, 82);
     let inner = crate::frontend::popup::render(frame, area, panel(&overlay.title, true));
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-    let footer_text = if let Some(input) = overlay.input.as_ref() {
+    let footer_line = if let Some(input) = overlay.input.as_ref() {
         render_action_input(frame, body, input);
-        " type to edit · enter save · esc cancel "
+        key_legend_compact(&[("type", "edit"), ("enter", "save"), ("esc", "cancel")])
     } else if overlay.open.is_none() {
         render_navigation_widgets(frame, body, overlay);
-        " ↑↓ select · enter open/run · esc close "
+        key_legend_compact(&[("↑↓", "select"), ("enter", "open/run"), ("esc", "close")])
     } else {
         let mut option_list = std::mem::take(&mut overlay.option_list);
         let content = overlay
@@ -92,20 +110,22 @@ pub(in crate::frontend) fn render_capability_overlay(
                     &mut option_list,
                     overlay.action_index,
                 );
-                " ↑↓ note · ←→ action · enter run · esc back "
+                key_legend_compact(&[
+                    ("↑↓", "note"),
+                    ("←→", "action"),
+                    ("enter", "run"),
+                    ("esc", "back"),
+                ])
             }
             None => {
                 frame.render_widget(Paragraph::new(" No content"), body);
-                " esc back "
+                key_legend_compact(&[("esc", "back")])
             }
         };
         overlay.option_list = option_list;
         footer
     };
-    frame.render_widget(
-        Paragraph::new(footer_text).style(current().style(Role::Muted)),
-        footer,
-    );
+    frame.render_widget(Paragraph::new(footer_line), footer);
 }
 
 pub(super) fn render_action_input(frame: &mut ratatui::Frame<'_>, area: Rect, input: &ActionInput) {
@@ -246,7 +266,7 @@ pub(super) fn render_action_list(
         .collect::<Vec<_>>();
     frame.render_stateful_widget(
         List::new(lines)
-            .highlight_symbol("› ")
+            .highlight_symbol(CHEVRON_PREFIX)
             .highlight_spacing(HighlightSpacing::Always),
         list,
         state,
@@ -328,13 +348,13 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, state: &
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(vec![
+                Span::styled(format!(" {LOGO_LINE} "), theme.style(Role::ThinkingSand)),
                 Span::styled(
                     format!(
-                        " {} MÖBIUS GATEWAY v{} ",
-                        crate::frontend::theme::LOGO_LINE,
+                        "MÖBIUS GATEWAY v{} ",
                         terminal_text(&state.gateway.gateway_version),
                     ),
-                    theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+                    theme.subheading(),
                 ),
                 Span::styled(&state.endpoint, theme.style(Role::Muted)),
             ]),
@@ -351,20 +371,6 @@ pub(super) fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, state: &
     );
 }
 
-pub(super) fn panel(title: impl Into<String>, focused: bool) -> Block<'static> {
-    let theme = current();
-    Block::default()
-        .title(format!(" {} ", title.into()))
-        .title_style(theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD))
-        .borders(Borders::ALL)
-        .border_style(theme.style(if focused {
-            Role::AccentStrong
-        } else {
-            Role::Neutral
-        }))
-        .style(theme.style(Role::Canvas))
-}
-
 pub(super) fn render_devices(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -379,9 +385,13 @@ pub(super) fn render_devices(
             .iter()
             .map(|client| {
                 let (symbol, status, role) = match client.connections {
-                    0 => ("○", "offline".into(), Role::Muted),
-                    1 => ("●", "active".into(), Role::Success),
-                    connections => ("●", format!("{connections} connections"), Role::Success),
+                    0 => (STATUS_IDLE, "offline".into(), Role::Muted),
+                    1 => (STATUS_ACTIVE, "active".into(), Role::Success),
+                    connections => (
+                        STATUS_ACTIVE,
+                        format!("{connections} connections"),
+                        Role::Success,
+                    ),
                 };
                 let current =
                     if Some(client.client_id.as_str()) == state.current_client_id.as_deref() {
@@ -399,9 +409,10 @@ pub(super) fn render_devices(
             })
             .collect()
     };
+    let focused = state.focus == DashboardFocus::Devices;
     frame.render_stateful_widget(
-        selectable_list(lines)
-            .block(panel("Devices", state.focus == DashboardFocus::Devices))
+        selectable_list_focused(lines, focused)
+            .block(panel("Devices", focused))
             .scroll_padding(1),
         area,
         &mut state.devices.list,
@@ -421,9 +432,9 @@ pub(super) fn render_chats(frame: &mut ratatui::Frame<'_>, area: Rect, state: &m
                     .or(session.first_user_message.as_deref())
                     .unwrap_or(&session.session_id);
                 let (symbol, role) = match session.activity.state {
-                    SessionActivityState::Idle => ("○", Role::Muted),
-                    SessionActivityState::Running => ("●", Role::Success),
-                    SessionActivityState::AwaitingApproval => ("●", Role::Warning),
+                    SessionActivityState::Idle => (STATUS_IDLE, Role::Muted),
+                    SessionActivityState::Running => (STATUS_ACTIVE, Role::Success),
+                    SessionActivityState::AwaitingApproval => (STATUS_ACTIVE, Role::Warning),
                 };
                 let bot = &*session.session_context.owner_id;
                 let bot = state
@@ -444,9 +455,10 @@ pub(super) fn render_chats(frame: &mut ratatui::Frame<'_>, area: Rect, state: &m
             })
             .collect()
     };
+    let focused = state.focus == DashboardFocus::Chats;
     frame.render_stateful_widget(
-        selectable_list(lines)
-            .block(panel("Chats", state.focus == DashboardFocus::Chats))
+        selectable_list_focused(lines, focused)
+            .block(panel("Chats", focused))
             .scroll_padding(1),
         area,
         &mut state.chats.list,
@@ -463,7 +475,7 @@ pub(super) fn render_providers(frame: &mut ratatui::Frame<'_>, area: Rect, state
             .iter()
             .map(|instance| {
                 Line::from(format!(
-                    " ● {} · {}",
+                    " {STATUS_ACTIVE} {} · {}",
                     terminal_text(&instance.label),
                     terminal_text(&instance.selection.model)
                 ))
@@ -496,9 +508,10 @@ pub(super) fn render_bots(frame: &mut ratatui::Frame<'_>, area: Rect, state: &mu
             })
             .collect()
     };
+    let focused = state.focus == DashboardFocus::Bots;
     frame.render_stateful_widget(
-        selectable_list(lines)
-            .block(panel("Bots", state.focus == DashboardFocus::Bots))
+        selectable_list_focused(lines, focused)
+            .block(panel("Bots", focused))
             .scroll_padding(1),
         area,
         &mut state.bots.list,

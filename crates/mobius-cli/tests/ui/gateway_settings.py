@@ -192,7 +192,7 @@ def automation_navigation(ui, state, cli):
     ui.key("Enter")
     ui.wait("Load automations complete.")
     ui.key(*["Down"] * 5, "Enter")
-    ui.wait("n new · enter open · e edit · space enable")
+    ui.wait("n new  enter open  e edit  space enable")
     ui.key("n")
     ui.wait("Create automation")
     ui.close()

@@ -73,10 +73,10 @@ pub enum Command {
     /// Open the extension manager.
     Extensions,
 
-    /// Reopen a saved chat by its ID.
+    /// Reopen a saved chat by its ID, or browse previous sessions interactively.
     Resume {
-        /// The chat ID printed when the terminal interface closes.
-        chat: mobius::SessionId,
+        /// Optional chat ID printed when the terminal interface closes.
+        chat: Option<mobius::SessionId>,
     },
 }
 
@@ -93,7 +93,8 @@ impl Cli {
     pub async fn run(self) -> anyhow::Result<()> {
         match self.command {
             None => run_interactive(None).await?,
-            Some(Command::Resume { chat }) => run_interactive(Some(chat)).await?,
+            Some(Command::Resume { chat: Some(chat) }) => run_interactive(Some(chat)).await?,
+            Some(Command::Resume { chat: None }) => run_resume_interactive().await?,
             Some(Command::Run { bot, task_file }) => run_task(&bot, &task_file).await?,
             Some(Command::Pair {
                 endpoint,
@@ -111,9 +112,40 @@ impl Cli {
 
 async fn run_interactive(resume: Option<mobius::SessionId>) -> Result<()> {
     let initial = resume.map_or(InitialSession::Auto, InitialSession::Resume);
-    let Some(mut chat) = connect(initial, None).await? else {
+    let Some(chat) = connect(initial, None).await? else {
         return Ok(());
     };
+    run_interactive_chat(chat).await
+}
+
+async fn run_resume_interactive() -> Result<()> {
+    let Connected {
+        sender,
+        mut events,
+        mut gateway,
+        endpoint,
+        ..
+    } = connect_gateway(ConnectOptions::default()).await?;
+    let Some(session_id) =
+        frontend::run_resume_picker(&sender, &mut events, &mut gateway, env::current_dir().ok())
+            .await?
+    else {
+        return Ok(());
+    };
+    let session = open_session(&sender, &mut events, &mut gateway, session_id).await?;
+    run_interactive_chat(Chat {
+        sender,
+        events,
+        gateway,
+        session,
+        first_message: None,
+        disposable_session: None,
+        endpoint,
+    })
+    .await
+}
+
+async fn run_interactive_chat(mut chat: Chat) -> Result<()> {
     let mut draft = None;
     loop {
         let session_id = &chat.session.session.session_id;
@@ -200,7 +232,7 @@ async fn run_interactive(resume: Option<mobius::SessionId>) -> Result<()> {
                     Some(path) => path,
                     None => gateway_home(&chat.sender, &mut chat.events, &mut chat.gateway).await?,
                 };
-                if let Some((opened, message)) = frontend::compose_new_chat(
+                match frontend::compose_new_chat(
                     &chat.sender,
                     &mut chat.events,
                     &mut chat.gateway,
@@ -211,25 +243,49 @@ async fn run_interactive(resume: Option<mobius::SessionId>) -> Result<()> {
                 )
                 .await?
                 {
-                    chat.session = opened;
-                    chat.first_message = Some(message);
-                    if let Some(bootstrap) = chat.disposable_session.take() {
-                        discard_pristine_session(
+                    Some(frontend::NewChatOutcome::Started(started)) => {
+                        let (opened, message) = *started;
+                        chat.session = opened;
+                        chat.first_message = Some(message);
+                        if let Some(bootstrap) = chat.disposable_session.take() {
+                            discard_pristine_session(
+                                &chat.sender,
+                                &mut chat.events,
+                                &mut chat.gateway,
+                                &bootstrap,
+                            )
+                            .await?;
+                        }
+                    }
+                    Some(frontend::NewChatOutcome::Resume(session_id)) => {
+                        if let Some(bootstrap) = chat.disposable_session.take()
+                            && bootstrap != session_id
+                        {
+                            discard_pristine_session(
+                                &chat.sender,
+                                &mut chat.events,
+                                &mut chat.gateway,
+                                &bootstrap,
+                            )
+                            .await?;
+                        }
+                        chat.session = open_session(
                             &chat.sender,
                             &mut chat.events,
                             &mut chat.gateway,
-                            &bootstrap,
+                            session_id,
                         )
                         .await?;
                     }
-                } else {
-                    chat.session = open_session(
-                        &chat.sender,
-                        &mut chat.events,
-                        &mut chat.gateway,
-                        chat.session.session.session_id.share(),
-                    )
-                    .await?;
+                    None => {
+                        chat.session = open_session(
+                            &chat.sender,
+                            &mut chat.events,
+                            &mut chat.gateway,
+                            chat.session.session.session_id.share(),
+                        )
+                        .await?;
+                    }
                 }
             }
             FrontendExit::Fresh => {
@@ -435,7 +491,7 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
             && !gateway.agent_catalog.auto_routing.targets.is_empty() =>
         {
             let bot = resolve_bot(&gateway.bots, DEFAULT_BOT_HANDLE)?;
-            let Some((session, message)) = frontend::compose_new_chat(
+            match frontend::compose_new_chat(
                 &sender,
                 &mut events,
                 &mut gateway,
@@ -445,11 +501,19 @@ async fn connect(initial: InitialSession, preferred_bot: Option<&str>) -> Result
                 false,
             )
             .await?
-            else {
-                return Ok(None);
-            };
-            first_message = Some(message);
-            (session, None)
+            {
+                Some(frontend::NewChatOutcome::Started(started)) => {
+                    let (session, message) = *started;
+                    first_message = Some(message);
+                    (session, None)
+                }
+                Some(frontend::NewChatOutcome::Resume(session_id)) => {
+                    let session =
+                        open_session(&sender, &mut events, &mut gateway, session_id).await?;
+                    (session, None)
+                }
+                None => return Ok(None),
+            }
         }
         None if local_gateway => {
             let bot_id = resolve_bot(&gateway.bots, preferred_bot.unwrap_or(DEFAULT_BOT_HANDLE))?;

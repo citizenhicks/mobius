@@ -76,6 +76,20 @@ pub(super) fn trailing_rule(cols: u16) -> String {
     rule_on(cols, 2, |position| 1.0 - position * 1.05)
 }
 
+/// A trailing dotted rule with a gentle shimmer crest gliding from left to right.
+pub(super) fn shimmer_trailing_rule(cols: u16, elapsed: Duration) -> String {
+    if elapsed.is_zero() {
+        return trailing_rule(cols);
+    }
+    let crest = (elapsed.as_secs_f32() * 0.22).rem_euclid(1.4) - 0.2;
+    rule_on(cols, 2, move |position| {
+        let base = (1.0 - position * 1.05).max(0.0);
+        let distance = (position - crest).abs();
+        let ripple = (1.0 - distance * 5.0).max(0.0) * 0.45;
+        (base + ripple).min(1.0)
+    })
+}
+
 /// A card's top or bottom rim: solid near its left corner, fading out toward the right.
 pub(super) fn rim(cols: u16, row: u8) -> String {
     rule_on(cols, row, |position| 1.4 - position * 1.3)

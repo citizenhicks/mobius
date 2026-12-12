@@ -620,6 +620,9 @@ pub struct SessionResumeRequestedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Data for tool call begin event.
 pub struct ToolCallBeginEvent {
+    /// Provider output position of a hosted call, in the same space as ModelStepContent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_index: Option<usize>,
     /// The originating model request, absent on historical and synthetic calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_step_id: Option<Arc<str>>,

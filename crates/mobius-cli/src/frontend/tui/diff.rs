@@ -7,10 +7,10 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, ListItem, ListState, Paragraph, Wrap};
 
 use super::{Viewport, terminal_text, view};
-use crate::frontend::theme::{Role, current};
+use crate::frontend::theme::{Role, current, key_legend_compact, selectable_list_focused};
 
 struct FileDiff {
     text: String,
@@ -278,9 +278,17 @@ impl DiffBrowser {
         let block = Block::default()
             .style(theme.style(Role::Canvas))
             .borders(Borders::ALL)
-            .title(terminal_text(title).replace('\t', "    "))
-            .title_bottom(" Tab panes · ↑↓/jk move · [] hunks · Esc close ")
-            .border_style(theme.style(Role::Border));
+            .title(Span::styled(
+                format!(" {} ", terminal_text(title).replace('\t', "    ")),
+                theme.heading(),
+            ))
+            .title_bottom(key_legend_compact(&[
+                ("tab", "panes"),
+                ("↑/↓", "move"),
+                ("[]", "hunks"),
+                ("esc", "close"),
+            ]))
+            .border_style(theme.border(false));
         let inner = crate::frontend::popup::render(frame, area, block);
         if self.files.is_empty() {
             frame.render_widget(Paragraph::new("No changes."), inner);
@@ -303,12 +311,8 @@ impl DiffBrowser {
         if panes[0].width > 0 {
             let block = Block::default()
                 .borders(Borders::RIGHT)
-                .title("Files")
-                .border_style(theme.style(if self.files_focused {
-                    Role::Accent
-                } else {
-                    Role::Border
-                }));
+                .title(Span::styled("Files", theme.subheading()))
+                .border_style(theme.border(self.files_focused));
             self.files_area = block.inner(panes[0]);
             let items = self.files.iter().map(|file| {
                 let (directory, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
@@ -334,20 +338,13 @@ impl DiffBrowser {
                 ListItem::new(Line::from(spans))
             });
             frame.render_stateful_widget(
-                List::new(items)
-                    .block(block)
-                    .highlight_symbol("› ")
-                    .highlight_style(theme.style(Role::Selection)),
+                selectable_list_focused(items, self.files_focused).block(block),
                 panes[0],
                 &mut self.list,
             );
         }
         if panes[1].width > 0 {
-            let block = Block::default().border_style(theme.style(if self.files_focused {
-                Role::Border
-            } else {
-                Role::Accent
-            }));
+            let block = Block::default().border_style(theme.border(!self.files_focused));
             self.diff_area = Block::default().title(self.selected_path()).inner(panes[1]);
             self.ensure_lines(self.diff_area.width);
             let scroll = self.viewport.scroll;

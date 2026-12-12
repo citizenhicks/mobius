@@ -93,6 +93,7 @@ enum CommandHandler {
     Branch,
     Queued,
     Attention,
+    TasksCentre,
     Status,
     Interrupt,
     Exit,
@@ -130,6 +131,12 @@ pub(crate) enum UiAction {
     CopyTranscript(String),
     Submit(Box<Op>),
     Resume(mobius::SessionId),
+    ResumePicker,
+    TasksCentre,
+    SetSessionPinned {
+        session_id: mobius::SessionId,
+        pinned: bool,
+    },
     Gateway(GatewayAction),
     Download(SessionFileReference),
     GatewaySettings,
@@ -356,21 +363,28 @@ impl UiCatalog {
             .collect()
     }
 
-    pub(crate) fn menu(&self) -> String {
-        let commands = self
-            .commands
-            .iter()
-            .map(UiCommand::menu_item)
-            .map(|item| format!("{:<26} {}", item.label, item.description))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "Keys: Enter send · Ctrl-J newline · Alt+Enter alternate delivery while working · Esc/Ctrl-C stop · Ctrl-P/N history · Ctrl-R recover draft\nEdit: Ctrl-A/E line ends · Ctrl-U clear line · Ctrl-W delete word\n\n{commands}"
-        )
+    pub(crate) const KEY_HINTS: &'static [(&'static str, &'static str)] = &[
+        ("Enter", "send message or run slash command"),
+        ("Ctrl-J", "insert newline"),
+        ("Alt+Enter", "alternate delivery while working"),
+        ("Esc", "toggle Tasks Centre (idle) / stop turn (working)"),
+        ("Ctrl-B", "toggle Tasks Centre anytime"),
+        ("Ctrl-P / Ctrl-N", "previous / next input history"),
+        ("Ctrl-R", "recover previous draft"),
+    ];
+
+    pub(crate) const EDIT_HINTS: &'static [(&'static str, &'static str)] = &[
+        ("Ctrl-A / Ctrl-E", "jump to start / end of line"),
+        ("Ctrl-U", "clear current line"),
+        ("Ctrl-W", "delete previous word"),
+    ];
+
+    pub(crate) fn command_items(&self) -> Vec<MenuItem> {
+        self.commands.iter().map(UiCommand::menu_item).collect()
     }
 
     pub(crate) const COMPOSER_HINT: &'static str =
-        "Enter send · / commands · @ files · Ctrl-J newline";
+        "Enter send · / commands · @ files · Esc tasks · Ctrl-J newline";
 
     pub(crate) fn dispatch(
         &self,
@@ -468,6 +482,9 @@ impl UiCatalog {
             },
             CommandHandler::Branch if arguments.is_empty() => CommandAction::Ui(UiAction::Branches),
             CommandHandler::Attention if arguments.is_empty() => CommandAction::Attention,
+            CommandHandler::TasksCentre if arguments.is_empty() => {
+                CommandAction::Ui(UiAction::TasksCentre)
+            }
             CommandHandler::Queued if arguments.is_empty() => CommandAction::Ui(UiAction::Queued),
             CommandHandler::Status => CommandAction::Print(context.status.to_owned()),
             CommandHandler::Interrupt => context.active_turn.map_or_else(
@@ -479,6 +496,11 @@ impl UiCatalog {
                 },
             ),
             CommandHandler::Exit => CommandAction::Ui(UiAction::Exit),
+            CommandHandler::Capability { .. }
+                if command.name.as_ref() == "resume" && arguments.is_empty() =>
+            {
+                CommandAction::Ui(UiAction::ResumePicker)
+            }
             CommandHandler::Capability { capability } => {
                 CommandAction::Ui(UiAction::submit(Op::command(
                     Arc::clone(capability),
@@ -502,6 +524,7 @@ impl UiCatalog {
             | CommandHandler::Files
             | CommandHandler::Branch
             | CommandHandler::Attention
+            | CommandHandler::TasksCentre
             | CommandHandler::Queued => command.usage(),
         })
     }
@@ -579,6 +602,13 @@ fn cli_commands() -> Vec<UiCommand> {
             "answer pending questions",
             false,
             CommandHandler::Attention,
+        ),
+        (
+            "centre",
+            "",
+            "open or close the tasks centre",
+            false,
+            CommandHandler::TasksCentre,
         ),
         (
             "queued",

@@ -21,4 +21,5 @@ mod layout;
 mod preview;
 mod rendering;
 mod support;
+mod tasks_centre;
 mod transcript;

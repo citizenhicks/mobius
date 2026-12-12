@@ -121,10 +121,27 @@ enum PreAuthClientMessage {
 
 pub(super) struct WebSocketUpgradePolicy<'a> {
     pub(super) expected_host: Option<&'a OnceLock<String>>,
-    pub(super) relay_id: &'a mut Option<Uuid>,
+    pub(super) trace: &'a mut ConnectionTrace,
 }
 
-pub(super) struct PlaintextHandshake {
+pub(super) struct ConnectionTrace {
+    pub(super) id: Uuid,
+    pub(super) stage: &'static str,
+    probe: bool,
+}
+
+impl ConnectionTrace {
+    pub(super) fn new() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            stage: "accept",
+            probe: false,
+        }
+    }
+}
+
+pub(super) struct PlaintextHandshake<'a> {
+    pub(super) trace: &'a mut ConnectionTrace,
     /// Whether the upgrade must name the configured WebSocket host.
     pub(super) verify_websocket_host: bool,
     pub(super) auth_deadline: Instant,
@@ -161,11 +178,19 @@ impl Callback for WebSocketUpgradePolicy<'_> {
         {
             return Err(websocket_rejection(StatusCode::BAD_REQUEST));
         }
-        *self.relay_id = request
+        // Markers only select diagnostics or a close-only probe after every upgrade check.
+        self.trace.probe = request
+            .headers()
+            .get("x-mobius-probe")
+            .is_some_and(|h| h == "readiness");
+        if let Some(id) = request
             .headers()
             .get("x-mobius-connection-id")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| Uuid::try_parse(value).ok());
+            .and_then(|value| Uuid::try_parse(value).ok())
+        {
+            self.trace.id = id;
+        }
         response.headers_mut().insert(
             SEC_WEBSOCKET_PROTOCOL,
             tokio_tungstenite::tungstenite::http::HeaderValue::from_static(
@@ -381,6 +406,7 @@ fn authentication_deadline(elapsed: &tokio::time::error::Elapsed) -> Error {
 
 pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: tokio_rustls::server::TlsStream<S>,
+    trace: &mut ConnectionTrace,
     connection: ConnectionContext,
     deadline: Instant,
 ) -> Result<()> {
@@ -394,13 +420,13 @@ pub(super) async fn serve_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let exporter = crate::channel::tls::exporter(stream.get_ref().get_ref().1)
         .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
-    serve_bound_connection(stream, connection, deadline, exporter).await
+    serve_bound_connection(stream, connection, deadline, exporter, trace).await
 }
 
 pub(super) async fn serve_ingress_connection(
     stream: TcpStream,
     connection: ConnectionContext,
-    handshake: PlaintextHandshake,
+    handshake: PlaintextHandshake<'_>,
 ) -> Result<()> {
     use tokio::io::AsyncReadExt as _;
     // Both a valid HTTP request and a WebSocket upgrade have a longer request line.
@@ -431,7 +457,7 @@ pub(super) async fn serve_ingress_connection(
 pub(super) async fn serve_plaintext_connection(
     stream: TcpStream,
     connection: ConnectionContext,
-    handshake: PlaintextHandshake,
+    handshake: PlaintextHandshake<'_>,
 ) -> Result<()> {
     let auth_deadline = handshake.auth_deadline;
     let mut first = [0_u8; 1];
@@ -452,23 +478,24 @@ pub(super) async fn serve_plaintext_connection(
     if read == 1 && first[0] == b'G' {
         serve_websocket(stream, connection, handshake).await
     } else {
-        serve_connection(stream, connection, auth_deadline).await
+        serve_connection_inner(stream, connection, auth_deadline, None, handshake.trace).await
     }
 }
 
 pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     mut connection: ConnectionContext,
-    handshake: PlaintextHandshake,
+    handshake: PlaintextHandshake<'_>,
 ) -> Result<()> {
     connection.local = false;
     connection.desktop_transport = true;
     let PlaintextHandshake {
+        trace,
         verify_websocket_host,
         auth_deadline,
     } = handshake;
     let config = crate::channel::websocket_config();
-    let mut relay_id = None;
+    trace.stage = "websocket_upgrade";
     let websocket = tokio::time::timeout_at(
         auth_deadline,
         accept_hdr_async_with_config(
@@ -479,7 +506,7 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
                     .websocket_host
                     .as_deref()
                     .filter(|_| verify_websocket_host),
-                relay_id: &mut relay_id,
+                trace,
             },
             Some(config),
         ),
@@ -487,22 +514,28 @@ pub(super) async fn serve_websocket<S: AsyncRead + AsyncWrite + Unpin + Send + '
     .await
     .map_err(|elapsed| authentication_deadline(&elapsed))?
     .map_err(websocket_error)?;
+    if trace.probe {
+        trace.stage = "readiness";
+        tokio::time::timeout_at(auth_deadline, crate::channel::finish_probe(websocket))
+            .await
+            .map_err(|e| authentication_deadline(&e))??;
+        tracing::debug!(connection_id = %trace.id, "gateway_readiness_checked");
+        return Ok(());
+    }
+    trace.stage = "tls_accept";
     let tls = tokio::time::timeout_at(
         auth_deadline,
         connection
             .shared
             .auth
             .channel_acceptor()
-            .accept(crate::channel::byte_stream(
-                websocket,
-                Some(relay_id.unwrap_or_else(Uuid::new_v4)),
-            )),
+            .accept(crate::channel::byte_stream(websocket, Some(trace.id))),
     )
     .await
     .map_err(|e| authentication_deadline(&e))??;
     let exporter = crate::channel::tls::exporter(tls.get_ref().1)
         .map_err(|error| Error::Protocol(format!("gateway TLS exporter unavailable: {error}")))?;
-    serve_bound_connection(tls, connection, auth_deadline, exporter).await
+    serve_bound_connection(tls, connection, auth_deadline, exporter, trace).await
 }
 
 struct ChannelCredential {
@@ -515,9 +548,12 @@ async fn serve_bound_connection<S: AsyncRead + AsyncWrite + Unpin>(
     connection: ConnectionContext,
     deadline: Instant,
     exporter: [u8; 32],
+    trace: &mut ConnectionTrace,
 ) -> Result<()> {
     use crate::channel::tls;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    trace.stage = "pre_auth";
     let digest = tokio::time::timeout_at(deadline, async {
         let mut request = [0; 33];
         stream.read_exact(&mut request).await?;
@@ -544,6 +580,7 @@ async fn serve_bound_connection<S: AsyncRead + AsyncWrite + Unpin>(
         connection,
         deadline,
         Some(ChannelCredential { digest, exporter }),
+        trace,
     )
     .await
 }
@@ -584,6 +621,7 @@ async fn register_client_connection(
     Ok(Some(connection))
 }
 
+#[cfg(test)]
 pub(super) async fn serve_connection<S>(
     stream: S,
     connection: ConnectionContext,
@@ -592,7 +630,14 @@ pub(super) async fn serve_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    serve_connection_inner(stream, connection, auth_deadline, None).await
+    serve_connection_inner(
+        stream,
+        connection,
+        auth_deadline,
+        None,
+        &mut ConnectionTrace::new(),
+    )
+    .await
 }
 
 async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
@@ -600,7 +645,9 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
     connection: ConnectionContext,
     auth_deadline: Instant,
     credential: Option<ChannelCredential>,
+    trace: &mut ConnectionTrace,
 ) -> Result<()> {
+    trace.stage = "pre_auth";
     let ConnectionContext {
         local,
         desktop_transport,
@@ -638,6 +685,7 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(());
     }
 
+    trace.stage = "authenticated";
     let Some(client_connection) = register_client_connection(
         client_connections,
         client_id,

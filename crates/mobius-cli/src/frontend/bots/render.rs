@@ -1,9 +1,8 @@
 use mobius::protocol::ModelStepContentPhase;
 use mobius_gateway::wire::{BotRecord, ReadyPayload, RoutineScheduleKind, TranscriptItemContent};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, ListState, Paragraph, Wrap};
+use ratatui::widgets::{ListState, Paragraph, Wrap};
 use std::borrow::Cow;
 
 use super::form::{BotFormMode, Form, RoutineForm};
@@ -12,11 +11,14 @@ use super::state::{
     sessions_for_bot,
 };
 use crate::frontend::terminal_text;
-use crate::frontend::theme::{Role, brand_header, current, selectable_list};
+use crate::frontend::theme::{
+    CHEVRON, PAGE_WIDTH_WIDE, Role, brand_header, current, key_legend_compact,
+    panel as theme_panel, selectable_list,
+};
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &BotsState, gateway: &ReadyPayload) {
     let theme = current();
-    let area = crate::frontend::terminal::page_canvas(frame, 92);
+    let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_WIDE);
     let [header, body, notice, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(8),
@@ -48,10 +50,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &BotsState, gateway:
         }
     }
     render_notice(frame, notice, state);
-    frame.render_widget(
-        Paragraph::new(footer_text(state)).style(theme.style(Role::Muted)),
-        footer,
-    );
+    frame.render_widget(Paragraph::new(footer_line(state)), footer);
 }
 
 fn render_form(frame: &mut ratatui::Frame<'_>, area: Rect, form: &Form) {
@@ -172,7 +171,7 @@ fn form_line(label: &str, value: &str, focused: bool) -> Line<'static> {
     let role = if focused { Role::Selection } else { Role::Text };
     let value = crate::frontend::terminal::terminal_line(value);
     Line::styled(
-        format!("{} {label}: {value}", if focused { "›" } else { " " }),
+        format!("{} {label}: {value}", if focused { CHEVRON } else { " " }),
         current().style(role),
     )
 }
@@ -181,7 +180,7 @@ fn choice_line(label: &str, focused: bool) -> Line<'static> {
     Line::styled(
         format!(
             "{} {}",
-            if focused { "›" } else { " " },
+            if focused { CHEVRON } else { " " },
             terminal_text(label)
         ),
         current().style(if focused { Role::Selection } else { Role::Text }),
@@ -254,7 +253,7 @@ fn bot_details(bot: &BotRecord, state: &BotsState, gateway: &ReadyPayload) -> Ve
                 terminal_text(&bot.name),
                 terminal_text(&bot.handle)
             ),
-            theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
+            theme.subheading(),
         ),
         Line::styled(terminal_text(&bot.description), theme.style(Role::Text)),
         Line::styled(
@@ -529,31 +528,72 @@ fn confirmation_text(confirmation: &Confirmation) -> String {
     }
 }
 
-fn footer_text(state: &BotsState) -> &'static str {
+fn footer_line(state: &BotsState) -> Line<'static> {
     if matches!(state.form, Some(Form::Bot(_))) {
-        return "tab select · ctrl+u clear · shift+enter newline · ctrl+s save · esc cancel";
+        return key_legend_compact(&[
+            ("tab", "select"),
+            ("ctrl+u", "clear"),
+            ("shift+enter", "newline"),
+            ("ctrl+s", "save"),
+            ("esc", "cancel"),
+        ]);
     }
     if state.form.is_some() {
-        return "tab/↑↓ select · type edit · enter continue/save · esc cancel";
+        return key_legend_compact(&[
+            ("tab/↑↓", "select"),
+            ("type", "edit"),
+            ("enter", "continue/save"),
+            ("esc", "cancel"),
+        ]);
     }
     if state.confirmation.is_some() {
-        return "y confirm · n cancel";
+        return key_legend_compact(&[("y", "confirm"), ("n", "cancel")]);
     }
     match state.page {
-        Page::Root => "↑↓ select · enter open · n new · e edit identity · x delete · esc back",
-        Page::Bot(_) => "↑↓ select · enter open · e edit identity/prompt · esc back",
-        Page::Conversations(_) => "↑↓ select · enter open · esc back",
-        Page::Routines(_) => {
-            "↑↓ select · n new · enter open · e edit · space enable · r run · x delete"
+        Page::Root => key_legend_compact(&[
+            ("↑↓", "select"),
+            ("enter", "open"),
+            ("n", "new"),
+            ("e", "edit identity"),
+            ("x", "delete"),
+            ("esc", "back"),
+        ]),
+        Page::Bot(_) => key_legend_compact(&[
+            ("↑↓", "select"),
+            ("enter", "open"),
+            ("e", "edit identity/prompt"),
+            ("esc", "back"),
+        ]),
+        Page::Conversations(_) => {
+            key_legend_compact(&[("↑↓", "select"), ("enter", "open"), ("esc", "back")])
         }
-        Page::Routine { .. } => "↑↓ select · enter open · e edit · space enable · r run · esc back",
-        Page::Runs { .. } => "↑↓ select · enter inspect · x delete · esc back",
-        Page::Run { .. } => "esc back",
+        Page::Routines(_) => key_legend_compact(&[
+            ("↑↓", "select"),
+            ("n", "new"),
+            ("enter", "open"),
+            ("e", "edit"),
+            ("space", "enable"),
+            ("r", "run"),
+            ("x", "delete"),
+        ]),
+        Page::Routine { .. } => key_legend_compact(&[
+            ("↑↓", "select"),
+            ("enter", "open"),
+            ("e", "edit"),
+            ("space", "enable"),
+            ("r", "run"),
+            ("esc", "back"),
+        ]),
+        Page::Runs { .. } => key_legend_compact(&[
+            ("↑↓", "select"),
+            ("enter", "inspect"),
+            ("x", "delete"),
+            ("esc", "back"),
+        ]),
+        Page::Run { .. } => key_legend_compact(&[("esc", "back")]),
     }
 }
 
-fn panel(title: impl Into<String>) -> Block<'static> {
-    Block::bordered()
-        .title(format!(" {} ", title.into()))
-        .border_style(current().style(Role::Border))
+fn panel(title: impl Into<String>) -> ratatui::widgets::Block<'static> {
+    theme_panel(title, false)
 }

@@ -338,6 +338,7 @@ mod tests {
     #[test]
     fn documents_validate_render_text_and_do_not_claim_other_tools() {
         let event = EventMsg::ToolCallBegin(ToolCallBeginEvent {
+            output_index: None,
             model_step_id: None,
             turn_id: "turn".into(),
             call_id: "call".into(),

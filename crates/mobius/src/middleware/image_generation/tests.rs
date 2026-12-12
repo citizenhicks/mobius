@@ -241,6 +241,7 @@ async fn generates_one_artifact_and_replaces_its_pending_transcript_block() {
     let begin = middleware
             .render(
                 &EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                    output_index: None,
                     model_step_id: None,
                     turn_id: "turn".into(),
                     call_id: "image-call".into(),
