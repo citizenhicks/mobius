@@ -928,6 +928,8 @@ const MAX_HOSTED_SOURCES: usize = 32;
 /// trust its fields without checking them again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedToolExecution {
+    /// Position among the provider's output items, when available.
+    pub(crate) output_index: Option<usize>,
     /// Provider call identity, scoped to one model request attempt.
     pub(crate) call_id: HostedCallId,
     /// Provider-neutral operation name, such as `web_search` or `open_page`.
@@ -961,6 +963,7 @@ impl HostedToolExecution {
             ));
         }
         Ok(Self {
+            output_index: None,
             call_id,
             name: name.into(),
             arguments,

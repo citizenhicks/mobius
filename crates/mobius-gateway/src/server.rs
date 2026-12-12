@@ -409,11 +409,13 @@ impl GatewayServer {
                                 admission,
                                 access_lease: self.access_lease,
                             };
+                            let mut trace = transport::ConnectionTrace::new();
                             let result = if ingress_connection {
                                 serve_ingress_connection(
                                     stream,
                                     connection,
                                     PlaintextHandshake {
+                                        trace: &mut trace,
                                         verify_websocket_host: false,
                                         auth_deadline,
                                     },
@@ -429,12 +431,12 @@ impl GatewayServer {
                                     Ok(Ok(accepted)) => accepted,
                                     Ok(Err(error)) => {
                                         tracing::warn!(
-                                            kind = ?error.kind(), "gateway TLS handshake failed"
+                                            connection_id = %trace.id, stage = "tls_accept", kind = ?error.kind(), "gateway TLS handshake failed"
                                         );
                                         return;
                                     }
                                     Err(_) => {
-                                        tracing::warn!("gateway TLS handshake timed out");
+                                        tracing::warn!(connection_id = %trace.id, stage = "tls_accept", "gateway TLS handshake timed out");
                                         return;
                                     }
                                 };
@@ -454,6 +456,7 @@ impl GatewayServer {
                                     transport::DirectTlsConnection::Gateway(stream) => {
                                         transport::serve_tls_connection(
                                             stream,
+                                            &mut trace,
                                             connection,
                                             auth_deadline,
                                         )
@@ -465,6 +468,7 @@ impl GatewayServer {
                                     stream,
                                     connection,
                                     PlaintextHandshake {
+                                        trace: &mut trace,
                                         verify_websocket_host: true,
                                         auth_deadline,
                                     },
@@ -473,6 +477,7 @@ impl GatewayServer {
                             };
                             if let Err(error) = result {
                                 tracing::warn!(
+                                    connection_id = %trace.id, stage = trace.stage,
                                     error = %connection_diagnostic(&error), "gateway connection failed"
                                 );
                             }

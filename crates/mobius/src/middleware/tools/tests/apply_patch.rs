@@ -501,6 +501,7 @@ async fn apply_patch_renders_every_committed_file_as_a_linked_diff() {
 fn apply_patch_begin_renders_its_envelope_as_a_linked_unified_diff() {
     let block = ApplyPatch
         .render(&EventMsg::ToolCallBegin(crate::protocol::ToolCallBeginEvent {
+            output_index: None,
             model_step_id: None,
             turn_id: "turn".into(),
             call_id: "patch".into(),

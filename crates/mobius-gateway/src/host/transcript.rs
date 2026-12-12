@@ -17,8 +17,8 @@ use mobius::SessionId;
 use mobius::protocol::{
     AssistantContentDeltaEvent, AssistantMessageEvent, Event, EventMsg, FrontendBlock,
     FrontendBlockFormat, FrontendBlockRole, FrontendBlockState, FrontendBlockUpdate, FrontendTone,
-    MessageAuthor, MessageDelivery, MessageEvent, MessageSource, ModelStepContentPhase,
-    RenderedBlock, UnifiedDiffCounts,
+    MessageAuthor, MessageDelivery, MessageEvent, MessageSource, ModelStepContent,
+    ModelStepContentPhase, RenderedBlock, UnifiedDiffCounts,
 };
 
 use crate::wire::{
@@ -27,8 +27,8 @@ use crate::wire::{
     TranscriptRowKind, TurnChanges,
 };
 
-/// Indices each event reserves ahead of its blocks: one message or notice, or one item per
-/// model step phase.
+/// Each event reserves one slot per phase before its blocks. On replay, hosted calls
+/// use these slots for the text that preceded them in the provider output.
 const BLOCK_INDEX_BASE: u32 = 3;
 
 #[derive(Debug)]
@@ -56,7 +56,15 @@ struct Invocation {
 }
 
 #[derive(Debug)]
+struct HostedCall {
+    output_index: usize,
+    position: TranscriptPosition,
+    at: i64,
+}
+
+#[derive(Debug)]
 struct Turn {
+    hosted: HashMap<Arc<str>, Vec<HostedCall>>,
     started_at_ms: i64,
     start: TranscriptPosition,
     ended_at_ms: Option<i64>,
@@ -455,19 +463,23 @@ impl TranscriptReducer {
         {
             self.finish_turn(step, &current);
         }
-        let turn = self.turns.entry(Arc::clone(turn_id)).or_insert(Turn {
-            started_at_ms: step.at,
-            start: TranscriptPosition {
-                depth: self.depth,
-                sequence: step.sequence,
-                index: step.base,
-            },
-            ended_at_ms: None,
-            tool_calls: 0,
-            failed_tool_calls: 0,
-            items: Vec::new(),
-            rows: Vec::new(),
-        });
+        let turn = self
+            .turns
+            .entry(Arc::clone(turn_id))
+            .or_insert_with(|| Turn {
+                hosted: HashMap::new(),
+                started_at_ms: step.at,
+                start: TranscriptPosition {
+                    depth: self.depth,
+                    sequence: step.sequence,
+                    index: step.base,
+                },
+                ended_at_ms: None,
+                tool_calls: 0,
+                failed_tool_calls: 0,
+                items: Vec::new(),
+                rows: Vec::new(),
+            });
         turn.started_at_ms = step.at;
         turn.ended_at_ms = None;
         if !step.turns.contains(turn_id) {
@@ -486,6 +498,7 @@ impl TranscriptReducer {
         if turn.ended_at_ms.is_some() {
             return;
         }
+        turn.hosted.clear();
         turn.ended_at_ms = Some(step.at);
         let items = std::mem::take(&mut turn.items);
         let answer = items
@@ -580,13 +593,23 @@ impl TranscriptReducer {
         item.state = TranscriptItemState::Streaming;
     }
 
+    fn assistant_id(&self, model_step: &str, phase: ModelStepContentPhase, run: usize) -> Arc<str> {
+        let name = phase_name(phase);
+        if run == 0 {
+            self.id(format_args!("assistant:{model_step}:{name}"))
+        } else {
+            self.id(format_args!("assistant:{model_step}:{name}:{run}"))
+        }
+    }
+
     fn assistant_delta(&mut self, step: &mut Step, delta: &AssistantContentDeltaEvent) {
         self.current_turn = Some(Arc::clone(&delta.turn_id));
-        let id = self.id(format_args!(
-            "assistant:{}:{}",
-            delta.model_step_id,
-            phase_name(delta.phase)
-        ));
+        let run = self
+            .turns
+            .get(&delta.turn_id)
+            .and_then(|turn| turn.hosted.get(&delta.model_step_id))
+            .map_or(0, Vec::len);
+        let id = self.assistant_id(&delta.model_step_id, delta.phase, run);
         if self.append(step, &id, &delta.delta) {
             return;
         }
@@ -601,7 +624,37 @@ impl TranscriptReducer {
 
     fn assistant(&mut self, step: &mut Step, message: &AssistantMessageEvent) {
         self.current_turn = Some(Arc::clone(&message.turn_id));
-        let target_phase = message.last_visible_content().map(|part| part.phase);
+        // Completed journal entries replace all deltas. The saved provider indices
+        // recover exactly which text belongs before each run of hosted calls.
+        let calls = self
+            .turns
+            .get_mut(&message.turn_id)
+            .and_then(|turn| turn.hosted.remove(&message.model_step_id))
+            .unwrap_or_default();
+        let mut content = message.content.as_slice();
+        for (run, call) in calls.iter().enumerate() {
+            let count = content.partition_point(|part| part.output_index < call.output_index);
+            let (before, remaining) = content.split_at(count);
+            if !before.is_empty() {
+                self.assistant_run(step, message, before, run, Some(call));
+            }
+            content = remaining;
+        }
+        self.assistant_run(step, message, content, calls.len(), None);
+    }
+
+    fn assistant_run(
+        &mut self,
+        step: &mut Step,
+        message: &AssistantMessageEvent,
+        content: &[ModelStepContent],
+        run: usize,
+        before: Option<&HostedCall>,
+    ) {
+        let target_phase = message
+            .last_visible_content()
+            .filter(|last| content.iter().any(|part| std::ptr::eq(part, *last)))
+            .map(|part| part.phase);
         // Chat-completions providers stream text as the final answer before they know a
         // tool call follows; the completed message then names it commentary. Such a
         // still-streaming row of a phase the message has no text for takes the completed text.
@@ -611,18 +664,11 @@ impl TranscriptReducer {
         ]
         .into_iter()
         .filter(|phase| {
-            message
-                .content
+            content
                 .iter()
                 .all(|part| part.phase != *phase || part.text.is_empty())
         })
-        .map(|phase| {
-            self.id(format_args!(
-                "assistant:{}:{}",
-                message.model_step_id,
-                phase_name(phase)
-            ))
-        })
+        .map(|phase| self.assistant_id(&message.model_step_id, phase, run))
         .filter(|id| {
             self.items
                 .get(id)
@@ -634,12 +680,7 @@ impl TranscriptReducer {
             ModelStepContentPhase::Commentary,
             ModelStepContentPhase::FinalAnswer,
         ] {
-            let parts = || {
-                message
-                    .content
-                    .iter()
-                    .filter(move |part| part.phase == phase)
-            };
+            let parts = || content.iter().filter(move |part| part.phase == phase);
             let text = parts()
                 .map(|part| part.text.as_str())
                 .collect::<Vec<_>>()
@@ -650,16 +691,34 @@ impl TranscriptReducer {
             let annotations = parts()
                 .flat_map(|part| part.annotations.iter().cloned()) // rules-allow: the journal record keeps its event and the item owns the citations it shows
                 .collect();
-            let mut id = self.id(format_args!(
-                "assistant:{}:{}",
-                message.model_step_id,
-                phase_name(phase)
-            ));
+            let mut id = self.assistant_id(&message.model_step_id, phase, run);
             if phase != ModelStepContentPhase::Reasoning
                 && !self.items.contains_key(&id)
                 && let Some(row) = streamed.pop()
             {
                 id = row;
+            }
+            // A provider can disclose a hosted call only at completion. Its answer
+            // has then already streamed before the call. Reuse the unmatched row.
+            if before.is_none()
+                && !self.items.contains_key(&id)
+                && let Some(previous) = (0..run)
+                    .rev()
+                    .map(|earlier| self.assistant_id(&message.model_step_id, phase, earlier))
+                    .find(|earlier| {
+                        self.items
+                            .get(earlier)
+                            .is_some_and(|slot| slot.item.state == TranscriptItemState::Streaming)
+                    })
+                && let Some(slot) = self.items.get_mut(&previous)
+            {
+                id = previous;
+                slot.position = TranscriptPosition {
+                    depth: self.depth,
+                    sequence: step.sequence,
+                    index: step.base.saturating_add(phase_index(phase)),
+                };
+                Arc::make_mut(&mut slot.item).recorded_at_ms = step.at;
             }
             let target = self.own(
                 message
@@ -671,26 +730,36 @@ impl TranscriptReducer {
                 text,
                 annotations,
             };
-            let item = self.set(step, id, phase_index(phase), content);
+            let index = phase_index(phase);
+            let item = self.set(step, Arc::clone(&id), index, content);
             item.state = TranscriptItemState::Complete;
             item.target = target;
+            if let Some(call) = before
+                && let Some(slot) = self.items.get_mut(&id)
+                && slot.position >= call.position
+            {
+                slot.position = call.position;
+                slot.position.index = slot.position.index.saturating_add(index);
+                Arc::make_mut(&mut slot.item).recorded_at_ms = call.at;
+            }
         }
         // Unphased deltas can put both messages in the answer slot until completion.
         // Keep the first position for the commentary, before the intervening tools.
-        if message
-            .content
+        if content
             .iter()
             .any(|part| part.phase == ModelStepContentPhase::Commentary)
             && target_phase == Some(ModelStepContentPhase::FinalAnswer)
         {
-            let commentary = self.id(format_args!(
-                "assistant:{}:commentary",
-                message.model_step_id
-            ));
-            let answer = self.id(format_args!(
-                "assistant:{}:final_answer",
-                message.model_step_id
-            ));
+            let commentary = self.assistant_id(
+                &message.model_step_id,
+                ModelStepContentPhase::Commentary,
+                run,
+            );
+            let answer = self.assistant_id(
+                &message.model_step_id,
+                ModelStepContentPhase::FinalAnswer,
+                run,
+            );
             if let [Some(before), Some(after)] = self.items.get_disjoint_mut([&commentary, &answer])
                 && before.position > after.position
             {
@@ -734,6 +803,20 @@ impl TranscriptReducer {
         let mut new_call = true;
         let id = match event {
             EventMsg::ToolCallBegin(call) => {
+                if let (Some(index), Some(model_step), Some(turn)) = (
+                    call.output_index,
+                    &call.model_step_id,
+                    self.turns.get_mut(turn_id),
+                ) {
+                    turn.hosted
+                        .entry(Arc::clone(model_step))
+                        .or_default()
+                        .push(HostedCall {
+                            output_index: index,
+                            position,
+                            at: step.at,
+                        });
+                }
                 self.invocations.insert(
                     position,
                     Invocation {

@@ -70,6 +70,7 @@ impl HostedObserver {
             };
             (execution.call_id.share(), arguments)
         });
+        let output_index = execution.output_index;
         self.progress()?.record(execution)?;
         match decision {
             RepeatDecision::Warn => self.warned.store(true, Ordering::Relaxed),
@@ -79,6 +80,7 @@ impl HostedObserver {
         Ok(discovery.map(|(call_id, arguments)| {
             [
                 EventMsg::ToolCallBegin(ToolCallBeginEvent {
+                    output_index,
                     model_step_id: Some(Arc::clone(model_step_id)),
                     turn_id: Arc::clone(&self.turn_id),
                     call_id: Arc::clone(&call_id),

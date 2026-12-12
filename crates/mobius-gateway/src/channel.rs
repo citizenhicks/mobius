@@ -5,7 +5,7 @@ mod stream;
 pub(crate) mod tls;
 
 pub(crate) use stream::{
-    Identity, byte_stream, connect, credential_key, verify_gateway, websocket_config,
+    Identity, byte_stream, connect, credential_key, finish_probe, verify_gateway, websocket_config,
 };
 
 pub(crate) const SUBPROTOCOL: &str = "mobius-wire-4-pq";

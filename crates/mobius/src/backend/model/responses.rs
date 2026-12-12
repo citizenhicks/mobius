@@ -750,11 +750,16 @@ impl ResponsesStream {
                         .filter(|item| is_discovery(item))
                         .filter_map(|item| hosted_call_id(item).ok())
                         .collect();
-                    for item in items.iter().filter(|item| is_discovery(item)) {
+                    for (index, item) in items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| is_discovery(item))
+                    {
                         if reported.insert(hosted_call_id(item)?)
-                            && let Some(execution) =
+                            && let Some(mut execution) =
                                 hosted_execution(Some(item), self.web_search_event_type)?
                         {
+                            execution.output_index = Some(index);
                             events(ModelEvent::HostedToolCompleted(execution)).await?;
                         }
                     }
@@ -936,8 +941,11 @@ async fn emit_web_event(
     };
     if event.get("type").and_then(Value::as_str) == Some("response.output_item.done")
         && event.pointer("/item/type").and_then(Value::as_str) != Some("program")
-        && let Some(execution) = hosted_execution(event.get("item"), kind)?
+        && let Some(mut execution) = hosted_execution(event.get("item"), kind)?
     {
+        execution.output_index = event["output_index"]
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok());
         events(ModelEvent::HostedToolCompleted(execution)).await?;
     }
     Ok(handled)

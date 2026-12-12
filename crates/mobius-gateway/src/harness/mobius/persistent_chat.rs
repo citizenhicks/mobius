@@ -488,6 +488,7 @@ mod tests {
     #[test]
     fn a_report_is_one_bounded_message_from_the_report_tool() {
         let call = |name: &str, arguments: Value| mobius::protocol::ToolCallBeginEvent {
+            output_index: None,
             model_step_id: None,
             turn_id: "t".into(),
             call_id: "c".into(),

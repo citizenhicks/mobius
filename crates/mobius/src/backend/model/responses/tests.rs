@@ -39,7 +39,7 @@ async fn hosted_discovery_groups_commentary_and_reports_each_lookup_once() {
         if i < 2 {
             stream
                 .apply(
-                    serde_json::json!({"type":"response.output_item.done","item":item}),
+                    serde_json::json!({"type":"response.output_item.done","output_index":i+1,"item":item}),
                     &sink,
                 )
                 .await
@@ -69,6 +69,14 @@ async fn hosted_discovery_groups_commentary_and_reports_each_lookup_once() {
         })
         .collect::<Vec<_>>();
     assert_eq!(ids, ["call0", "call1", "call2", "call3"]);
+    let indices: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ModelEvent::HostedToolCompleted(call) => call.output_index,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indices, [1, 2, 3, 4]);
     drop(events);
     for kind in ["openrouter:tool_search", "tool_search_call"] {
         output[1]["type"] = kind.into();
