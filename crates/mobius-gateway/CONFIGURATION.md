@@ -70,7 +70,7 @@ automatically. Library hosts select the same typed `ProcfsMode` through `LocalSa
 Capacity defaults are 32 authenticated connections, 8 pre-authentication connections,
 32 resident sessions, 8 pending uploads per connection and 32 paired clients including
 the local operator. Counts accept 1–4096. The authentication deadline defaults to
-5 seconds (1–3600) and covers TCP, TLS and the authentication frame together.
+15 seconds (1–3600) and covers TCP, TLS and the authentication frame together.
 A chat with no connected client and nothing happening in it for `idle_session_minutes`
 (default 30, 1–1440) is released from memory and reloads from its checkpoint on the next
 message, so resident memory follows the chats in use rather than the session limit. Set it

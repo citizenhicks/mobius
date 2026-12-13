@@ -333,3 +333,70 @@ fn reader_matches_cold_layout_and_snapshot_matches_full_paragraph() {
         );
     }
 }
+
+#[test]
+fn transient_live_tool_tail_waits_for_reveal_delay_while_queued_tail_shows_immediately() {
+    use mobius::protocol::{FrontendEvent, FrontendSlot, FrontendWidget};
+
+    let mut state = state();
+    state.transcript.clear();
+    let catalog = default_catalog();
+    let draw = |state: &mut TuiState| -> String {
+        let mut terminal = Terminal::new(TestBackend::new(72, 16)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, state, &catalog))
+            .expect("draw");
+        terminal.backend().to_string()
+    };
+
+    // A transient live-output tail widget (no action) is held back initially so fast commands
+    // never flash or jump the transcript.
+    let live_tail = Arc::new(FrontendWidget::new(
+        "cmd-1",
+        FrontendSlot::TranscriptTail,
+        "fast stdout line",
+    ));
+    state.handle_agent_event(
+        EventMsg::Frontend(FrontendEvent::Widget {
+            capability: "live".into(),
+            item: live_tail,
+        }),
+        Vec::new(),
+    );
+    let now = std::time::Instant::now();
+    assert!(!state.is_transcript_tail_visible("live", "cmd-1", now));
+    assert!(state.next_tail_reveal(now).is_some());
+    assert!(!draw(&mut state).contains("fast stdout line"));
+
+    // Once the reveal delay has elapsed, the live tail becomes visible.
+    let later = now + LIVE_TAIL_REVEAL_DELAY + std::time::Duration::from_millis(1);
+    assert!(state.is_transcript_tail_visible("live", "cmd-1", later));
+    assert!(state.next_tail_reveal(later).is_none());
+
+    // Interactive TranscriptTail widgets (e.g. queued messages) appear immediately.
+    let mut queued = FrontendWidget::new("queued-1", FrontendSlot::TranscriptTail, "queued note");
+    queued.action = Some(mobius::protocol::Op::Interrupt {
+        turn_id: "t1".into(),
+    });
+    state.handle_agent_event(
+        EventMsg::Frontend(FrontendEvent::Widget {
+            capability: "queue".into(),
+            item: Arc::new(queued),
+        }),
+        Vec::new(),
+    );
+    assert!(state.is_transcript_tail_visible("queue", "queued-1", std::time::Instant::now()));
+    let rendered = draw(&mut state);
+    assert!(rendered.contains("queued note"));
+    assert!(!rendered.contains("fast stdout line"));
+
+    // Removing the transient tail clears its reveal timer cleanly.
+    state.handle_agent_event(
+        EventMsg::Frontend(FrontendEvent::RemoveWidget {
+            capability: "live".into(),
+            id: "cmd-1".into(),
+        }),
+        Vec::new(),
+    );
+    assert!(state.next_tail_reveal(std::time::Instant::now()).is_none());
+}

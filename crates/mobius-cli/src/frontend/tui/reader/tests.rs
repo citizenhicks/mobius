@@ -433,7 +433,7 @@ fn generic_tool_arguments_and_results_are_bounded_but_expand_and_copy_in_full() 
     let mut reader = Reader::default();
     let mut viewport = Viewport::default();
     let compact = paint(&mut reader, &state, &mut viewport, 60, 20);
-    assert!(compact.starts_with("▸ write_handoff"));
+    assert!(compact.starts_with("▸ 1 tool call · write_handoff"));
     assert_eq!(reader.rows.len(), 1);
     let copy = reader.cells[0].payload();
     assert!(copy.contains(&"large handoff ".repeat(500)));
@@ -503,7 +503,7 @@ fn folded_runs_report_status_and_open_one_call_without_reordering_the_chat() {
     };
     let closed = paint(&mut reader, &state, &mut viewport, 70, 12);
     assert!(closed.starts_with("▸ 2 tool calls · 1 failed · 1 running · Search"));
-    assert!(closed.contains("▸ Next call"));
+    assert!(closed.contains("▸ 1 tool call · Next call"));
     click(&mut reader, &mut viewport, 0);
     let open = paint(&mut reader, &state, &mut viewport, 70, 12);
     assert!(open.find("▸ failed · Read file").unwrap() < open.find("▸ running · Search").unwrap());
@@ -838,4 +838,56 @@ fn horizontal_selection_crosses_wrapped_rows_and_reset_clears_state() {
     assert!(reader.cache.is_empty());
     assert!(reader.streams.is_empty());
     assert!(reader.status.is_none());
+}
+
+#[test]
+fn single_and_parallel_tool_calls_stay_collapsed_in_same_group_format() {
+    let mut state = TuiState::default();
+    state.push_titled("Read · a.rs", "body a", TranscriptTone::Neutral);
+    state.transcript[0].role = Some(FrontendBlockRole::Tool);
+    state.transcript[0].pending = true;
+
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let one_running = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(one_running.starts_with("▸ 1 tool call · 1 running · Read · a.rs"));
+    assert_eq!(reader.rows.len(), 1);
+
+    // Clicking a collapsed 1-call row opens its details directly in one click.
+    reader.mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut viewport,
+    );
+    let expanded = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(expanded.contains("body a"));
+    assert!(expanded.contains("Hide details"));
+    reader.toggle_latest();
+    assert!(
+        paint(&mut reader, &state, &mut viewport, 72, 10)
+            .starts_with("▸ 1 tool call · 1 running · Read · a.rs")
+    );
+
+    // A second concurrent tool call increments the collapsed group in place.
+    state.push_titled("Read · b.rs", "body b", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::Tool);
+    state.transcript[1].pending = true;
+    let two_running = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(two_running.starts_with("▸ 2 tool calls · 2 running · Read · b.rs"));
+    assert_eq!(reader.rows.len(), 1);
+
+    // When the newer call finishes first, the group names the call that is still running.
+    state.transcript[1].pending = false;
+    let one_left = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(one_left.starts_with("▸ 2 tool calls · 1 running · Read · a.rs"));
+    assert_eq!(reader.rows.len(), 1);
+
+    state.transcript[0].pending = false;
+    let all_done = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(all_done.starts_with("▸ 2 tool calls · Read · b.rs"));
+    assert_eq!(reader.rows.len(), 1);
 }
