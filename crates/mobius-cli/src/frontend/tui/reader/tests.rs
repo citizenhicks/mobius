@@ -891,3 +891,105 @@ fn single_and_parallel_tool_calls_stay_collapsed_in_same_group_format() {
     assert!(all_done.starts_with("▸ 2 tool calls · Read · b.rs"));
     assert_eq!(reader.rows.len(), 1);
 }
+
+#[test]
+fn clicking_wrapped_or_table_links_opens_href_while_dragging_selects_and_copy_keeps_markdown() {
+    let source = "Read [the full research report and experiment results](docs/completion.md#L9)\n\n\
+        | File | Note |\n|---|---|\n| [plan.md](docs/plan.md) | ready |";
+    let mut state = TuiState::default();
+    state.push(source, TranscriptTone::Assistant);
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let screen = paint(&mut reader, &state, &mut viewport, 32, 16);
+    assert!(screen.contains("the full research report"));
+    assert!(!screen.contains("docs/completion.md"));
+
+    // Whole-entry copy keeps raw Markdown with paths intact.
+    assert_eq!(reader.copy().as_deref(), Some(source));
+
+    // Clicking on the wrapped second line of the link opens its target.
+    let wrapped_row = reader
+        .rows
+        .iter()
+        .position(|row| row.line.to_string().contains("experiment"))
+        .expect("wrapped link row");
+    let wrapped_row = u16::try_from(wrapped_row).unwrap();
+    let click = |reader: &mut Reader, viewport: &mut Viewport, col, row| {
+        reader.mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            viewport,
+        );
+        reader.mouse(
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            viewport,
+        )
+    };
+    assert_eq!(
+        click(&mut reader, &mut viewport, 4, wrapped_row),
+        Some(UiAction::OpenLink("docs/completion.md#L9".into()))
+    );
+
+    // Clicking trailing empty whitespace past the link does not open it.
+    assert_eq!(
+        click(&mut reader, &mut viewport, 31, wrapped_row),
+        Some(UiAction::None)
+    );
+
+    // Dragging across link text selects and copies prose rather than opening the link.
+    reader.mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 7,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut viewport,
+    );
+    reader.mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 14,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut viewport,
+    );
+    let dragged = reader.mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 14,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut viewport,
+    );
+    assert!(matches!(dragged, Some(UiAction::CopyTranscript(text)) if text.contains("the full")));
+
+    // Clicking a link inside a Markdown table opens its target too.
+    let table_row = reader
+        .rows
+        .iter()
+        .position(|row| row.line.to_string().contains("plan.md"))
+        .expect("table link row");
+    let table_line = reader.rows[table_row].line.to_string();
+    let col = u16::try_from(table_line.find("plan.md").unwrap() + 2).unwrap();
+    assert_eq!(
+        click(
+            &mut reader,
+            &mut viewport,
+            col,
+            u16::try_from(table_row).unwrap()
+        ),
+        Some(UiAction::OpenLink("docs/plan.md".into()))
+    );
+}

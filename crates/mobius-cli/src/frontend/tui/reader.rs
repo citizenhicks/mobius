@@ -146,9 +146,10 @@ impl CellColumns {
 #[derive(Default)]
 struct StreamLayout {
     cache: markdown::StreamCache,
-    logical: Vec<Line<'static>>,
-    /// Byte length in `Cell::text` and row index in `Cell::rows` before each logical line.
-    line_starts: Vec<(usize, usize)>,
+    logical: Vec<markdown::RenderedLine>,
+    /// Byte length in `Cell::text`, row count in `Cell::rows`, and link count in `Cell::links`
+    /// before each logical line.
+    line_starts: Vec<(usize, usize, usize)>,
 }
 
 struct Cell {
@@ -162,6 +163,7 @@ struct Cell {
     tool: bool,
     width: u16,
     text: String,
+    links: Vec<markdown::LinkSpan>,
     rows: Vec<Arc<Row>>,
 }
 
@@ -206,7 +208,7 @@ impl Cell {
             && entry.title.is_none()
             && entry.detail.is_none()
             && !source.is_empty();
-        let (text, rows) = if streamable {
+        let (text, links, rows) = if streamable {
             build_streaming_markdown(
                 entry,
                 source,
@@ -231,6 +233,7 @@ impl Cell {
             tool,
             width,
             text,
+            links,
             rows,
         }
     }
@@ -351,7 +354,7 @@ fn build_streaming_markdown(
     wrap_width: u16,
     previous: Option<&Cell>,
     stream: &mut StreamLayout,
-) -> (String, Vec<Arc<Row>>) {
+) -> (String, Vec<markdown::LinkSpan>, Vec<Arc<Row>>) {
     let can_reuse = previous.is_some_and(|prev| {
         prev.width == width
             && prev.tone == entry.tone
@@ -366,44 +369,62 @@ fn build_streaming_markdown(
         stream.logical.clear();
         stream.line_starts.clear();
     }
-    let keep = stream.cache.render_logical_into(
+    let keep = stream.cache.render_logical_links_into(
         source,
         base,
         usize::from(wrap_width),
         &mut stream.logical,
     );
-    let (mut text, mut rows, start_line) = if can_reuse
+    let (mut text, mut links, mut rows, start_line) = if can_reuse
         && keep > 0
         && let Some(prev) = previous
     {
         let prefix_bounds = if keep == stream.line_starts.len() {
-            Some((prev.text.len(), prev.rows.len()))
+            Some((prev.text.len(), prev.rows.len(), prev.links.len()))
         } else {
             stream.line_starts.get(keep).copied()
         };
-        if let Some((text_len, row_len)) = prefix_bounds
+        if let Some((text_len, row_len, link_len)) = prefix_bounds
             && let Some(prefix_text) = prev.text.get(..text_len)
             && let Some(prefix_rows) = prev.rows.get(..row_len)
+            && let Some(prefix_links) = prev.links.get(..link_len)
         {
             stream.line_starts.truncate(keep);
             let mut text = String::with_capacity(prefix_text.len().saturating_add(128));
             text.push_str(prefix_text);
+            let links = prefix_links
+                .iter()
+                .map(|link| markdown::LinkSpan {
+                    range: link.range.start..link.range.end,
+                    href: Arc::clone(&link.href),
+                })
+                .collect();
             let rows = prefix_rows.iter().map(Arc::clone).collect();
-            (text, rows, keep)
+            (text, links, rows, keep)
         } else {
             stream.line_starts.clear();
-            (String::new(), Vec::new(), 0)
+            (String::new(), Vec::new(), Vec::new(), 0)
         }
     } else {
         stream.line_starts.clear();
-        (String::new(), Vec::new(), 0)
+        (String::new(), Vec::new(), Vec::new(), 0)
     };
     for (offset_index, line) in stream.logical.iter().skip(start_line).enumerate() {
         let index = start_line + offset_index;
-        stream.line_starts.push((text.len(), rows.len()));
-        append_logical_line(&mut text, &mut rows, line, index, wrap_width, entry.serial);
+        stream
+            .line_starts
+            .push((text.len(), rows.len(), links.len()));
+        append_logical_line(
+            &mut text,
+            &mut links,
+            &mut rows,
+            line,
+            index,
+            wrap_width,
+            entry.serial,
+        );
     }
-    (text, rows)
+    (text, links, rows)
 }
 
 fn build_static_content(
@@ -412,8 +433,12 @@ fn build_static_content(
     base: ratatui::style::Style,
     tool: bool,
     wrap_width: u16,
-) -> (String, Vec<Arc<Row>>) {
+) -> (String, Vec<markdown::LinkSpan>, Vec<Arc<Row>>) {
     let mut logical = Vec::new();
+    let plain = |line: Line<'static>| markdown::RenderedLine {
+        line,
+        links: Vec::new(),
+    };
     if let Some(title) = &entry.title {
         let title_style =
             if tool && !matches!(entry.tone, TranscriptTone::Error | TranscriptTone::Warning) {
@@ -421,20 +446,27 @@ fn build_static_content(
             } else {
                 base.add_modifier(Modifier::BOLD)
             };
-        logical.push(Line::styled(title.as_str().to_owned(), title_style));
+        logical.push(plain(Line::styled(title.as_str().to_owned(), title_style)));
     }
     if let Some(detail) = &entry.detail {
         let style = current().style(Role::Code);
         logical.extend(
             detail
                 .split('\n')
-                .map(|s| Line::styled(s.to_owned(), style)),
+                .map(|s| plain(Line::styled(s.to_owned(), style))),
         );
     }
     if !source.is_empty() {
         if entry.format == FrontendBlockFormat::UnifiedDiff {
-            if !super::view::push_unified_diff(&mut logical, source, usize::from(wrap_width)) {
-                logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
+            let mut diff_lines = Vec::new();
+            if super::view::push_unified_diff(&mut diff_lines, source, usize::from(wrap_width)) {
+                logical.extend(diff_lines.into_iter().map(plain));
+            } else {
+                logical.extend(
+                    source
+                        .split('\n')
+                        .map(|s| plain(Line::styled(s.to_owned(), base))),
+                );
             }
         } else if !tool
             && matches!(
@@ -442,23 +474,41 @@ fn build_static_content(
                 TranscriptTone::Assistant | TranscriptTone::Reasoning
             )
         {
-            logical.extend(markdown::logical(source, base, usize::from(wrap_width)));
+            logical.extend(markdown::logical_with_links(
+                source,
+                base,
+                usize::from(wrap_width),
+            ));
         } else {
-            logical.extend(source.split('\n').map(|s| Line::styled(s.to_owned(), base)));
+            logical.extend(
+                source
+                    .split('\n')
+                    .map(|s| plain(Line::styled(s.to_owned(), base))),
+            );
         }
     }
     let mut text = String::new();
+    let mut links = Vec::new();
     let mut rows = Vec::new();
     for (index, line) in logical.iter().enumerate() {
-        append_logical_line(&mut text, &mut rows, line, index, wrap_width, entry.serial);
+        append_logical_line(
+            &mut text,
+            &mut links,
+            &mut rows,
+            line,
+            index,
+            wrap_width,
+            entry.serial,
+        );
     }
-    (text, rows)
+    (text, links, rows)
 }
 
 fn append_logical_line(
     cell_text: &mut String,
+    cell_links: &mut Vec<markdown::LinkSpan>,
     cell_rows: &mut Vec<Arc<Row>>,
-    line: &Line<'_>,
+    rendered: &markdown::RenderedLine,
     index: usize,
     wrap_width: u16,
     entry_id: u64,
@@ -467,26 +517,38 @@ fn append_logical_line(
         cell_text.push('\n');
     }
     let start = cell_text.len();
+    let line = &rendered.line;
     // Code fences have a visual gutter; it is not part of the code being copied.
-    let stripped = line
+    let stripped_bytes = line
         .spans
         .first()
-        .is_some_and(|span| span.content == "│ ")
-        .then(|| {
-            let mut stripped = Line::from(
-                line.spans
-                    .iter()
-                    .skip(1)
-                    .map(|span| Span::styled(span.content.as_ref(), span.style))
-                    .collect::<Vec<_>>(),
-            )
-            .style(line.style);
-            stripped.alignment = line.alignment;
-            stripped
-        });
+        .filter(|span| span.content == "│ ")
+        .map_or(0, |span| span.content.len());
+    let stripped = (stripped_bytes > 0).then(|| {
+        let mut stripped = Line::from(
+            line.spans
+                .iter()
+                .skip(1)
+                .map(|span| Span::styled(span.content.as_ref(), span.style))
+                .collect::<Vec<_>>(),
+        )
+        .style(line.style);
+        stripped.alignment = line.alignment;
+        stripped
+    });
     let line = stripped.as_ref().unwrap_or(line);
     for span in &line.spans {
         cell_text.push_str(span.content.as_ref());
+    }
+    for link in &rendered.links {
+        let rel_start = link.range.start.saturating_sub(stripped_bytes);
+        let rel_end = link.range.end.saturating_sub(stripped_bytes);
+        if rel_start < rel_end {
+            cell_links.push(markdown::LinkSpan {
+                range: start.saturating_add(rel_start)..start.saturating_add(rel_end),
+                href: Arc::clone(&link.href),
+            });
+        }
     }
     cell_rows.extend(wrap(line, wrap_width, entry_id, start));
 }
@@ -587,6 +649,7 @@ pub(super) struct Reader {
     listed_calls: BTreeSet<u64>,
     selection: Option<Selection>,
     drag_origin: Option<(Anchor, Anchor)>,
+    pressed_link: Option<Arc<str>>,
     rows: Vec<Arc<Row>>,
     area: Rect,
     scroll: usize,
@@ -608,6 +671,7 @@ impl Reader {
 
     pub(super) fn clear_selection(&mut self) -> bool {
         self.drag_origin = None;
+        self.pressed_link = None;
         let had_selection = self.selection.take().is_some();
         if had_selection {
             self.status = None;
@@ -794,6 +858,11 @@ impl Reader {
         self.status = Some(message);
     }
 
+    #[cfg(test)]
+    pub(super) fn status_text(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
     fn cell(&self, id: u64) -> Option<&Arc<Cell>> {
         self.cell_index
             .get(&id)
@@ -931,6 +1000,30 @@ impl Reader {
         }
     }
 
+    fn link_at(&self, column: u16, row: u16) -> Option<Arc<str>> {
+        if !self.area.contains((column, row).into()) {
+            return None;
+        }
+        let y = usize::from(row.saturating_sub(self.area.y));
+        let row_item = self.rows.get(self.scroll.saturating_add(y))?;
+        if row_item.kind != RowKind::Text || row_item.entry == 0 {
+            return None;
+        }
+        let cell = self.cell(row_item.entry)?;
+        if cell.links.is_empty() {
+            return None;
+        }
+        let columns = CellColumns::new(cell.tone, self.area.width);
+        let x = column
+            .saturating_sub(self.area.x)
+            .checked_sub(columns.inset + columns.marker)?;
+        let (_, range) = row_item.hits.iter().find(|(right, _)| x < *right)?;
+        cell.links
+            .iter()
+            .find(|link| link.range.contains(&range.start))
+            .map(|link| Arc::clone(&link.href))
+    }
+
     pub(super) fn mouse(&mut self, mouse: MouseEvent, viewport: &mut Viewport) -> Option<UiAction> {
         if !self.area.contains((mouse.column, mouse.row).into())
             && !self.selection.as_ref().is_some_and(|s| s.dragging)
@@ -939,6 +1032,7 @@ impl Reader {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.pressed_link = None;
                 let y = usize::from(mouse.row.saturating_sub(self.area.y));
                 if let Some(row) = self.rows.get(self.scroll.saturating_add(y)) {
                     if let RowKind::Disclosure(disclosure) = row.kind {
@@ -949,6 +1043,7 @@ impl Reader {
                         self.focused = Some(row.entry);
                     }
                 }
+                self.pressed_link = self.link_at(mouse.column, mouse.row);
                 let at = self.at(mouse.column, mouse.row, false)?;
                 self.drag_origin = Some((at, self.at(mouse.column, mouse.row, true)?));
                 self.selection = Some(Selection {
@@ -967,8 +1062,12 @@ impl Reader {
                     viewport.scroll_down(1);
                 }
                 self.extend_drag(mouse.column, mouse.row);
+                if self.has_selection() {
+                    self.pressed_link = None;
+                }
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                let pressed_link = self.pressed_link.take();
                 if self.has_selection() {
                     self.extend_drag(mouse.column, mouse.row);
                 }
@@ -978,6 +1077,11 @@ impl Reader {
                 self.drag_origin = None;
                 if self.selection.as_ref().is_some_and(|s| s.start == s.end) {
                     self.selection = None;
+                    if let Some(href) = pressed_link
+                        && self.link_at(mouse.column, mouse.row).as_deref() == Some(href.as_ref())
+                    {
+                        return Some(UiAction::OpenLink(href));
+                    }
                 }
                 return Some(
                     self.copy_selection()

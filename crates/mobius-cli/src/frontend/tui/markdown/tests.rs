@@ -155,3 +155,72 @@ fn streaming_cache_logical_mode_matches_full_logical_render() {
         assert_eq!(lines, logical(source, style, 14));
     }
 }
+
+#[test]
+fn links_render_clean_labels_record_spans_in_prose_and_tables_and_stream_identically() {
+    let source = "Read [the full report](docs/completion.md#L12) and [`reader.rs`](src/reader.rs).\n\n\
+        Ignore [local anchor](#section) and [unsafe](javascript:alert(1)).\n\n\
+        | Item | File |\n|---|---|\n| Report | [completion](docs/completion.md) |\n\n\
+        Reference [later][ref].\n\n[ref]: https://example.com/guide\n";
+
+    let rendered = logical_with_links(source, Style::default(), 64);
+    let rendered_text: String = rendered
+        .iter()
+        .map(|entry| {
+            entry
+                .line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered_text.contains("Read the full report and reader.rs."));
+    assert!(!rendered_text.contains("(docs/completion.md#L12)"));
+    assert!(!rendered_text.contains("(src/reader.rs)"));
+    assert!(!rendered_text.contains("(https://example.com/guide)"));
+
+    let collected_links: Vec<(String, String)> = rendered
+        .iter()
+        .flat_map(|entry| {
+            let full: String = entry
+                .line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            entry
+                .links
+                .iter()
+                .map(move |link| {
+                    let label = full.get(link.range.clone()).unwrap_or_default().to_owned();
+                    (label, link.href.as_ref().to_owned())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        collected_links,
+        vec![
+            ("the full report".into(), "docs/completion.md#L12".into()),
+            ("reader.rs".into(), "src/reader.rs".into()),
+            ("completion".into(), "docs/completion.md".into()),
+            ("later".into(), "https://example.com/guide".into()),
+        ]
+    );
+
+    let mut cache = StreamCache::default();
+    let mut streamed = Vec::new();
+    for end in 1..=source.len() {
+        if let Some(prefix) = source.get(..end) {
+            cache.render_logical_links_into(prefix, Style::default(), 64, &mut streamed);
+            assert_eq!(
+                streamed,
+                logical_with_links(prefix, Style::default(), 64),
+                "{prefix:?}"
+            );
+        }
+    }
+}

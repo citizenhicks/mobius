@@ -113,3 +113,142 @@ fn help_command_opens_dismissible_overlay_without_touching_transcript() {
     assert!(!closed_screen.contains("Help & commands"));
     assert!(closed_screen.contains("Esc tasks centre · /resume chats · /help"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn split_editor_pane_routes_focus_keys_mouse_and_narrow_fallback() {
+    use super::super::editor_pane::{EditorEvent, EditorPane, EditorSource, OpenEditorRequest};
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("notes.md");
+    std::fs::write(&file, "split-pane-file-content\n").expect("write");
+
+    let mut state = state();
+    state.push("See [notes](notes.md)", TranscriptTone::Assistant);
+    let mut pane = EditorPane::spawn_for_test(
+        "/bin/sh",
+        &[
+            "-c",
+            "cat \"$1\"; read -r _line",
+            "sh",
+            file.to_str().expect("utf8"),
+        ],
+        OpenEditorRequest {
+            source: EditorSource::Local {
+                file_path: file.clone(),
+                working_dir: Some(dir.path().to_path_buf()),
+                subtitle: "notes.md".into(),
+            },
+            title: "notes.md".into(),
+            line: None,
+            column: None,
+            initial_size: (14, 48),
+        },
+    )
+    .expect("spawn editor");
+
+    // Wait for initial file output from PTY.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, pane.next_event())
+            .await
+            .expect("editor output timeout")
+        {
+            Some(EditorEvent::Output(bytes)) => {
+                pane.process_output(&bytes);
+                let mut check = Terminal::new(TestBackend::new(48, 14)).expect("term");
+                check
+                    .draw(|frame| pane.render(frame, frame.area()))
+                    .unwrap();
+                if check
+                    .backend()
+                    .to_string()
+                    .contains("split-pane-file-content")
+                {
+                    break;
+                }
+            }
+            other => panic!("unexpected editor event before output: {other:?}"),
+        }
+    }
+
+    state.editor = Some(pane);
+    let catalog = default_catalog();
+
+    // Wide terminal: chat on left, editor on right.
+    let mut wide = Terminal::new(TestBackend::new(100, 20)).expect("wide");
+    wide.draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("draw wide");
+    let wide_screen = wide.backend().to_string();
+    assert!(wide_screen.contains("See notes"));
+    assert!(wide_screen.contains("notes.md"));
+    assert!(wide_screen.contains("split-pane-file-content"));
+
+    // While editor is focused, typing goes to editor, not composer.
+    state.handle_key(
+        KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+        &catalog,
+    );
+    assert!(state.composer.text.is_empty());
+
+    // Ctrl+] switches focus to chat; typing now enters the composer.
+    state.handle_key(
+        KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL),
+        &catalog,
+    );
+    assert!(!state.editor_focused());
+    state.handle_key(
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &catalog,
+    );
+    assert_eq!(state.composer.text, "h");
+
+    // Narrow terminal shows chat when unfocused and editor fullscreen when focused.
+    let mut narrow = Terminal::new(TestBackend::new(60, 16)).expect("narrow");
+    narrow
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("draw narrow chat");
+    let narrow_chat = narrow.backend().to_string();
+    assert!(narrow_chat.contains("See notes"));
+    assert!(narrow_chat.contains("Ctrl+] editor"));
+
+    state.handle_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE), &catalog);
+    assert!(state.editor_focused());
+    narrow
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("draw narrow editor");
+    let narrow_editor = narrow.backend().to_string();
+    assert!(narrow_editor.contains("split-pane-file-content"));
+    assert!(!narrow_editor.contains("See notes"));
+
+    // Wide again: clicking left pane focuses chat; clicking × closes editor.
+    wide.draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("redraw wide");
+    let (changed, action) = state.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(changed);
+    assert_eq!(action, UiAction::None);
+    assert!(!state.editor_focused());
+
+    // Find the × button column on row 0 and click it.
+    let row0: String = (0..100)
+        .map(|x| wide.backend().buffer()[(x, 0)].symbol())
+        .collect();
+    let close_col =
+        u16::try_from(row0.chars().position(|c| c == '×').expect("close glyph")).unwrap();
+    let (changed, action) = state.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: close_col,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(changed);
+    assert_eq!(action, UiAction::CloseEditor);
+}

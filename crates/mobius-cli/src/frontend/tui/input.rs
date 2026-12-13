@@ -1,7 +1,8 @@
 use ratatui::crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use super::editor_pane::{EditorMouseOutcome, is_focus_toggle_key};
 use super::references::{ReferenceToken, active_reference_token, replace_reference_token};
 use super::tasks_centre::TasksAction;
 use super::view::widget_status;
@@ -32,10 +33,33 @@ impl TuiState {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return UiAction::None;
         }
+        if let Some(action) = self.handle_editor_key(key) {
+            return action;
+        }
         if let Some(action) = self.handle_reader_key(key) {
             return action;
         }
         self.handle_composer_key(key, catalog)
+    }
+
+    fn handle_editor_key(&mut self, key: KeyEvent) -> Option<UiAction> {
+        if self.picker.is_some()
+            || self.capability_overlay.is_some()
+            || self.preview.is_some()
+            || self.tasks_centre.open
+        {
+            return None;
+        }
+        let editor = self.editor.as_mut()?;
+        if is_focus_toggle_key(key) {
+            editor.focused = !editor.focused;
+            return Some(UiAction::None);
+        }
+        if editor.focused {
+            editor.handle_key(key);
+            return Some(UiAction::None);
+        }
+        None
     }
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Option<UiAction> {
@@ -589,6 +613,27 @@ impl TuiState {
         {
             return (browser.handle_mouse(mouse), UiAction::None);
         }
+        let mut focus_changed = false;
+        if self.preview.is_none()
+            && let Some(editor) = self.editor.as_mut()
+        {
+            match editor.handle_mouse(mouse) {
+                EditorMouseOutcome::Close => return (true, UiAction::CloseEditor),
+                EditorMouseOutcome::Handled => return (true, UiAction::None),
+                EditorMouseOutcome::Outside => {
+                    if matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(
+                            MouseButton::Left | MouseButton::Right | MouseButton::Middle
+                        )
+                    ) && editor.focused
+                    {
+                        editor.focused = false;
+                        focus_changed = true;
+                    }
+                }
+            }
+        }
         let scrolling_chat = self.preview.is_none();
         if scrolling_chat
             && let Some(action) = self.reader.mouse(mouse, &mut self.transcript_viewport)
@@ -607,7 +652,7 @@ impl TuiState {
             MouseEventKind::ScrollDown => viewport.scroll_down(SCROLL_ROWS),
             _ => {}
         }
-        let changed = viewport.effective_scroll() != before;
+        let changed = focus_changed || viewport.effective_scroll() != before;
         let action = if scrolling_chat
             && matches!(mouse.kind, MouseEventKind::ScrollUp)
             && viewport.effective_scroll() == 0
