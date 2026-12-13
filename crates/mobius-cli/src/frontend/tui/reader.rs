@@ -1080,10 +1080,26 @@ impl Reader {
     fn build_rows(&mut self, tail: Vec<Line<'static>>) {
         self.rows.clear();
         for run in transcript_runs(&self.cells) {
-            if let [first, .., last] = run {
+            if let [first, ..] = run
+                && first.tool
+            {
                 let open = self.run_open(run);
-                self.rows
-                    .push(group_heading(run, first.id, last.tool_label(), open));
+                if run.len() == 1 && open {
+                    first.append_rows(&mut self.rows, self.area, true);
+                    continue;
+                }
+                let latest = run
+                    .iter()
+                    .rev()
+                    .find(|cell| cell.pending)
+                    .or_else(|| run.last())
+                    .map_or("", |cell| cell.tool_label());
+                let disclosure = if run.len() == 1 {
+                    Disclosure::Entry(first.id)
+                } else {
+                    Disclosure::Group(first.id)
+                };
+                self.rows.push(group_heading(run, disclosure, latest, open));
                 if !open {
                     continue;
                 }
@@ -1265,7 +1281,7 @@ fn padding_row(entry: u64, offset: usize) -> Arc<Row> {
     })
 }
 
-fn group_heading(run: &[Arc<Cell>], id: u64, latest: &str, open: bool) -> Arc<Row> {
+fn group_heading(run: &[Arc<Cell>], disclosure: Disclosure, latest: &str, open: bool) -> Arc<Row> {
     let theme = current();
     let (failures, warnings, pending) =
         run.iter()
@@ -1277,9 +1293,14 @@ fn group_heading(run: &[Arc<Cell>], id: u64, latest: &str, open: bool) -> Arc<Ro
                 )
             });
     let arrow = if open { "▾ " } else { "▸ " };
+    let count_label = if run.len() == 1 {
+        "1 tool call".to_owned()
+    } else {
+        format!("{} tool calls", run.len())
+    };
     let mut spans = vec![
         Span::styled(arrow, theme.style(Role::AccentStrong)),
-        Span::styled(format!("{} tool calls", run.len()), theme.style(Role::Info)),
+        Span::styled(count_label, theme.style(Role::Info)),
     ];
     if failures > 0 {
         spans.push(Span::styled(
@@ -1304,7 +1325,7 @@ fn group_heading(run: &[Arc<Cell>], id: u64, latest: &str, open: bool) -> Arc<Ro
         format!(" · {latest}"),
         theme.style(Role::Neutral),
     ));
-    disclosure_row(Disclosure::Group(id), Line::from(spans))
+    disclosure_row(disclosure, Line::from(spans))
 }
 
 fn push_highlighted_spans<'a>(

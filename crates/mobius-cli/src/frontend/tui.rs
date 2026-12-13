@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 use tempfile::TempPath;
@@ -37,8 +37,9 @@ use super::terminal::{
 use mobius::protocol::EventMsg;
 use mobius::protocol::{
     ActiveMessageDelivery, ExecApprovalRequestEvent, FrontendBlock, FrontendBlockFormat,
-    FrontendBlockRole, FrontendBlockState, FrontendBlockUpdate, FrontendPickerOption, FrontendTone,
-    ModelInfo, Op, RenderedBlock, SessionFileReference, SessionResumeRequestedEvent,
+    FrontendBlockRole, FrontendBlockState, FrontendBlockUpdate, FrontendPickerOption, FrontendSlot,
+    FrontendTone, FrontendWidget, ModelInfo, Op, RenderedBlock, SessionFileReference,
+    SessionResumeRequestedEvent,
 };
 use mobius_gateway::wire::BlockDelta;
 
@@ -48,6 +49,8 @@ const MAX_TOOL_DETAIL_LINES: usize = 3;
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_TRANSCRIPT_ENTRIES: usize = 512;
 const BACKGROUND_COMMAND_LABEL: &str = "Background command";
+/// Hold transient live-output tail widgets briefly so fast tool commands never flash and jump.
+const LIVE_TAIL_REVEAL_DELAY: Duration = Duration::from_millis(350);
 
 fn attachment_label(file: &SessionFileReference) -> String {
     format!("[file] {} · {} bytes", file.name, file.size)
@@ -389,11 +392,23 @@ struct InputDraft {
     attachments: Vec<SessionFileReference>,
 }
 
+struct LiveTailReveal {
+    capability: Arc<str>,
+    id: Arc<str>,
+    at: Instant,
+}
+
+fn is_transient_tail(item: &FrontendWidget) -> bool {
+    item.slot == FrontendSlot::TranscriptTail && item.action.is_none()
+}
+
 #[derive(Default)]
 struct TuiState {
     reader: reader::Reader,
     clipboard_copy: Option<clipboard::CopyResult>,
     widgets: KeyedWidgets,
+    /// Earliest reveal instant for transient live-output `TranscriptTail` widgets.
+    tail_visible_at: Vec<LiveTailReveal>,
     transcript: VecDeque<TranscriptEntry>,
     transcript_viewport: Viewport,
     reasoning_title: Option<String>,
@@ -481,13 +496,61 @@ impl TuiState {
         self.transcript.is_empty()
             && self.approval().is_none()
             && self.inline_question().is_none()
-            && !self
-                .widgets
-                .iter()
-                .any(|(_, item)| item.slot == mobius::protocol::FrontendSlot::TranscriptTail)
+            && self
+                .visible_transcript_tails(Instant::now())
+                .next()
+                .is_none()
             && self.picker.is_none()
             && self.preview.is_none()
             && self.capability_overlay.is_none()
+    }
+
+    fn note_live_tail(&mut self, capability: &Arc<str>, item: &FrontendWidget, now: Instant) {
+        if !is_transient_tail(item)
+            || self
+                .tail_visible_at
+                .iter()
+                .any(|entry| entry.capability == *capability && entry.id == item.id)
+        {
+            return;
+        }
+        self.tail_visible_at.push(LiveTailReveal {
+            capability: Arc::clone(capability),
+            id: Arc::clone(&item.id),
+            at: now + LIVE_TAIL_REVEAL_DELAY,
+        });
+    }
+
+    fn prune_live_tails(&mut self) {
+        self.tail_visible_at.retain(|entry| {
+            self.widgets.iter().any(|(owner, item)| {
+                *owner == entry.capability && item.id == entry.id && is_transient_tail(item)
+            })
+        });
+    }
+
+    fn visible_transcript_tails(
+        &self,
+        now: Instant,
+    ) -> impl Iterator<Item = &(Arc<str>, Arc<FrontendWidget>)> {
+        self.widgets.iter().filter(move |(capability, item)| {
+            item.slot == FrontendSlot::TranscriptTail
+                && self.is_transcript_tail_visible(capability, &item.id, now)
+        })
+    }
+
+    fn is_transcript_tail_visible(&self, capability: &str, id: &str, now: Instant) -> bool {
+        self.tail_visible_at
+            .iter()
+            .find(|entry| &*entry.capability == capability && &*entry.id == id)
+            .is_none_or(|entry| now >= entry.at)
+    }
+
+    fn next_tail_reveal(&self, now: Instant) -> Option<Instant> {
+        self.tail_visible_at
+            .iter()
+            .filter_map(|entry| (entry.at > now).then_some(entry.at))
+            .min()
     }
 
     /// Whether any animated indicator is on screen: a working turn, reconnect, running task
