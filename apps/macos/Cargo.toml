@@ -21,7 +21,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWo
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL", "NSData", "NSDictionary"] }
 anyhow = "1"
 gpui.workspace = true
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", features = ["runtime_shaders", "font-kit"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", features = ["font-kit"] }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "system-proxy", "rustls-no-provider", "socks", "stream"] }
 tempfile.workspace = true
 mime_guess = "2"
