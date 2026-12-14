@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pulldown_cmark::{
     Alignment, BrokenLink, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -34,7 +35,8 @@ fn options() -> Options {
 }
 
 pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
-    render_with_mode(source, base, width, true, false)
+    render_with_mode(source, base, width, true, None)
+        .0
         .into_iter()
         .map(|rendered| rendered.line)
         .collect()
@@ -43,7 +45,7 @@ pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Ve
 /// Logical lines for the reader: table layout uses the viewport width, prose soft wraps
 /// are left to the reader, and clickable link spans retain byte offsets into each line.
 pub(super) fn logical_with_links(source: &str, base: Style, width: usize) -> Vec<RenderedLine> {
-    render_with_mode(source, base, width, false, false)
+    render_with_mode(source, base, width, false, None).0
 }
 
 #[cfg(test)]
@@ -54,20 +56,44 @@ pub(super) fn logical(source: &str, base: Style, width: usize) -> Vec<Line<'stat
         .collect()
 }
 
+fn next_fence_owner() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy)]
+struct FenceReuse {
+    owner: u64,
+    /// `Some(has_lines)` enables incremental highlighting; `has_lines` tells whether at least
+    /// one complete code line is already rendered in `previous`.
+    reuse_has_lines: Option<bool>,
+}
+
+struct FenceOutput {
+    /// Start index in `Writer::lines` for the active fence's completed lines.
+    start: usize,
+    /// Exclusive end index in `Writer::lines` for the newly rendered completed lines.
+    completed_end: usize,
+    /// Total `Writer::lines` immediately after the fence (including any trailing partial line).
+    end_after_partial: usize,
+    incremental: bool,
+    closed_by_following: bool,
+}
+
 fn render_with_mode(
     source: &str,
     base: Style,
     width: usize,
     soft_wrap: bool,
-    streaming: bool,
-) -> Vec<RenderedLine> {
+    stream_fence: Option<FenceReuse>,
+) -> (Vec<RenderedLine>, Option<FenceOutput>) {
     let mut writer = Writer::new(base, width);
-    writer.streaming = streaming;
+    writer.stream_fence = stream_fence;
     writer.soft_wrap = soft_wrap;
     for event in Parser::new_ext(source, options()) {
         writer.event(event);
     }
-    writer.finish()
+    writer.finish_with_fence()
 }
 
 /// Optional leading prefix applied to rendered markdown lines (`first` on line 0, `rest` after).
@@ -91,11 +117,20 @@ pub(super) struct StreamCache {
     prefix_lines: usize,
     prefix_has_unresolved_ref: bool,
     prefix_has_html: bool,
+    fence_owner: u64,
+    fence_range: Option<Range<usize>>,
 }
 
 impl StreamCache {
     pub(super) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    fn fence_owner(&mut self) -> u64 {
+        if self.fence_owner == 0 {
+            self.fence_owner = next_fence_owner();
+        }
+        self.fence_owner
     }
 
     #[cfg(test)]
@@ -177,12 +212,25 @@ impl StreamCache {
                 self.prefix_lines = 0;
                 self.prefix_has_unresolved_ref = false;
                 self.prefix_has_html = false;
+                self.fence_range = None;
                 target.clear();
-                append_prefixed(
-                    target,
-                    render_with_mode(source, base, width, soft_wrap, false),
-                    prefix,
+                let (rendered, fence) = render_with_mode(
+                    source,
+                    base,
+                    width,
+                    soft_wrap,
+                    Some(FenceReuse {
+                        owner: self.fence_owner(),
+                        reuse_has_lines: None,
+                    }),
                 );
+                let still_tail = fence.as_ref().is_some_and(|output| {
+                    rendered.len() == output.end_after_partial && !output.closed_by_following
+                });
+                append_prefixed(target, rendered, prefix);
+                if still_tail && let Some(output) = fence {
+                    self.fence_range = Some(output.start..output.completed_end);
+                }
                 0
             }
             Some(tail) => {
@@ -190,6 +238,7 @@ impl StreamCache {
                 let previous = target.split_off(keep);
                 let (finished, remaining) = tail.split_at_checked(split).unwrap_or(("", tail));
                 if !finished.is_empty() {
+                    self.fence_range = None;
                     let (rendered, unresolved_ref, has_html) =
                         render_prefix_chunk(finished, base, width, soft_wrap);
                     append_prefixed(target, rendered, prefix);
@@ -198,11 +247,76 @@ impl StreamCache {
                     self.prefix_has_unresolved_ref |= unresolved_ref;
                     self.prefix_has_html |= has_html;
                 }
-                append_prefixed(
-                    target,
-                    render_with_mode(remaining, base, width, soft_wrap, true),
-                    prefix,
+                let prev_fence = self.fence_range.take().filter(|range| {
+                    finished.is_empty() && range.start >= keep && range.end <= keep + previous.len()
+                });
+                let owner = self.fence_owner();
+                let (rendered, fence) = render_with_mode(
+                    remaining,
+                    base,
+                    width,
+                    soft_wrap,
+                    Some(FenceReuse {
+                        owner,
+                        reuse_has_lines: prev_fence.as_ref().map(|range| !range.is_empty()),
+                    }),
                 );
+                let still_tail = fence.as_ref().is_some_and(|output| {
+                    rendered.len() == output.end_after_partial && !output.closed_by_following
+                });
+                if let (Some(prev_range), Some(output)) = (prev_fence, fence.as_ref())
+                    && output.incremental
+                {
+                    let rel_start = prev_range.start - keep;
+                    let rel_end = prev_range.end - keep;
+                    let has_output = !rendered.is_empty() || rel_start < rel_end;
+                    let mut before = Vec::with_capacity(rel_start);
+                    if !target.is_empty() && has_output {
+                        before.push(blank_prefixed(prefix).into());
+                    }
+                    let mut rendered_iter = rendered.into_iter();
+                    for line in rendered_iter.by_ref().take(output.start) {
+                        let is_first = target.is_empty() && before.is_empty();
+                        before.push(apply_prefix(line, prefix, is_first).into());
+                    }
+                    if previous.get(..rel_start) == Some(before.as_slice()) {
+                        let mut prev_iter = previous.into_iter();
+                        target.extend(prev_iter.by_ref().take(rel_end));
+                        let added_completed = output.completed_end.saturating_sub(output.start);
+                        for line in rendered_iter.by_ref().take(added_completed) {
+                            let is_first = target.is_empty();
+                            target.push(apply_prefix(line, prefix, is_first).into());
+                        }
+                        let new_fence_end = target.len();
+                        for line in rendered_iter {
+                            let is_first = target.is_empty();
+                            target.push(apply_prefix(line, prefix, is_first).into());
+                        }
+                        if still_tail {
+                            self.fence_range = Some(prev_range.start..new_fence_end);
+                        }
+                        self.source_bytes = source.len();
+                        return keep
+                            + rel_end
+                            + target
+                                .iter()
+                                .skip(keep + rel_end)
+                                .zip(prev_iter)
+                                .take_while(|(a, b)| *a == b)
+                                .count();
+                    }
+                    let (full, _) = render_with_mode(remaining, base, width, soft_wrap, None);
+                    append_prefixed(target, full, prefix);
+                } else {
+                    let before_append = target.len();
+                    let had_blank = !target.is_empty() && !rendered.is_empty();
+                    append_prefixed(target, rendered, prefix);
+                    if still_tail && let Some(output) = fence {
+                        let offset = before_append + usize::from(had_blank);
+                        self.fence_range =
+                            Some((offset + output.start)..(offset + output.completed_end));
+                    }
+                }
                 // Container layout and reference resolution may change any tail line.
                 keep + target
                     .iter()
@@ -223,6 +337,39 @@ impl From<RenderedLine> for Line<'static> {
     }
 }
 
+fn blank_prefixed(prefix: Option<LinePrefix>) -> RenderedLine {
+    let mut blank = Line::default();
+    if let Some(prefix) = prefix {
+        blank
+            .spans
+            .insert(0, Span::styled(prefix.rest, prefix.style));
+    }
+    RenderedLine {
+        line: blank,
+        links: Vec::new(),
+    }
+}
+
+fn apply_prefix(
+    mut rendered: RenderedLine,
+    prefix: Option<LinePrefix>,
+    first: bool,
+) -> RenderedLine {
+    if let Some(prefix) = prefix {
+        let marker = if first { prefix.first } else { prefix.rest };
+        rendered
+            .line
+            .spans
+            .insert(0, Span::styled(marker, prefix.style));
+        let shift = marker.len();
+        for link in &mut rendered.links {
+            link.range.start = link.range.start.saturating_add(shift);
+            link.range.end = link.range.end.saturating_add(shift);
+        }
+    }
+    rendered
+}
+
 fn append_prefixed<S: From<RenderedLine> + PartialEq>(
     target: &mut Vec<S>,
     lines: Vec<RenderedLine>,
@@ -232,38 +379,11 @@ fn append_prefixed<S: From<RenderedLine> + PartialEq>(
         return;
     }
     if !target.is_empty() {
-        let mut blank = Line::default();
-        if let Some(prefix) = prefix {
-            blank
-                .spans
-                .insert(0, Span::styled(prefix.rest, prefix.style));
-        }
-        target.push(
-            RenderedLine {
-                line: blank,
-                links: Vec::new(),
-            }
-            .into(),
-        );
+        target.push(blank_prefixed(prefix).into());
     }
-    for mut rendered in lines {
-        if let Some(prefix) = prefix {
-            let marker = if target.is_empty() {
-                prefix.first
-            } else {
-                prefix.rest
-            };
-            rendered
-                .line
-                .spans
-                .insert(0, Span::styled(marker, prefix.style));
-            let shift = marker.len();
-            for link in &mut rendered.links {
-                link.range.start = link.range.start.saturating_add(shift);
-                link.range.end = link.range.end.saturating_add(shift);
-            }
-        }
-        target.push(rendered.into());
+    for rendered in lines {
+        let first = target.is_empty();
+        target.push(apply_prefix(rendered, prefix, first).into());
     }
 }
 
@@ -356,7 +476,8 @@ struct ActiveLink {
 }
 
 struct Writer {
-    streaming: bool,
+    stream_fence: Option<FenceReuse>,
+    fence_output: Option<FenceOutput>,
     soft_wrap: bool,
     base: Style,
     width: usize,
@@ -379,7 +500,8 @@ struct Writer {
 impl Writer {
     fn new(base: Style, width: usize) -> Self {
         Self {
-            streaming: false,
+            stream_fence: None,
+            fence_output: None,
             soft_wrap: true,
             base,
             width: width.max(1),
@@ -400,7 +522,11 @@ impl Writer {
         }
     }
 
-    fn finish(mut self) -> Vec<RenderedLine> {
+    fn finish(self) -> Vec<RenderedLine> {
+        self.finish_with_fence().0
+    }
+
+    fn finish_with_fence(mut self) -> (Vec<RenderedLine>, Option<FenceOutput>) {
         self.flush();
         while self
             .lines
@@ -409,7 +535,7 @@ impl Writer {
         {
             self.lines.pop();
         }
-        self.lines
+        (self.lines, self.fence_output)
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -768,24 +894,59 @@ impl Writer {
         }
     }
 
+    fn push_code_spans(&mut self, spans: Vec<Span<'static>>) {
+        self.ensure_line();
+        if let Some(line) = self.current.as_mut() {
+            line.spans.extend(spans);
+        }
+        self.flush();
+    }
+
     fn end_code_block(&mut self) {
         let code = std::mem::take(&mut self.code_buffer);
-        let lines = if self.streaming {
-            super::highlight::streaming_lines(&code, &self.code_language)
-        } else {
-            super::highlight::lines(&code, &self.code_language)
+        if let Some(fence) = self.stream_fence.take()
+            && let Some(streamed) = super::highlight::streaming_lines(
+                fence.owner,
+                &code,
+                &self.code_language,
+                fence.reuse_has_lines.is_some(),
+            )
+        {
+            let start = self.lines.len();
+            if streamed.incremental
+                && fence.reuse_has_lines == Some(true)
+                && let Some(item) = self.items.last_mut()
+            {
+                item.first_line = false;
+            }
+            for spans in streamed.completed {
+                self.push_code_spans(spans);
+            }
+            let completed_end = self.lines.len();
+            if let Some(spans) = streamed.partial {
+                self.push_code_spans(spans);
+            }
+            self.fence_output = Some(FenceOutput {
+                start,
+                completed_end,
+                end_after_partial: self.lines.len(),
+                incremental: streamed.incremental,
+                closed_by_following: false,
+            });
+            self.in_code_block = false;
+            self.needs_blank = true;
+            return;
         }
-        .unwrap_or_else(|| {
+        if let Some(output) = self.fence_output.as_mut() {
+            output.closed_by_following = true;
+        }
+        let lines = super::highlight::lines(&code, &self.code_language).unwrap_or_else(|| {
             code.lines()
                 .map(|line| vec![Span::styled(line.to_owned(), current().style(Role::Code))])
                 .collect()
         });
         for spans in lines {
-            self.ensure_line();
-            if let Some(line) = self.current.as_mut() {
-                line.spans.extend(spans);
-            }
-            self.flush();
+            self.push_code_spans(spans);
         }
         self.in_code_block = false;
         self.needs_blank = true;

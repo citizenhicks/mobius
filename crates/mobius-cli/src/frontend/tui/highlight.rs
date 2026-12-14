@@ -80,57 +80,91 @@ fn highlight(highlighter: &mut HighlightLines<'_>, line: &str) -> Option<Vec<Spa
 
 /// Only complete lines advance the saved parser. A partial line may still change token kind.
 struct CodePrefix {
+    owner: u64,
     theme: &'static Theme,
     path: String,
     code: String,
-    lines: Vec<Vec<Span<'static>>>,
     highlighter: HighlightLines<'static>,
 }
 
-pub(super) fn streaming_lines(code: &str, path: &str) -> Option<Vec<Vec<Span<'static>>>> {
+/// Incremental syntax-highlighting delta for a streaming fenced code block.
+pub(super) struct StreamLines {
+    /// True when `completed` continues the caller's previously rendered complete lines.
+    pub(super) incremental: bool,
+    pub(super) completed: Vec<Vec<Span<'static>>>,
+    pub(super) partial: Option<Vec<Span<'static>>>,
+}
+
+fn preview_line(
+    current_theme: &'static Theme,
+    highlighter: HighlightLines<'static>,
+    line: &str,
+) -> (HighlightLines<'static>, Option<Vec<Span<'static>>>) {
+    let (colors, parser) = highlighter.state();
+    let saved_colors = colors.clone(); // rules-allow: syntect mutates state per line
+    let saved_parser = parser.clone(); // rules-allow: syntect mutates state per line
+    let restored = HighlightLines::from_state(current_theme, saved_colors, saved_parser);
+    let spans = highlight(
+        &mut HighlightLines::from_state(current_theme, colors, parser),
+        line,
+    );
+    (restored, spans)
+}
+
+pub(super) fn streaming_lines(
+    owner: u64,
+    code: &str,
+    path: &str,
+    can_reuse: bool,
+) -> Option<StreamLines> {
     // Oniguruma's capture regions are thread-bound. Keep just the last active fence.
     thread_local! {
         static PREFIX: std::cell::Cell<Option<Box<CodePrefix>>> = const { std::cell::Cell::new(None) };
     }
-    let mut prefix = match PREFIX.take() {
+    let current_theme = theme();
+    let (mut prefix, incremental) = match PREFIX.take() {
         Some(prefix)
-            if std::ptr::eq(prefix.theme, theme())
+            if can_reuse
+                && prefix.owner == owner
+                && std::ptr::eq(prefix.theme, current_theme)
                 && prefix.path == path
                 && code.starts_with(&prefix.code) =>
         {
-            prefix
+            (prefix, true)
         }
         _ => {
             let syntax = syntax_for(path)?;
-            Box::new(CodePrefix {
-                theme: theme(),
-                path: path.to_owned(),
-                code: String::new(),
-                lines: Vec::new(),
-                highlighter: HighlightLines::new(syntax, theme()),
-            })
+            (
+                Box::new(CodePrefix {
+                    owner,
+                    theme: current_theme,
+                    path: path.to_owned(),
+                    code: String::new(),
+                    highlighter: HighlightLines::new(syntax, current_theme),
+                }),
+                false,
+            )
         }
     };
+    let mut completed = Vec::new();
     let mut partial = None;
     for line in LinesWithEndings::from(code.get(prefix.code.len()..)?) {
         if line.trim_end_matches(['\n', '\r']).len() > MAX_LINE_BYTES {
             return None;
         }
         if line.ends_with('\n') {
-            prefix.lines.push(highlight(&mut prefix.highlighter, line)?);
+            completed.push(highlight(&mut prefix.highlighter, line)?);
             prefix.code.push_str(line);
         } else {
-            let (colors, parser) = prefix.highlighter.state();
-            prefix.highlighter =
-                HighlightLines::from_state(theme(), colors.clone(), parser.clone());
-            partial = Some(highlight(
-                &mut HighlightLines::from_state(theme(), colors, parser),
-                line,
-            )?);
+            let (restored, spans) = preview_line(prefix.theme, prefix.highlighter, line);
+            prefix.highlighter = restored;
+            partial = Some(spans?);
         }
     }
-    let mut lines = prefix.lines.clone();
-    lines.extend(partial);
     PREFIX.set(Some(prefix));
-    Some(lines)
+    Some(StreamLines {
+        incremental,
+        completed,
+        partial,
+    })
 }

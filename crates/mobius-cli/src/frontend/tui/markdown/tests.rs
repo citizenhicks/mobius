@@ -242,3 +242,91 @@ fn growing_containers_reuse_unchanged_lines_and_keep_multiline_syntax() {
         assert_eq!(lines, logical_with_links(&source, Style::default(), 64));
     }
 }
+
+#[test]
+fn incremental_code_fence_matches_full_render_across_reopens_wrapping_prefixes_and_interleaving() {
+    let prefix = Some(LinePrefix {
+        first: "• ",
+        rest: "  ",
+        style: Style::default(),
+    });
+    for source in [
+        "```rust\nfn demo() {\n    let x = \"long line that wraps cleanly at narrow width\";\n```\n",
+        "```rust\nfn demo() {\n```not_closing\n    let y = 2;\n```\n",
+        "- ```rust\n  let a = 1;\n  let b = 2;\n  ```\n",
+        "> ```rust\n> /* multi\n> line */\n> let ok = true;\n> ```\n>\n> ```rust\n> let second = 2;\n> ```\n",
+    ] {
+        let mut soft_cache = StreamCache::default();
+        let mut soft_lines = Vec::new();
+        let mut logical_cache = StreamCache::default();
+        let mut logical_lines = Vec::new();
+        for end in 1..=source.len() {
+            if let Some(chunk) = source.get(..end) {
+                soft_cache.render_into(chunk, Style::default(), 24, prefix, &mut soft_lines);
+                let mut expected_soft = Vec::new();
+                append_prefixed(
+                    &mut expected_soft,
+                    render_with_mode(chunk, Style::default(), 24, true, None).0,
+                    prefix,
+                );
+                assert_eq!(soft_lines, expected_soft, "soft: {chunk:?}");
+
+                logical_cache.render_logical_links_into(
+                    chunk,
+                    Style::default(),
+                    40,
+                    &mut logical_lines,
+                );
+                assert_eq!(
+                    logical_lines,
+                    logical_with_links(chunk, Style::default(), 40),
+                    "logical: {chunk:?}"
+                );
+            }
+        }
+    }
+
+    // Two caches sharing the same leading lines must never splice across each other.
+    let mut first = StreamCache::default();
+    let mut first_lines = Vec::new();
+    let mut second = StreamCache::default();
+    let mut second_lines = Vec::new();
+    first.render_logical_links_into(
+        "```rust\nfn main() {\n    let a = 1;\n",
+        Style::default(),
+        64,
+        &mut first_lines,
+    );
+    second.render_logical_links_into(
+        "```rust\nfn main() {\n    let b = 2;\n",
+        Style::default(),
+        64,
+        &mut second_lines,
+    );
+    assert_eq!(
+        second_lines,
+        logical_with_links(
+            "```rust\nfn main() {\n    let b = 2;\n",
+            Style::default(),
+            64
+        )
+    );
+    let updated_first = "```rust\nfn main() {\n    let a = 1;\n    let c = 3;\n";
+    first.render_logical_links_into(updated_first, Style::default(), 64, &mut first_lines);
+    assert_eq!(
+        first_lines,
+        logical_with_links(updated_first, Style::default(), 64)
+    );
+
+    // A line exceeding the highlight limit mid-stream falls back cleanly to plain code.
+    let mut overflow = StreamCache::default();
+    let mut overflow_lines = Vec::new();
+    let start = "```rust\nlet ok = 1;\n";
+    overflow.render_logical_links_into(start, Style::default(), 64, &mut overflow_lines);
+    let huge = format!("{start}{}\n", "x".repeat(5000));
+    overflow.render_logical_links_into(&huge, Style::default(), 64, &mut overflow_lines);
+    assert_eq!(
+        overflow_lines,
+        logical_with_links(&huge, Style::default(), 64)
+    );
+}
