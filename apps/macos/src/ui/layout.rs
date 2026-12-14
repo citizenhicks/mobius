@@ -207,9 +207,15 @@ impl Workspace {
                     .border_t_1()
                     .border_l_1()
                     .border_color(p.separator)
-                    .overflow_hidden()
-                    .children(backdrop::scanlines(cx))
-                    .child(main),
+                    // Keep the rounded sheet out of the clip stack for the entire page.
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .overflow_hidden()
+                            .children(backdrop::scanlines(cx))
+                            .child(main),
+                    ),
             )
             .into_any_element()
     }
