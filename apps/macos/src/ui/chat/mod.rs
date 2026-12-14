@@ -577,7 +577,7 @@ impl Workspace {
         div().absolute().bottom_0().child(measure).child(composer)
     }
 
-    /// The live transcript, including per-frame text selection registration.
+    /// The chat transcript list and overlays; cached by `render_chat` outside active selection.
     pub(in crate::ui) fn transcript_region(
         &mut self,
         window: &Window,
