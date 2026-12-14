@@ -262,6 +262,7 @@ impl GatewayServer {
         let mut routine_dispatchers = JoinSet::new();
         let mut releases = JoinSet::new();
         let mut next_nudge = Instant::now();
+        let mut reconcile_pending = false;
         let connection_admission = ConnectionAdmission::new(
             self.config.connections.pre_authentication,
             self.config.connections.authenticated,
@@ -302,13 +303,16 @@ impl GatewayServer {
                 tokio::select! {
                     biased;
                     () = async {
-                        tokio::time::sleep_until(next_nudge).await;
-                        self.host.telemetry.notify.notified().await;
+                        if !reconcile_pending {
+                            tokio::time::sleep_until(next_nudge).await;
+                            self.host.telemetry.notify.notified().await;
+                        }
                     }, if routine_dispatchers.is_empty() => {
+                        let reconcile = std::mem::take(&mut reconcile_pending);
                         next_nudge = Instant::now() + Duration::from_secs(1);
                         let host = Arc::clone(&self.host);
                         routine_dispatchers.spawn(async move {
-                            if let Err(error) = host.dispatch_bot_events(false).await {
+                            if let Err(error) = host.dispatch_bot_events(reconcile).await {
                                 tracing::warn!(code = %error.code, "Bot delivery failed");
                             }
                         });
@@ -347,15 +351,8 @@ impl GatewayServer {
                             inactivity.as_mut().reset(tokio::time::Instant::now() + inactivity_timeout);
                         }
                         has_active_routines = routines_active;
-                        let host = Arc::clone(&self.host);
-                        // One event delivery worker at a time; all retries retain their original message ID.
-                        if routine_dispatchers.is_empty() {
-                            routine_dispatchers.spawn(async move {
-                                if let Err(error) = host.dispatch_bot_events(true).await {
-                                    tracing::warn!(code = %error.code, "Bot delivery failed");
-                                }
-                            });
-                        }
+                        // Keep the recovery pass due even if a nudge already started a worker.
+                        reconcile_pending = true;
                         // The clock only committed schedule.due events. The same
                         // hook action worker starts scheduled and manually requested runs.
                         drop(poll.events);

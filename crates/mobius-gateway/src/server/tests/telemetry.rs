@@ -296,3 +296,37 @@ async fn collector_failure_body_cannot_echo_credentials_into_public_status() {
     receiver.await.unwrap();
     server.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_startup_nudge_cannot_skip_journal_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let (server, _) = configured_test_server(root.path().join("state")).await;
+    let bots = Arc::clone(&server.bots);
+    let db = server.host.checkpoint_store().await;
+    let id = SessionId::new("missed").unwrap();
+    let mut checkpoint = mobius::backend::checkpoint::Checkpoint::empty(id.share());
+    Arc::make_mut(&mut checkpoint.session_context).owner_id = bots.bots().unwrap().remove(0).id;
+    db.save(checkpoint, vec![], None).await.unwrap();
+    db.append_event(
+        &id,
+        1,
+        Event {
+            submission_id: None,
+            msg: EventMsg::Warning(mobius::protocol::WarningEvent {
+                message: "missed".into(),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    server.host.telemetry.notify.notify_one();
+    let caught_up = async {
+        while bots.storage.source_cursor(&id).unwrap().0 == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), server.serve_until(caught_up))
+        .await
+        .expect("recovery should not wait for the next 15-second tick")
+        .unwrap();
+}
