@@ -233,6 +233,26 @@ impl SqliteCheckpoint {
         })
     }
 
+    /// Sessions with a durable approval, including decisions awaiting consumption.
+    ///
+    /// # Errors
+    /// Returns an error if the headers or catalog cannot be read.
+    pub async fn pending_approval_sessions(&self) -> Result<Vec<SessionSummary>> {
+        self.run(|connection, _| {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {SESSION_COLUMNS} FROM sessions
+                 WHERE json_extract(latest_checkpoint_json, '$.pending_approval') IS NOT NULL"
+            ))?;
+            let mut rows = statement.query([])?;
+            let mut sessions = Vec::new();
+            while let Some(row) = rows.next()? {
+                sessions.push(session_summary_row(row)?);
+            }
+            Ok(sessions)
+        })
+        .await
+    }
+
     /// Reads on the warm connection, or on a fresh one while the warm one is busy.
     async fn run<T>(
         &self,

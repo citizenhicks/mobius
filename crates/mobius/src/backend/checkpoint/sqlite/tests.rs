@@ -21,6 +21,29 @@ fn checkpoint(session_id: &str) -> Checkpoint {
 }
 
 #[tokio::test]
+async fn approval_candidates_only_read_session_headers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("approval.sqlite3");
+    let store = SqliteCheckpoint::new(&path).unwrap();
+    for id in ["idle", "waiting"] {
+        store.save(checkpoint(id), vec![], None).await.unwrap();
+    }
+    // A full checkpoint load would fail on this deliberately missing context.
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE sessions SET context_count = 1;
+         UPDATE sessions SET latest_checkpoint_json =
+            json_set(latest_checkpoint_json, '$.pending_approval', json('{}'))
+            WHERE session_id = 'waiting';",
+        )
+        .unwrap();
+    let waiting = store.pending_approval_sessions().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].session_id, session("waiting"));
+}
+
+#[tokio::test]
 async fn a_session_keeps_the_kind_it_was_created_with() {
     use crate::backend::checkpoint::SessionKind;
 
