@@ -177,7 +177,6 @@ async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
     )
     .unwrap();
     let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
-    let git = sandbox.git_operation();
     let mut expected = Vec::new();
     for (name, content) in [
         ("binary", "a\0b"),
@@ -194,7 +193,7 @@ async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
                 .unwrap();
         }
         let patch = untracked_diff(
-            &git,
+            &sandbox.git_operation(),
             name,
             &["--no-ext-diff", "--no-color", "--no-textconv"],
         )
