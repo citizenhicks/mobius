@@ -25,6 +25,47 @@ use std::sync::Arc;
     reason = "fixed scenario identities must be valid"
 )]
 pub(super) const SCENARIOS: &[Scenario] = &[
+    ("chat-history-opening", |this, window, cx| {
+        use mobius::protocol::{MessageDelivery, ModelStepContentPhase};
+        let mut script = crate::gateway::fixture::Script::default();
+        for turn in ["First", "Latest"] {
+            script.turn(turn, true);
+            script.user(
+                turn,
+                &format!("{turn} question"),
+                MessageDelivery::Turn,
+                Vec::new(),
+            );
+            script.text(
+                turn,
+                turn,
+                ModelStepContentPhase::FinalAnswer,
+                "A short answer.",
+            );
+            script.turn(turn, false);
+        }
+        super::documents::open_demo(
+            this,
+            window,
+            cx,
+            "fixture-history",
+            "History",
+            script.store(),
+        );
+        super::strip_after_capture(|this, _, cx| {
+            let mut script = crate::gateway::fixture::Script::inherited(1);
+            script.turn("older", true);
+            script.user(
+                "older",
+                "An earlier question",
+                MessageDelivery::Turn,
+                Vec::new(),
+            );
+            script.turn("older", false);
+            this.client.state.transcript.prepend(script.page());
+            cx.notify();
+        });
+    }),
     ("chat-command-pill", |this, window, cx| {
         decision_fixture(
             this,
@@ -78,6 +119,30 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     // Opens `MOBIUS_SNAPSHOT_SESSION` and logs every list item's position each frame for
     // `MOBIUS_SNAPSHOT_WATCH_MS`, while a turn driven from another client runs in it.
     ("live-watch", open_chat),
+    // A three-turn loopback chat. Limit only the local snapshot to the last turn.
+    // The normal scheduler must fetch the missing pages from the actual gateway.
+    ("live-history", |this, window, cx| {
+        open_chat(this, window, cx);
+        Workspace::when_chat_ready(window, cx, |this, _, cx| {
+            let session_id = session_id(this).expect("loopback chat");
+            let before_sequence = std::env::var("MOBIUS_SNAPSHOT_HISTORY_BEFORE")
+                .expect("last TurnStarted sequence")
+                .parse()
+                .expect("journal sequence");
+            let state = &mut this.client.state;
+            let mut page = state.transcript.page();
+            page.rows.retain(|r| r.position.sequence >= before_sequence);
+            page.items
+                .retain(|item| page.rows.iter().any(|row| row.id == item.id));
+            assert_eq!(page.rows.len(), 2, "one question and answer");
+            state.transcript.replace(page);
+            state.history = Some(mobius_gateway::wire::HistoryCursor {
+                session_id,
+                before_sequence,
+            });
+            cx.notify();
+        });
+    }),
     // The message rail with a tick under the pointer: its falloff and preview card.
     ("chat-rail-hover", |this, window, cx| {
         open_chat(this, window, cx);
@@ -489,6 +554,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         });
     }),
     ("chat-loading", |this, window, cx| {
+        super::probes::undo_after_capture(|this| this.client.link = Link::Ready);
+        this.client.link = Link::Connecting(String::new());
         this.activate_tab(PageTab::Chat(
             SessionId::new("fixture-loading").expect("fixture session"),
         ));

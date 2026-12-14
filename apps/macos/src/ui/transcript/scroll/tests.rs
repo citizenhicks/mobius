@@ -123,6 +123,34 @@ fn late_history_heights_preserve_the_readers_latest_position(cx: &mut gpui::Test
         });
     }
 
+    let cx = cx.add_empty_window();
+    let short = ["previous", "latest", "reply"].map(Arc::from);
+    let list = ListState::new(short.len(), ListAlignment::Top, px(1000.));
+    list.set_follow_mode(FollowMode::Tail);
+    list.scroll_to(ListOffset {
+        item_ix: 1,
+        offset_in_item: px(0.),
+    });
+    let mut state = TranscriptScroll {
+        rows: short.to_vec(),
+        room: Some(TurnRoom {
+            row: "latest".into(),
+            height: px(300.),
+            opening: true,
+        }),
+        ..TranscriptScroll::default()
+    };
+    draw(cx, &list, &[px(100.), px(40.), px(360.)]);
+    assert!(state.fit_opening_turn(&list, px(0.)));
+    let room = state.room.as_ref().unwrap().height;
+    assert_eq!(room, px(200.));
+    draw(cx, &list, &[px(100.), px(40.), px(60.) + room]);
+    assert_eq!(list.bounds_for_item(1).unwrap().top(), px(0.));
+    let older = ["older", "previous", "latest", "reply"].map(Arc::from);
+    splice_chat_rows(&list, &short, &older);
+    draw(cx, &list, &[px(400.), px(100.), px(40.), px(60.) + room]);
+    assert_eq!(list.bounds_for_item(2).unwrap().top(), px(0.));
+
     let old = ["history", "a", "b", "c", "d", "working"].map(Arc::from);
     let new = ["history", "older", "a", "b", "c", "d", "answer"].map(Arc::from);
     let list = ListState::new(old.len(), ListAlignment::Top, px(1000.));
@@ -131,7 +159,6 @@ fn late_history_heights_preserve_the_readers_latest_position(cx: &mut gpui::Test
         item_ix: 2,
         offset_in_item: px(70.),
     });
-    let cx = cx.add_empty_window();
     draw(cx, &list, &vec![px(400.); old.len()]);
     // A pending Markdown/image remeasure must not undo scrolling while history loads.
     list.remeasure_items(1..4);

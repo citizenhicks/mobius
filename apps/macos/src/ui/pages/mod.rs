@@ -160,7 +160,7 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         match page {
             PageTab::Empty(crate::ui::navigation::Section::Bots) => self
-                .first_bot_id()
+                .preferred_bot_id()
                 .map_or_default(|id| self.bot_page_actions(&id, cx)),
             PageTab::Bot(id) => self.bot_page_actions(id, cx),
             PageTab::BotSettings(id, _) | PageTab::Capability { bot: Some(id), .. } => {
@@ -173,7 +173,7 @@ impl Workspace {
             }
             PageTab::ProviderPart(id, part) => self.provider_part_actions(id, *part, cx),
             PageTab::Extensions => self
-                .first_extension_id()
+                .preferred_extension_id()
                 .map_or_default(|id| self.extension_actions(&id, cx)),
             PageTab::Extension(id) => self.extension_actions(id, cx),
             PageTab::Gateway(page) => self.gateway_actions(page, cx),
@@ -224,33 +224,48 @@ impl Workspace {
             })
             .collect();
         if !more.is_empty() {
-            let view = cx.entity().downgrade();
-            buttons.push(
-                toolbar_button("page-more", "More", "hi.dotsThree", cx)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
-                        let p = palette(cx);
-                        for action in &more {
-                            let run = Rc::clone(&action.run);
-                            menu = menu.item(
-                                workspace_item(
-                                    action.label,
-                                    action.glyph,
-                                    &view,
-                                    move |this, window, cx| run(this, window, cx),
-                                    &p,
-                                )
-                                .disabled(action.disabled),
-                            );
-                        }
-                        menu
-                    })
-                    .on_open_change(
-                        cx.listener(|this, open, _, cx| this.overlay_changed(*open, cx)),
-                    )
-                    .into_any_element(),
-            );
+            buttons.push(Self::action_menu(
+                "page-more",
+                "More",
+                "hi.dotsThree",
+                more,
+                cx,
+            ));
         }
         buttons
+    }
+
+    fn action_menu(
+        id: &'static str,
+        label: &'static str,
+        glyph: &'static str,
+        more: Vec<PageAction>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let button = toolbar_button(id, label, glyph, cx);
+        #[cfg(feature = "snapshot")]
+        let button = button.child(crate::ui::snapshot::probe(id.to_owned()));
+        button
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
+                let p = palette(cx);
+                for action in &more {
+                    let run = Rc::clone(&action.run);
+                    menu = menu.item(
+                        workspace_item(
+                            action.label,
+                            action.glyph,
+                            &view,
+                            move |this, window, cx| run(this, window, cx),
+                            &p,
+                        )
+                        .disabled(action.disabled),
+                    );
+                }
+                menu
+            })
+            .on_open_change(cx.listener(|this, open, _, cx| this.overlay_changed(*open, cx)))
+            .into_any_element()
     }
 
     /// A grid's card for `page`: recorded for the zoom into it, and opening it on a click.
@@ -332,9 +347,11 @@ impl Workspace {
             PageTab::AgentDefaults(_) | PageTab::Capability { bot: None, .. } => {
                 Some(PageTab::Defaults)
             }
-            PageTab::Defaults | PageTab::Providers | PageTab::Provider(_) | PageTab::Extensions => {
-                Some(PageTab::Empty(crate::ui::navigation::Section::Mobius))
-            }
+            PageTab::Defaults
+            | PageTab::Providers
+            | PageTab::Provider(_)
+            | PageTab::Extension(_)
+            | PageTab::Extensions => Some(PageTab::Empty(crate::ui::navigation::Section::Mobius)),
             PageTab::ProviderPart(id, _) => self.provider_grid(id),
             _ => None,
         }

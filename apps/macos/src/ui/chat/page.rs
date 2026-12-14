@@ -3,6 +3,7 @@
 //! The composer stays mounted below every one of them.
 
 use super::*;
+use crate::ui::primitives::Skeleton;
 use gpui_component::menu::DropdownMenu;
 
 #[derive(Clone, Debug, Hash, PartialEq)]
@@ -19,11 +20,16 @@ impl Workspace {
     /// The placeholder for the current chat pane, or `None` when a transcript shows.
     pub(super) fn chat_placeholder_kind(&self) -> Option<Placeholder> {
         let ready = self.active_session_ready();
-        if ready
+        if self.active_session_loaded()
             && (!(self.client.state.transcript.is_empty() && self.pending_messages().is_empty())
                 || self.history_pending())
         {
             return None;
+        }
+        if matches!(self.primary_page(), Some(PageTab::Chat(_)))
+            && (self.client.link.is_loading() || (ready && self.client.state.replaying))
+        {
+            return Some(Placeholder::Loading);
         }
         match &self.client.link {
             runtime::Link::Connecting(_) | runtime::Link::Reconnecting { .. } => {
@@ -49,6 +55,11 @@ impl Workspace {
         Some(Placeholder::Empty)
     }
 
+    pub(in crate::ui) fn loading_chat(&self) -> bool {
+        matches!(self.primary_page(), Some(PageTab::Chat(_)))
+            && matches!(self.chat_placeholder_kind(), Some(Placeholder::Loading))
+    }
+
     /// `chat_placeholder(kind)`: the hero face and, per state, a line and actions.
     pub(super) fn chat_placeholder(
         &self,
@@ -57,7 +68,38 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mood = match kind {
-            Placeholder::Loading => Some(BotMood::Thinking),
+            Placeholder::Loading => {
+                let header = if self.active_conversation_bot().is_some() {
+                    height::BOT_CHAT_HEADER
+                } else {
+                    px(0.)
+                };
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .px(space::L)
+                    .pt(space::L + header)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(width::TRANSCRIPT)
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap(space::L)
+                            .child(
+                                Skeleton::new()
+                                    .ml_auto()
+                                    .w(relative(0.38))
+                                    .h(height::LARGE)
+                                    .tile_corners()
+                                    .bg(self.palette.accent),
+                            )
+                            .child(loading_rows(4)),
+                    )
+                    .into_any_element();
+            }
             Placeholder::Failed(_) | Placeholder::Offline(_) => Some(BotMood::Sleepy),
             _ => None,
         };

@@ -43,6 +43,10 @@ impl RuntimeState {
 
 impl Workspace {
     pub(in crate::ui) fn active_session_ready(&self) -> bool {
+        !self.client.selecting() && self.active_session_loaded()
+    }
+
+    pub(in crate::ui) fn active_session_loaded(&self) -> bool {
         let tab = self.page_tabs.get(self.active_page);
         let tab = if matches!(tab, Some(PageTab::Content(_))) {
             self.page_tabs
@@ -58,8 +62,7 @@ impl Workspace {
             .session
             .as_ref()
             .map(|session| &session.session.session_id);
-        !self.client.selecting()
-            && matches!(tab, Some(PageTab::Chat(id)) if Some(id) == selected && selected == payload)
+        matches!(tab, Some(PageTab::Chat(id)) if Some(id) == selected && selected == payload)
     }
 
     /// Whether `gateway` is the one this window is connected to, or connecting to.
@@ -292,6 +295,20 @@ impl Workspace {
     }
 
     fn receive(&mut self, mut message: ServerMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if let ServerMessage::SessionHistory {
+            request_id,
+            session_id,
+            next,
+            ..
+        } = &message
+            && (self.client.state.selected_session_id.as_ref() != Some(session_id)
+                || !self
+                    .chat_ui
+                    .history
+                    .accept(request_id, *next != self.client.state.history))
+        {
+            return;
+        }
         self.workspace_changes_answer(&mut message);
         match self.client.arrive(&mut message) {
             Arrival::Ignore => return,
@@ -300,6 +317,7 @@ impl Workspace {
                 return;
             }
             Arrival::Opened => {
+                self.chat_ui.history = Default::default();
                 self.save_draft(cx);
                 self.preserve_previews();
             }

@@ -35,6 +35,11 @@ public func nativeOpenWithMenu(_ path: UnsafePointer<CChar>) {
             let icon = workspace.icon(forFile: application.path)
             icon.size = NSSize(width: 18, height: 18)
             item.image = icon
+            #if canImport(AppKit, _version: 2700)
+                if #available(macOS 27, *) {
+                    item.preferredImageVisibility = .visible
+                }
+            #endif
             menu.addItem(item)
         }
         if applications.isEmpty {

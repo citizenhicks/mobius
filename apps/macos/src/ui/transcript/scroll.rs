@@ -31,6 +31,12 @@ const UNSEEN: std::time::Duration = std::time::Duration::from_millis(250);
 /// What a chat's transcript scope starts with; documents use their tab's id.
 const CHAT_SCOPE: &str = "chat:";
 
+struct TurnRoom {
+    row: Arc<str>,
+    height: Pixels,
+    opening: bool,
+}
+
 /// One transcript's virtualized list: only rows near the viewport are laid out, so a
 /// transcript can hold its whole history.
 #[derive(Default)]
@@ -47,9 +53,8 @@ pub(in crate::ui) struct TranscriptScroll {
     /// Monotonic token for the active vsync glide; clearing or replacing it stops the glide.
     glide: Option<u64>,
     next_glide_id: u64,
-    /// The message a gliding turn rests at the top, and the room kept below the last row
-    /// so it can: a screen of its own for the answer to fill.
-    room: Option<(Arc<str>, Pixels)>,
+    /// Space for the opening turn or a gliding sent message to rest at the top.
+    room: Option<TurnRoom>,
     /// When the list was last drawn; a glide ends once it no longer is.
     seen: std::cell::Cell<Option<std::time::Instant>>,
     /// The list items in view, for the message rail.
@@ -57,6 +62,39 @@ pub(in crate::ui) struct TranscriptScroll {
 }
 
 impl TranscriptScroll {
+    pub(in crate::ui) fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// Wait for layout to measure the answer, then leave only the unused space below it.
+    fn fit_opening_turn(&mut self, list: &ListState, padding: Pixels) -> bool {
+        let Some(room) = self.room.as_mut().filter(|r| r.opening) else {
+            return false;
+        };
+        let Some(start) = self
+            .rows
+            .iter()
+            .rposition(|id| *id == room.row)
+            .and_then(|i| list.bounds_for_item(i))
+        else {
+            return false;
+        };
+        let height = list
+            .bounds_for_item(self.rows.len().saturating_sub(1))
+            .map_or(px(0.), |end| {
+                let content = end.bottom() - start.top() - room.height;
+                (list.viewport_bounds().size.height - padding - content).max(px(0.))
+            });
+        if height == room.height {
+            return false;
+        }
+        room.height = height;
+        if height == px(0.) {
+            self.room = None;
+        }
+        true
+    }
+
     /// The reader chose a position, which outranks any restore still under way.
     fn cancel_history_restore(&mut self) {
         self.history_anchor = None;
@@ -151,11 +189,6 @@ impl Workspace {
             let scope = scope.to_owned();
             list.set_scroll_handler(move |event, _, cx| {
                 let range = event.visible_range.start..event.visible_range.end;
-                // Only the chat pages in by scrolling; documents have a Load more button.
-                let load_history = scope.starts_with(CHAT_SCOPE)
-                    && event.is_scrolled
-                    && !event.is_following_tail
-                    && range.start <= 1;
                 let updated = entity.update(cx, |this, cx| {
                     if let Some(state) = this.transcript_scrolls.get_mut(&scope) {
                         // The reader moved on from the row a page was going to restore,
@@ -167,8 +200,8 @@ impl Workspace {
                             cx.notify();
                         }
                     }
-                    if load_history {
-                        this.continue_history(cx);
+                    if scope.starts_with(CHAT_SCOPE) {
+                        this.chat_ui.history.scrolled();
                     }
                 });
                 if let Err(error) = updated {
@@ -203,6 +236,39 @@ impl Workspace {
             {
                 state.settling = place_history_anchor(&list, index, *below, scope, window, cx);
                 state.history_anchor = None;
+            }
+            if scope.starts_with(CHAT_SCOPE)
+                && old.is_empty()
+                && self
+                    .chat_ui
+                    .sent_row
+                    .as_deref()
+                    .is_none_or(|row| self.client.state.transcript.row(row).is_none())
+            {
+                let transcript = &self.client.state.transcript;
+                if let Some((index, row)) = ids.iter().enumerate().rfind(|(_, id)| {
+                    transcript
+                        .row(id)
+                        .is_some_and(|row| transcript.row_items(row).any(|item| item.starts_turn))
+                }) {
+                    list.scroll_to(ListOffset {
+                        item_ix: index,
+                        offset_in_item: px(0.),
+                    });
+                    // Reserve the first frame, before GPUI knows how tall the answer is.
+                    state.room = Some(TurnRoom {
+                        row: Arc::clone(row),
+                        height: window.viewport_size().height,
+                        opening: true,
+                    });
+                }
+            }
+            if state
+                .room
+                .as_ref()
+                .is_some_and(|room| !current.contains(&room.row))
+            {
+                state.room = None;
             }
             state.rows = ids;
         }
@@ -263,6 +329,7 @@ impl Workspace {
             state.seen.set(Some(motion::now()));
         }
         let scope: Rc<str> = scope.into();
+        let opening = self.opening_turn(&scope).then(|| ListState::clone(&list));
         div()
             .flex()
             .flex_col()
@@ -277,6 +344,17 @@ impl Workspace {
                     .pt(space::L + header)
                     .pb(space::L + inset),
             )
+            .when_some(opening, |view, list| {
+                let scope = Rc::clone(&scope);
+                let padding = space::L * 2. + header + inset;
+                view.on_children_prepainted(cx.processor(move |this, _, _, cx| {
+                    if let Some(state) = this.transcript_scrolls.get_mut(&*scope)
+                        && state.fit_opening_turn(&list, padding)
+                    {
+                        cx.notify();
+                    }
+                }))
+            })
             .children(overlay)
             .when(!following && has_items, |el| {
                 el.child(
@@ -313,25 +391,39 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(in crate::ui) fn opening_turn(&self, scope: &str) -> bool {
+        self.transcript_scrolls
+            .get(scope)
+            .and_then(|s| s.room.as_ref())
+            .is_some_and(|r| r.opening)
+    }
+
     /// The room `scope`'s gliding turn keeps below its last row.
     pub(in crate::ui) fn glide_room(&self, scope: &str) -> Pixels {
         self.transcript_scrolls
             .get(scope)
             .and_then(|state| state.room.as_ref())
-            .map_or(px(0.), |(_, room)| *room)
+            .map_or(px(0.), |room| room.height)
     }
 
     /// The item `scope`'s gliding turn rests at the top, and the room kept for it.
     pub(in crate::ui) fn glide_turn(&self, scope: &str) -> Option<(usize, Pixels)> {
         let state = self.transcript_scrolls.get(scope)?;
-        let (row, room) = state.room.as_ref()?;
-        Some((state.rows.iter().position(|id| id == row)?, *room))
+        let room = state.room.as_ref()?;
+        Some((
+            state.rows.iter().rposition(|id| *id == room.row)?,
+            room.height,
+        ))
     }
 
     /// Keeps `room` below `scope`'s last row so `row` can rest at the top.
     pub(in crate::ui) fn keep_glide_room(&mut self, scope: &str, row: Arc<str>, room: Pixels) {
         if let Some(state) = self.transcript_scrolls.get_mut(scope) {
-            state.room = Some((row, room));
+            state.room = Some(TurnRoom {
+                row,
+                height: room,
+                opening: false,
+            });
         }
     }
 

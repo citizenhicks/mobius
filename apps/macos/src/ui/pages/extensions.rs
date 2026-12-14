@@ -19,9 +19,9 @@ fn mono_field(label: &'static str, value: impl Into<SharedString>, muted: Hsla) 
 }
 
 impl Workspace {
-    /// The Extensions landing: the first extension by name, or the empty state.
+    /// The Extensions landing: the preferred extension, or the empty state.
     pub(in crate::ui) fn render_extensions(&self, cx: &Context<Self>) -> Page {
-        let first = self.first_extension_id();
+        let first = self.preferred_extension_id();
         if let Some(id) = first {
             return self.render_extension(&id);
         }
@@ -115,7 +115,7 @@ impl Workspace {
             .child(mono_field("Digest", Arc::clone(&extension.digest), muted))
     }
 
-    fn extension(&self, id: &str) -> Option<&ExtensionRecord> {
+    pub(in crate::ui) fn extension(&self, id: &str) -> Option<&ExtensionRecord> {
         self.client
             .state
             .gateway
@@ -126,8 +126,15 @@ impl Workspace {
             .find(|extension| *extension.id == *id)
     }
 
-    /// The extension the Extensions landing shows: the first by name.
-    pub(in crate::ui) fn first_extension_id(&self) -> Option<String> {
+    /// The extension the Extensions landing shows, falling back to the first by name.
+    pub(in crate::ui) fn preferred_extension_id(&self) -> Option<String> {
+        if let Some(extension) = self
+            .last_details()
+            .and_then(|d| d.extension.as_deref())
+            .and_then(|id| self.extension(id))
+        {
+            return Some(extension.id.to_string());
+        }
         self.client.state.gateway.as_ref().and_then(|gateway| {
             gateway
                 .agent_catalog

@@ -4,6 +4,32 @@ use super::theme::{Accent, Appearance, Colors, Palette, TintPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Only catalog identifiers survive a gateway switch, never editor contents.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct GatewayDetails {
+    pub bot: Option<String>,
+    pub provider: Option<String>,
+    pub extension: Option<String>,
+}
+
+impl GatewayDetails {
+    pub fn remember(&mut self, page: &super::PageTab) -> bool {
+        use super::PageTab;
+        let (slot, id) = match page {
+            PageTab::Bot(id) => (&mut self.bot, id.as_ref()),
+            PageTab::Provider(id) => (&mut self.provider, id.as_str()),
+            PageTab::Extension(id) => (&mut self.extension, id.as_str()),
+            _ => return false,
+        };
+        if slot.as_deref() == Some(id) {
+            return false;
+        }
+        *slot = Some(id.to_owned());
+        true
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
@@ -21,6 +47,7 @@ pub(super) struct Preferences {
     pub light_background: Background,
     pub sidebar_visible: bool,
     pub sidebar_width: Option<f32>,
+    pub last_details: BTreeMap<String, GatewayDetails>,
     /// The chat last open on each gateway endpoint.
     pub last_sessions: BTreeMap<String, String>,
     /// Unsent composer text by draft key.
@@ -61,6 +88,7 @@ impl Default for Preferences {
             light_background: Background::default(),
             sidebar_visible: true,
             sidebar_width: None,
+            last_details: BTreeMap::new(),
             last_sessions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             gateway_names: BTreeMap::new(),
@@ -108,6 +136,30 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selections_are_per_gateway_and_exclude_unsaved_setups() {
+        use crate::ui::PageTab;
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        let last = prefs.last_details.entry("local".into()).or_default();
+        assert!(last.remember(&PageTab::Bot("bot-b".into())));
+        assert!(last.remember(&PageTab::Provider("provider-b".into())));
+        assert!(last.remember(&PageTab::Extension("ext-b".into())));
+        assert!(!last.remember(&PageTab::ProviderDraft("draft".into())));
+        assert!(!last.remember(&PageTab::Bot("bot-b".into())));
+        prefs
+            .last_details
+            .entry("remote".into())
+            .or_default()
+            .remember(&PageTab::Bot("bot-c".into()));
+        let prefs: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        let local = &prefs.last_details["local"];
+        assert_eq!(local.bot.as_deref(), Some("bot-b"));
+        assert_eq!(local.provider.as_deref(), Some("provider-b"));
+        assert_eq!(local.extension.as_deref(), Some("ext-b"));
+        assert_eq!(prefs.last_details["remote"].bot.as_deref(), Some("bot-c"));
+    }
 
     #[test]
     fn selected_font_pair_persists_without_changing_the_colour_profiles() {

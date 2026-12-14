@@ -294,6 +294,7 @@ impl Workspace {
         if !follows {
             self.cancel_session_selection();
         }
+        self.remember_detail(&page, cx);
         self.load_page_data(&page, cx);
         if matches!(page, PageTab::Draft) {
             self.load_draft("", window, cx);

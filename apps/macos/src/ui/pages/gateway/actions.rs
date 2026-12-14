@@ -1,5 +1,4 @@
-//! A gateway machine's header actions (GatewayDetailView's toolbar): Forget, Re-pair, Rename,
-//! Connect or Reconnect, and Create code.
+//! Gateway settings keep actions for this machine separate from adding a gateway.
 
 use super::*;
 use gpui_component::WindowExt;
@@ -15,7 +14,6 @@ impl Workspace {
         }
     }
 
-    /// Destructive first and the primary action last, as every page header orders them.
     pub(super) fn machine_actions(
         &self,
         gateway: &GatewayRef,
@@ -23,25 +21,6 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let active = self.is_current(gateway);
         let mut actions = Vec::new();
-        if let GatewayRef::Saved(endpoint) = gateway {
-            let forget = SharedString::from(endpoint);
-            let repair = SharedString::clone(&forget);
-            actions.push(
-                PageAction::new(
-                    "forget-gateway",
-                    "Forget gateway…",
-                    "hi.trash",
-                    move |_, window, cx| Self::forget_gateway_dialog(&forget, window, cx),
-                )
-                .tone(ActionTone::Destructive),
-            );
-            actions.push(PageAction::new(
-                "repair-gateway",
-                "Re-pair…",
-                "hi.link",
-                move |this, window, cx| this.repair_gateway_dialog(&repair, window, cx),
-            ));
-        }
         let rename = Rc::new(gateway.clone()); // rules-allow: the 'static listeners share one copy of the page's gateway
         let target = Rc::clone(&rename);
         actions.push(PageAction::new(
@@ -53,24 +32,70 @@ impl Workspace {
         let connect = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             this.connect(Self::connection(&target), cx);
         };
-        actions.push(if active {
-            PageAction::new("reconnect-gateway", "Reconnect", "hi.refresh03", connect)
-        } else {
-            PageAction::new("connect-gateway", "Connect", "hi.plugsConnected", connect)
-                .tone(ActionTone::Primary)
-        });
-        if active && self.client.link.is_ready() && !self.pairing_code_valid() {
-            actions.push(
-                PageAction::new(
-                    "create-pairing-code",
-                    "Create one-time code",
-                    "hi.key",
-                    |this, _, cx| this.create_pairing_code(cx),
-                )
-                .tone(ActionTone::Primary),
-            );
+        if !active || !self.client.link.is_ready() {
+            actions.push(if active {
+                PageAction::new("reconnect-gateway", "Reconnect", "hi.refresh03", connect)
+            } else {
+                PageAction::new("connect-gateway", "Connect", "hi.plugsConnected", connect)
+            });
+        } else if !self.pairing_code_valid() {
+            actions.push(PageAction::new(
+                "create-pairing-code",
+                "Create one-time code",
+                "hi.key",
+                |this, _, cx| this.create_pairing_code(cx),
+            ));
         }
-        self.titlebar_actions(actions, cx)
+        if let GatewayRef::Saved(endpoint) = gateway {
+            let forget = SharedString::from(endpoint);
+            let repair = SharedString::clone(&forget);
+            actions.push(PageAction::new(
+                "repair-gateway",
+                "Re-pair…",
+                "hi.link",
+                move |this, window, cx| this.pair_at(&repair, window, cx),
+            ));
+            actions.push(PageAction::new(
+                "forget-gateway",
+                "Forget gateway…",
+                "hi.trash",
+                move |_, window, cx| Self::forget_gateway_dialog(&forget, window, cx),
+            ));
+        }
+        let more = Self::action_menu("page-more", "Gateway actions", "hi.dotsThree", actions, cx);
+        let add = if crate::host::platform::cloud_config().is_some() {
+            let pair = PageAction::new(
+                "pair-gateway",
+                "Pair with a code…",
+                "hi.link",
+                |this, window, cx| {
+                    this.pair_gateway_dialog(window, cx);
+                },
+            );
+            let cloud = PageAction::new(
+                "add-cloud",
+                "möbius Cloud…",
+                "hi.cloudServer",
+                |this, window, cx| {
+                    this.open_page(PageTab::Settings(SettingsPage::Account), window, cx);
+                },
+            );
+            Self::action_menu(
+                "add-gateway",
+                "Add gateway",
+                "hi.plus",
+                vec![cloud, pair],
+                cx,
+            )
+        } else {
+            let button = toolbar_button("add-gateway", "Add gateway", "hi.plus", cx);
+            #[cfg(feature = "snapshot")]
+            let button = button.child(crate::ui::snapshot::probe("add-gateway".into()));
+            button
+                .on_click(cx.listener(|this, _, window, cx| this.pair_gateway_dialog(window, cx)))
+                .into_any_element()
+        };
+        vec![more, add]
     }
 
     pub(super) fn create_pairing_code(&mut self, cx: &mut Context<Self>) {
@@ -85,16 +110,6 @@ impl Workspace {
             .pairing_code
             .as_ref()
             .is_some_and(|(_, expires)| *expires > now)
-    }
-
-    /// The Pair dialog with this gateway's address filled in, for a fresh one-time code.
-    fn repair_gateway_dialog(&self, endpoint: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.endpoint.update(cx, |input, cx| {
-            input.set_value(endpoint.to_owned(), window, cx);
-        });
-        self.pairing_code
-            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.pair_gateway_dialog(window, cx);
     }
 
     /// Names the gateway on this Mac only (GatewayAccount.displayName).
@@ -207,6 +222,16 @@ impl Workspace {
         if let Err(error) = forgotten {
             self.report(error.to_string());
             return false;
+        }
+        if self.shell.last_details.remove(endpoint).is_some() {
+            let key = endpoint.to_owned();
+            self.save_preferences(
+                "last selection",
+                move |prefs| {
+                    prefs.last_details.remove(&key);
+                },
+                cx,
+            );
         }
         self.shell.reload_gateways();
         if !self.client.local_gateway && self.client.endpoint.as_str() == endpoint {

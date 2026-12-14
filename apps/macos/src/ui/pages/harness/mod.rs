@@ -187,19 +187,27 @@ impl Workspace {
         self.open_page(self.group_page(MobiusGroup::Providers), window, cx);
     }
 
-    /// Where a group's row and card lead: the first provider, the extensions or the defaults.
+    /// Reopen the last selection only while it is still in this gateway's catalog.
     fn group_page(&self, group: MobiusGroup) -> PageTab {
         match group {
             MobiusGroup::Providers => self
-                .client
-                .state
-                .gateway
-                .as_ref()
-                .and_then(|gateway| gateway.provider_instances.first())
+                .last_details()
+                .and_then(|d| d.provider.as_deref())
+                .and_then(|id| self.provider_record(id))
+                .or_else(|| {
+                    self.client
+                        .state
+                        .gateway
+                        .as_ref()?
+                        .provider_instances
+                        .first()
+                })
                 .map_or(PageTab::Providers, |provider| {
                     PageTab::Provider(provider.selection.instance.clone()) // rules-allow: the page tab owns the id
                 }),
-            MobiusGroup::Extensions => PageTab::Extensions,
+            MobiusGroup::Extensions => self
+                .preferred_extension_id()
+                .map_or(PageTab::Extensions, PageTab::Extension),
             MobiusGroup::Defaults => PageTab::Defaults,
         }
     }

@@ -24,6 +24,7 @@ impl Workspace {
     /// The single place that changes the connection state and tells the native bridge.
     pub(in crate::ui) fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
         if !link.is_ready() {
+            self.chat_ui.history = Default::default();
             self.bots.disconnect(cx);
             self.shell.recaps = Default::default();
         }
@@ -212,16 +213,13 @@ impl Workspace {
         else {
             return;
         };
-        let section = match tab {
-            PageTab::Chat(_) => None,
-            PageTab::Empty(navigation::Section::Bots) => Some(navigation::Section::Bots),
-            PageTab::Providers => Some(navigation::Section::Mobius),
-            _ => return,
-        };
-        match section {
-            Some(section) => self.select_section(section, window, cx),
-            None if !self.active_session_ready() => self.select_page(index, window, cx),
-            None => {}
+        match tab {
+            PageTab::Chat(_) if !self.active_session_ready() => self.select_page(index, window, cx),
+            PageTab::Empty(navigation::Section::Bots) => {
+                self.select_section(navigation::Section::Bots, window, cx);
+            }
+            PageTab::Providers => self.open_providers(window, cx),
+            _ => {}
         }
     }
 }
