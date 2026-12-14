@@ -2,7 +2,6 @@
 
 use super::composition::validate_bot_workspace;
 use super::gateway_host::GatewayHost;
-use super::profile::gateway_session_summaries;
 
 use super::rejection::{
     Rejection, internal, invalid_bot, invalid_config, invalid_routine, unknown_session,
@@ -249,11 +248,7 @@ impl GatewayHost {
             let state = self.state.lock().await;
             (Arc::clone(&state.bots), Arc::clone(&state.checkpoints))
         };
-        for run in bots
-            .history(None)?
-            .into_iter()
-            .filter(|run| run.status == RoutineRunStatus::Running)
-        {
+        for run in bots.storage.running_runs()? {
             let Some(session_id) = &run.session_id else {
                 continue;
             };
@@ -315,35 +310,87 @@ impl GatewayHost {
         Ok(())
     }
 
-    pub(crate) async fn dispatch_bot_events(&self) -> std::result::Result<(), Rejection> {
+    pub(crate) async fn dispatch_bot_events(
+        &self,
+        reconcile: bool,
+    ) -> std::result::Result<(), Rejection> {
         // BotStorage is synchronous. Keep its SQLite waits off the runtime workers,
         // and retain admission guards inside the task if its caller is cancelled.
         let host = self.share();
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || runtime.block_on(host.dispatch_stored_bot_events()))
-            .await
-            .map_err(internal)?
+        tokio::task::spawn_blocking(move || {
+            runtime.block_on(host.dispatch_stored_bot_events(reconcile))
+        })
+        .await
+        .map_err(internal)?
     }
 
-    async fn dispatch_stored_bot_events(&self) -> std::result::Result<(), Rejection> {
+    async fn dispatch_stored_bot_events(
+        &self,
+        reconcile: bool,
+    ) -> std::result::Result<(), Rejection> {
         let mutation = self.begin_mutation().await?;
         let (bots, checkpoints) = {
             let state = self.state.lock().await;
             (Arc::clone(&state.bots), Arc::clone(&state.checkpoints))
         };
-        for summary in gateway_session_summaries(&checkpoints)
-            .await
-            .map_err(internal)?
-        {
-            project_session_journal(
-                &checkpoints,
-                &bots,
-                &summary.session_id,
-                &summary.session_context.owner_id,
-                None,
-            )
-            .await
-            .map_err(internal)?;
+        // Drain before reading so an event racing this pass stays queued for the next one.
+        let mut sessions = bots.take_dirty_sessions().map_err(internal)?;
+        if reconcile {
+            let reconciled: Result<()> = async {
+                let cursors = bots.storage.source_cursors()?;
+                for (id, sequence) in checkpoints.journal_heads().await? {
+                    if sequence > cursors.get(&id).copied().unwrap_or_default() {
+                        sessions.insert(id);
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = reconciled {
+                if let Err(requeue_error) = bots.requeue_dirty_sessions(sessions) {
+                    tracing::warn!(
+                        %requeue_error,
+                        "failed to restore dirty bot sessions after reconciliation error"
+                    );
+                }
+                return Err(internal(error));
+            }
+        }
+        let mut pending = sessions.into_iter();
+        while let Some(id) = pending.next() {
+            let projected: Result<bool> = async {
+                let Some(summary) = checkpoints.session_summary(&id).await? else {
+                    return Ok(false);
+                };
+                project_session_journal(
+                    &checkpoints,
+                    &bots,
+                    &id,
+                    &summary.session_context.owner_id,
+                    None,
+                )
+                .await
+            }
+            .await;
+            match projected {
+                Ok(true) => {
+                    bots.mark_session_dirty(&id).map_err(internal)?;
+                    self.telemetry.notify.notify_one();
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    if let Err(requeue_error) =
+                        bots.requeue_dirty_sessions(std::iter::once(id).chain(pending))
+                    {
+                        tracing::warn!(
+                            %requeue_error,
+                            "failed to restore dirty bot sessions after projection error"
+                        );
+                    }
+                    return Err(internal(error));
+                }
+            }
         }
 
         for event in bots.storage.unpublished_events(100).map_err(internal)? {
@@ -677,6 +724,16 @@ fn source_author(
     }
 }
 
+pub(super) fn projects_to_bot(event: &EventMsg) -> bool {
+    match event {
+        EventMsg::SessionConfigured(_) => true,
+        EventMsg::Frontend(FrontendEvent::Widget { item, .. }) => {
+            item.pending_attention_items().next().is_some()
+        }
+        _ => turn_lifecycle(event).is_some(),
+    }
+}
+
 async fn lifecycle_event(
     checkpoints: &Arc<dyn CheckpointStore>,
     bots: &BotStore,
@@ -778,10 +835,7 @@ async fn session_hook(
     });
     // Routine prompts are user-authored, but their invocation retains the schedule/hook cause.
     if cause_id.is_none()
-        && let Some(run) = bots
-            .history(None)?
-            .into_iter()
-            .find(|run| run.session_id.as_ref() == Some(session_id))
+        && let Some(run) = bots.storage.session_run(session_id, false)?
         && let Some(cause) = bots
             .storage
             .hook_event(&format!("run-{}-running", run.id))?
@@ -860,21 +914,25 @@ fn session_causality(author: MessageAuthor) -> (Option<Arc<str>>, Vec<Arc<str>>)
     }
 }
 
+/// Returns true when a full page may have more records to dispatch.
 async fn project_session_journal(
     checkpoints: &Arc<dyn CheckpointStore>,
     bots: &BotStore,
     session_id: &SessionId,
     fallback_owner: &str,
     through: Option<u64>,
-) -> Result<()> {
+) -> Result<bool> {
+    const PAGE: usize = 100;
     let (mut cursor, mut owner) = bots.storage.source_cursor(session_id)?;
     loop {
         if through.is_some_and(|sequence| cursor >= sequence) {
-            return Ok(());
+            return Ok(false);
         }
         let previous_cursor = cursor;
         let mut persisted_cursor = cursor;
-        for mut record in checkpoints.events_after(session_id, cursor, 100).await? {
+        let records = checkpoints.events_after(session_id, cursor, PAGE).await?;
+        let full = records.len() == PAGE;
+        for mut record in records {
             if through.is_some_and(|sequence| record.sequence > sequence) {
                 break;
             }
@@ -890,6 +948,9 @@ async fn project_session_journal(
                     continue;
                 }
                 owner = Some(next);
+            }
+            if !projects_to_bot(&record.event.msg) {
+                continue;
             }
             let bot_id = owner.as_deref().unwrap_or(fallback_owner);
             if bots.require_bot(bot_id).is_ok() {
@@ -910,7 +971,7 @@ async fn project_session_journal(
             )?;
         }
         if through.is_none() {
-            return Ok(());
+            return Ok(full);
         }
         if cursor == previous_cursor {
             return Err(Error::Internal(
@@ -974,6 +1035,7 @@ pub(super) async fn close_reassigned_source(
         Some(record.sequence),
     )
     .await
+    .map(drop)
 }
 
 async fn execution_for_turn(
@@ -1072,6 +1134,7 @@ mod tests {
                 }),
             },
         };
+        assert!(projects_to_bot(&record(Arc::new(widget.clone())).event.msg));
         let mut widgets = Vec::new();
         crate::wire::apply_session_widget_event(
             &mut widgets,
@@ -1097,6 +1160,9 @@ mod tests {
         if let Some(FrontendWidgetContent::ActionList { items, .. }) = &mut widget.content {
             items[0].state = FrontendListItemState::Completed;
         }
+        assert!(!projects_to_bot(
+            &record(Arc::new(widget.clone())).event.msg
+        ));
         crate::wire::apply_session_widget_event(
             &mut widgets,
             &record(Arc::new(widget.clone())).event.msg,

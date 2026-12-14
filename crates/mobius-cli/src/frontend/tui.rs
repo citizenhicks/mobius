@@ -6,10 +6,12 @@ mod cards;
 mod clipboard;
 mod diff;
 mod dither;
+mod editor_pane;
 mod events;
 mod frames;
 mod highlight;
 mod input;
+mod links;
 pub(in crate::frontend) mod markdown;
 mod motion;
 mod reader;
@@ -346,6 +348,20 @@ struct PendingFileDownload {
     preview_truncated: bool,
 }
 
+struct PendingRemoteFileOpen {
+    request_id: Arc<str>,
+    session_id: mobius::SessionId,
+    target: links::RemoteFileTarget,
+    bytes: Vec<u8>,
+}
+
+struct PendingRemoteFileSave {
+    request_id: Arc<str>,
+    display_path: String,
+    local_path: PathBuf,
+    temp_dir: tempfile::TempDir,
+}
+
 struct SnapshotPreview {
     id: Arc<str>,
     page_ids: BTreeSet<Arc<str>>,
@@ -451,12 +467,15 @@ struct TuiState {
     preview_request_id: Option<Arc<str>>,
     capability_overlay: Option<CapabilityOverlay>,
     tasks_centre: tasks_centre::TasksCentreState,
+    editor: Option<editor_pane::EditorPane>,
     requested_resume: Option<SessionResumeRequestedEvent>,
     background_approval_count: usize,
     history_cursor: Option<mobius_gateway::wire::HistoryCursor>,
     history_request_id: Option<Arc<str>>,
     deletion_request_id: Option<Arc<str>>,
     file_download: Option<PendingFileDownload>,
+    remote_file_open: Option<PendingRemoteFileOpen>,
+    remote_file_save: Option<PendingRemoteFileSave>,
     /// Each block item still shown, for the gateway's block appends.
     block_items: HashMap<Arc<str>, BlockItem>,
 }
@@ -489,6 +508,10 @@ impl TuiState {
 
     fn is_working(&self) -> bool {
         self.active_turn().is_some() && self.approval().is_none() && !self.disconnected
+    }
+
+    fn editor_focused(&self) -> bool {
+        self.editor.as_ref().is_some_and(|pane| pane.focused)
     }
 
     /// Whether the empty-chat welcome moon header is currently visible.

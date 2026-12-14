@@ -1,5 +1,5 @@
 //! Heights that follow their content on a critically damped spring, so a row that arrives,
-//! streams, opens, folds or loads an image slides instead of jumping. Tail-following lists
+//! opens, folds or loads an image slides instead of jumping. Tail-following lists
 //! then scroll smoothly too, since they only ever see the height change a frame at a time.
 
 use gpui::{
@@ -113,6 +113,7 @@ pub fn smooth(id: impl Into<SharedString>, child: impl IntoElement) -> Smooth {
         child: child.into_any_element(),
         grow: false,
         open: true,
+        streaming: false,
     }
 }
 
@@ -121,12 +122,19 @@ pub struct Smooth {
     child: AnyElement,
     grow: bool,
     open: bool,
+    streaming: bool,
 }
 
 impl Smooth {
     /// Grows from nothing the first time it is ever painted.
     pub fn grow_in(mut self, grow: bool) -> Self {
         self.grow = grow && !seen(&self.id);
+        self
+    }
+
+    /// Live text takes its natural height immediately. Keep tracking it for the next fold.
+    pub fn streaming(mut self, streaming: bool) -> Self {
+        self.streaming = streaming;
         self
     }
 
@@ -170,6 +178,9 @@ impl gpui::Element for Smooth {
             .with(|map| map.borrow_mut().remove(&self.id))
             .filter(|(_, at)| at.elapsed() < HANDED_FOR)
             .map(|(height, _)| height);
+        if self.streaming && self.open {
+            return (child, (child, None, false));
+        }
         let held = id.and_then(|id| {
             window.with_element_state(id, |state: Option<Option<State>>, _| {
                 let state = state.flatten();
@@ -210,7 +221,7 @@ impl gpui::Element for Smooth {
         let natural = f32::from(window.layout_bounds(*child).size.height);
         let target = if self.open { natural } else { 0. };
         let now = super::now();
-        let still = cx.reduce_motion();
+        let still = self.streaming || cx.reduce_motion();
         let height = match id {
             Some(id) => window.with_element_state(id, |state: Option<Option<State>>, window| {
                 // A handed height restarts an element that was already at rest, such as the
@@ -287,6 +298,32 @@ impl gpui::Element for Smooth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn streaming_text_uses_its_full_height_and_can_hand_it_off(cx: &mut gpui::TestAppContext) {
+        use gpui::{Styled as _, div, point, size};
+        let cx = cx.add_empty_window();
+        for height in [20., 80.] {
+            let ((_, held, _), clipped) =
+                cx.draw(point(px(0.), px(0.)), size(px(400.), px(300.)), |_, _| {
+                    smooth("answer", div().h(px(height)))
+                        .grow_in(true)
+                        .streaming(true)
+                });
+            assert_eq!(held, None);
+            assert!(!clipped);
+        }
+        hand_off(["answer"], "fold".into(), 0.);
+        HANDED.with(|map| {
+            let height = map
+                .borrow()
+                .get("fold")
+                .expect("fold starts at the last streamed height")
+                .0;
+            assert!((height - 80.).abs() < f32::EPSILON);
+        });
+    }
 
     #[test]
     fn painted_heights_stay_bounded_and_keep_the_rows_painted_last() {

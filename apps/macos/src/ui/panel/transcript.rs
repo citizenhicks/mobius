@@ -290,6 +290,7 @@ impl Workspace {
             .transcript_scrolls
             .get(&**scope)
             .map_or(&[][..], |state| &state.rows[..]);
+        let mut streaming = false;
         let row = rows.get(index).and_then(|id| {
             let tab = self.content.tabs.get(&**scope)?;
             let (transcript, session) = match &tab.content {
@@ -304,10 +305,11 @@ impl Workspace {
                 return self.load_more(scope, &tab.content, cx);
             }
             let row = transcript.row(id)?;
+            streaming = crate::ui::transcript::streaming_row(transcript, row);
             Some(self.transcript_row_view(transcript, row, session, scope, cx))
         });
         let id = rows.get(index).map_or("", |id| &**id);
-        self.transcript_list_item(scope, id, index + 1 == rows.len(), row)
+        self.transcript_list_item(scope, id, index + 1 == rows.len(), streaming, row)
     }
 
     /// The button that asks for a document's earlier page, keeping the reader in place.

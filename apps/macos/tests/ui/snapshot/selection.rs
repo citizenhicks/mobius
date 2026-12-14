@@ -15,15 +15,19 @@ use gpui::{
 
 pub(super) const SCENARIOS: &[Scenario] = &[("chat-selection", select_transcript)];
 
+thread_local! {
+    pub(super) static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const PROSE: &str = "selection:assistant:done:final_answer";
 const EXPECTED: &str = "The pills row is tightened.";
 
 #[expect(
     clippy::expect_used,
-    clippy::indexing_slicing,
     reason = "a self-checking scenario: a failed step or missing probe is the failure report, as in tests"
 )]
 fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    PENDING.set(true);
     open_chat(this, window, cx);
     assert!(
         matches!(this.page_tabs.first(), Some(PageTab::Chat(_))),
@@ -47,15 +51,24 @@ fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context
             }
         }
         assert!(ready, "chat-selection could not open the fixture chat");
-        cx.update(|window, cx| window.draw(cx).clear(cx))
-            .expect("initial transcript frame");
-        wait(cx.background_executor(), 32).await;
-        let bounds = cx
-            .update(|window, cx| {
-                window.draw(cx).clear(cx);
-                PROBES.with(|probes| probes.borrow()[PROSE])
-            })
-            .expect("selection text bounds");
+        // Wait for the list's arrival motion before choosing the drag coordinates.
+        let mut previous = None;
+        let mut stable = 0;
+        for _ in 0..80 {
+            wait(cx.background_executor(), 32).await;
+            let bounds = cx.update(prose_bounds).expect("selection fixture frame");
+            if bounds.is_some() && previous == bounds {
+                stable += 1;
+                if stable == 3 {
+                    break;
+                }
+            } else {
+                stable = 0;
+                previous = bounds;
+            }
+        }
+        assert_eq!(stable, 3, "selection target did not settle");
+        let bounds = previous.expect("selection text bounds");
         let start = point(bounds.left(), bounds.top() + px(10.));
         let end = point(bounds.right() - px(1.), start.y);
         cx.update(|window, cx| {
@@ -110,9 +123,17 @@ fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context
             assert_eq!(copied.as_deref(), Some(EXPECTED));
         })
         .expect("copy selected fixture text");
+        PENDING.set(false);
         eprintln!("chat-selection: selection and copy survived six unrelated frames");
     })
     .detach();
+}
+
+fn prose_bounds(window: &mut Window, cx: &mut App) -> Option<gpui::Bounds<Pixels>> {
+    PROBES.with(|probes| probes.borrow_mut().remove(PROSE));
+    window.refresh();
+    window.draw(cx).clear(cx);
+    PROBES.with(|probes| probes.borrow().get(PROSE).copied())
 }
 
 fn move_pointer(

@@ -574,7 +574,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn refresh_removable_files(&mut self) {
-        let revision = self.client.state.transcript.revision();
+        let revision = self.client.state.transcript.files_revision();
         if self
             .chat_ui
             .removable_revision

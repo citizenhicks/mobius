@@ -64,6 +64,12 @@ pub(crate) struct GitOperation<'a> {
 }
 
 impl GitOperation<'_> {
+    pub(crate) async fn read_untracked(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        self.sandbox
+            .read_bytes(path, limit, SandboxMode::WorkspaceWrite)
+            .await
+    }
+
     pub(crate) async fn execute(&self, args: &[&str]) -> Result<CommandOutput> {
         let _execution = self.sandbox.execution_lease().await?;
         let mut arguments = GIT_ARGUMENTS.to_vec();

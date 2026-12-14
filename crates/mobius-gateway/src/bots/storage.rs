@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS bot_session_cursors (
 
 // Optional integrations create their own metadata without changing the existing catalog.
 const OPTIONAL_SCHEMA: &str = "
+CREATE INDEX IF NOT EXISTS routine_runs_session_recent ON routine_runs(session_id, ordinal DESC);
 CREATE INDEX IF NOT EXISTS pending_watch_actions ON hook_outbox(bot_id,binding_id) WHERE accepted=0 AND retry_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS watch_setups (
     id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -497,16 +498,45 @@ impl BotStorage {
     }
 
     pub(super) fn history(&self, routine_id: Option<&str>) -> Result<Vec<RoutineRun>> {
-        let connection = self.lock()?;
-        let filter = if routine_id.is_some() {
-            "WHERE routine_id = ?1"
+        match routine_id {
+            Some(id) => self.runs("WHERE routine_id = ?1 ORDER BY ordinal DESC", [id]),
+            None => self.runs("ORDER BY ordinal DESC", []),
+        }
+    }
+
+    pub(crate) fn running_runs(&self) -> Result<Vec<RoutineRun>> {
+        self.runs("WHERE status = 'running' ORDER BY ordinal DESC", [])
+    }
+
+    pub(crate) fn recent_bot_runs(&self, bot_id: &str) -> Result<Vec<RoutineRun>> {
+        self.runs(
+            "WHERE bot_id = ?1 ORDER BY ordinal DESC LIMIT 100",
+            [bot_id],
+        )
+    }
+
+    pub(crate) fn session_run(
+        &self,
+        session_id: &SessionId,
+        running_only: bool,
+    ) -> Result<Option<RoutineRun>> {
+        let query = if running_only {
+            "WHERE session_id = ?1 AND status = 'running' ORDER BY ordinal DESC LIMIT 1"
         } else {
-            ""
+            "WHERE session_id = ?1 ORDER BY ordinal DESC LIMIT 1"
         };
-        let mut statement =
-            connection.prepare(&format!("{RUN_SELECT} {filter} ORDER BY ordinal DESC"))?;
+        Ok(self.runs(query, [session_id])?.pop())
+    }
+
+    fn runs(
+        &self,
+        clause: &'static str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<RoutineRun>> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare_cached(&format!("{RUN_SELECT} {clause}"))?;
         let runs = statement
-            .query_map(rusqlite::params_from_iter(routine_id), run_from_row)?
+            .query_map(parameters, run_from_row)?
             .map(|run| {
                 let run = run?;
                 validate_run(&run)?;
@@ -557,11 +587,7 @@ impl BotStorage {
         &self,
         operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut connection = self.lock()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = operation(&transaction)?;
-        transaction.commit()?;
-        drop(connection);
+        let result = self.quiet_transaction(operation)?;
         if let Some((notify, activity)) = self.telemetry_notify.get() {
             if let Some(activity) = activity.upgrade() {
                 activity.wake();
@@ -570,6 +596,18 @@ impl BotStorage {
                 notify.notify_one();
             }
         }
+        Ok(result)
+    }
+
+    pub(super) fn quiet_transaction<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = operation(&transaction)?;
+        transaction.commit()?;
+        drop(connection);
         Ok(result)
     }
 }
@@ -727,6 +765,26 @@ pub(super) const fn status_text(status: RoutineRunStatus) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_run_selects_the_newest_matching_status_without_loading_other_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, _) = BotStorage::open(&root.path().join(STATE_FILE)).unwrap();
+        store.lock().unwrap().execute_batch(
+            "INSERT INTO routine_runs(id, routine_id, bot_id, started_at, finished_at, status, session_id)
+             VALUES ('00000000-0000-0000-0000-000000000001','r','b',1,NULL,'running','chat'),
+                    ('00000000-0000-0000-0000-000000000002','r','b',2,3,'succeeded','chat'),
+                    ('invalid','other','other',3,4,'failed','other');"
+        ).unwrap();
+        let id = SessionId::new("chat").unwrap();
+        assert_eq!(
+            store.session_run(&id, false).unwrap().unwrap().started_at,
+            2
+        );
+        assert_eq!(store.session_run(&id, true).unwrap().unwrap().started_at, 1);
+        assert_eq!(store.recent_bot_runs("b").unwrap().len(), 2);
+        assert_eq!(store.running_runs().unwrap().len(), 1);
+    }
 
     #[test]
     fn optional_metadata_tables_are_available_for_existing_schema_six() {

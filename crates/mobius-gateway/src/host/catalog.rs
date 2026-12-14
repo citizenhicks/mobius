@@ -117,39 +117,25 @@ pub(super) async fn restore_pending_approval_activities(
     activities: &SessionActivities,
 ) -> Result<()> {
     let mut catalog = activities.lock().await;
-    let mut cursor = None;
-    loop {
-        let page = checkpoints
-            .list_sessions_page(SessionPageRequest {
-                owner_id: None,
-                cursor,
-                limit: SESSION_PAGE_SIZE,
-            })
-            .await?;
-        for summary in page.sessions {
-            let Some(runtime) =
-                super::SessionRuntimeState::load(checkpoints.as_ref(), &summary.session_id).await?
-            else {
-                continue;
-            };
-            let Some(approval) = runtime.undecided_approval else {
-                continue;
-            };
-            let activity = SessionActivity {
-                state: SessionActivityState::AwaitingApproval,
-                turn_id: Some(approval.turn_id),
-                approval_request_id: Some(approval.id),
-                started_at: runtime
-                    .active_turn
-                    .map(|active| active.started_at_ms.div_euclid(1_000)),
-                ..SessionActivity::default()
-            };
-            catalog.update(summary, activity)?;
-        }
-        let Some(next) = page.next_cursor else {
-            break;
+    for summary in checkpoints.pending_approval_sessions().await? {
+        let Some(runtime) =
+            super::SessionRuntimeState::load(checkpoints.as_ref(), &summary.session_id).await?
+        else {
+            continue;
         };
-        cursor = Some(next);
+        let Some(approval) = runtime.undecided_approval else {
+            continue;
+        };
+        let activity = SessionActivity {
+            state: SessionActivityState::AwaitingApproval,
+            turn_id: Some(approval.turn_id),
+            approval_request_id: Some(approval.id),
+            started_at: runtime
+                .active_turn
+                .map(|active| active.started_at_ms.div_euclid(1_000)),
+            ..SessionActivity::default()
+        };
+        catalog.update(summary, activity)?;
     }
     drop(catalog);
     Ok(())

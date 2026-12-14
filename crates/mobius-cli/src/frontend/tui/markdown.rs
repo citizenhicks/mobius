@@ -1,5 +1,9 @@
 //! Small Markdown-to-ratatui renderer for assistant transcript messages.
 
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pulldown_cmark::{
     Alignment, BrokenLink, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
@@ -7,6 +11,20 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::frontend::theme::{Role, current};
+
+/// Clickable link span located by UTF-8 byte range within its rendered logical line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LinkSpan {
+    pub(super) range: Range<usize>,
+    pub(super) href: Arc<str>,
+}
+
+/// One rendered Markdown line together with any clickable link spans it contains.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RenderedLine {
+    pub(super) line: Line<'static>,
+    pub(super) links: Vec<LinkSpan>,
+}
 
 fn options() -> Options {
     let mut options = Options::empty();
@@ -17,13 +35,49 @@ fn options() -> Options {
 }
 
 pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
-    render_with_mode(source, base, width, true)
+    render_with_mode(source, base, width, true, None)
+        .0
+        .into_iter()
+        .map(|rendered| rendered.line)
+        .collect()
 }
 
-/// Logical lines for the reader: table layout uses the viewport width, but prose soft wraps
-/// are left to the reader so they never become copied hard breaks.
+/// Logical lines for the reader: table layout uses the viewport width, prose soft wraps
+/// are left to the reader, and clickable link spans retain byte offsets into each line.
+pub(super) fn logical_with_links(source: &str, base: Style, width: usize) -> Vec<RenderedLine> {
+    render_with_mode(source, base, width, false, None).0
+}
+
+#[cfg(test)]
 pub(super) fn logical(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
-    render_with_mode(source, base, width, false)
+    logical_with_links(source, base, width)
+        .into_iter()
+        .map(|rendered| rendered.line)
+        .collect()
+}
+
+fn next_fence_owner() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy)]
+struct FenceReuse {
+    owner: u64,
+    /// `Some(has_lines)` enables incremental highlighting; `has_lines` tells whether at least
+    /// one complete code line is already rendered in `previous`.
+    reuse_has_lines: Option<bool>,
+}
+
+struct FenceOutput {
+    /// Start index in `Writer::lines` for the active fence's completed lines.
+    start: usize,
+    /// Exclusive end index in `Writer::lines` for the newly rendered completed lines.
+    completed_end: usize,
+    /// Total `Writer::lines` immediately after the fence (including any trailing partial line).
+    end_after_partial: usize,
+    incremental: bool,
+    closed_by_following: bool,
 }
 
 fn render_with_mode(
@@ -31,13 +85,15 @@ fn render_with_mode(
     base: Style,
     width: usize,
     soft_wrap: bool,
-) -> Vec<Line<'static>> {
+    stream_fence: Option<FenceReuse>,
+) -> (Vec<RenderedLine>, Option<FenceOutput>) {
     let mut writer = Writer::new(base, width);
+    writer.stream_fence = stream_fence;
     writer.soft_wrap = soft_wrap;
     for event in Parser::new_ext(source, options()) {
         writer.event(event);
     }
-    writer.finish()
+    writer.finish_with_fence()
 }
 
 /// Optional leading prefix applied to rendered markdown lines (`first` on line 0, `rest` after).
@@ -61,11 +117,20 @@ pub(super) struct StreamCache {
     prefix_lines: usize,
     prefix_has_unresolved_ref: bool,
     prefix_has_html: bool,
+    fence_owner: u64,
+    fence_range: Option<Range<usize>>,
 }
 
 impl StreamCache {
     pub(super) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    fn fence_owner(&mut self) -> u64 {
+        if self.fence_owner == 0 {
+            self.fence_owner = next_fence_owner();
+        }
+        self.fence_owner
     }
 
     #[cfg(test)]
@@ -85,8 +150,19 @@ impl StreamCache {
         self.render_into_mode(source, base, width, prefix, target, true)
     }
 
-    /// Incrementally updates logical (unwrapped prose) lines for the reader and returns the index
-    /// of the first modified line.
+    /// Incrementally updates logical (unwrapped prose) lines and link spans for the reader,
+    /// returning the index of the first modified line.
+    pub(super) fn render_logical_links_into(
+        &mut self,
+        source: &str,
+        base: Style,
+        width: usize,
+        target: &mut Vec<RenderedLine>,
+    ) -> usize {
+        self.render_into_mode(source, base, width, None, target, false)
+    }
+
+    #[cfg(test)]
     pub(super) fn render_logical_into(
         &mut self,
         source: &str,
@@ -97,13 +173,13 @@ impl StreamCache {
         self.render_into_mode(source, base, width, None, target, false)
     }
 
-    fn render_into_mode(
+    fn render_into_mode<S: From<RenderedLine> + PartialEq>(
         &mut self,
         source: &str,
         base: Style,
         width: usize,
         prefix: Option<LinePrefix>,
-        target: &mut Vec<Line<'static>>,
+        target: &mut Vec<S>,
         soft_wrap: bool,
     ) -> usize {
         let changed_layout = self.width != width
@@ -136,19 +212,33 @@ impl StreamCache {
                 self.prefix_lines = 0;
                 self.prefix_has_unresolved_ref = false;
                 self.prefix_has_html = false;
+                self.fence_range = None;
                 target.clear();
-                append_prefixed(
-                    target,
-                    render_with_mode(source, base, width, soft_wrap),
-                    prefix,
+                let (rendered, fence) = render_with_mode(
+                    source,
+                    base,
+                    width,
+                    soft_wrap,
+                    Some(FenceReuse {
+                        owner: self.fence_owner(),
+                        reuse_has_lines: None,
+                    }),
                 );
+                let still_tail = fence.as_ref().is_some_and(|output| {
+                    rendered.len() == output.end_after_partial && !output.closed_by_following
+                });
+                append_prefixed(target, rendered, prefix);
+                if still_tail && let Some(output) = fence {
+                    self.fence_range = Some(output.start..output.completed_end);
+                }
                 0
             }
             Some(tail) => {
                 let keep = self.prefix_lines;
-                target.truncate(keep);
+                let previous = target.split_off(keep);
                 let (finished, remaining) = tail.split_at_checked(split).unwrap_or(("", tail));
                 if !finished.is_empty() {
+                    self.fence_range = None;
                     let (rendered, unresolved_ref, has_html) =
                         render_prefix_chunk(finished, base, width, soft_wrap);
                     append_prefixed(target, rendered, prefix);
@@ -157,12 +247,83 @@ impl StreamCache {
                     self.prefix_has_unresolved_ref |= unresolved_ref;
                     self.prefix_has_html |= has_html;
                 }
-                append_prefixed(
-                    target,
-                    render_with_mode(remaining, base, width, soft_wrap),
-                    prefix,
+                let prev_fence = self.fence_range.take().filter(|range| {
+                    finished.is_empty() && range.start >= keep && range.end <= keep + previous.len()
+                });
+                let owner = self.fence_owner();
+                let (rendered, fence) = render_with_mode(
+                    remaining,
+                    base,
+                    width,
+                    soft_wrap,
+                    Some(FenceReuse {
+                        owner,
+                        reuse_has_lines: prev_fence.as_ref().map(|range| !range.is_empty()),
+                    }),
                 );
-                keep
+                let still_tail = fence.as_ref().is_some_and(|output| {
+                    rendered.len() == output.end_after_partial && !output.closed_by_following
+                });
+                if let (Some(prev_range), Some(output)) = (prev_fence, fence.as_ref())
+                    && output.incremental
+                {
+                    let rel_start = prev_range.start - keep;
+                    let rel_end = prev_range.end - keep;
+                    let has_output = !rendered.is_empty() || rel_start < rel_end;
+                    let mut before = Vec::with_capacity(rel_start);
+                    if !target.is_empty() && has_output {
+                        before.push(blank_prefixed(prefix).into());
+                    }
+                    let mut rendered_iter = rendered.into_iter();
+                    for line in rendered_iter.by_ref().take(output.start) {
+                        let is_first = target.is_empty() && before.is_empty();
+                        before.push(apply_prefix(line, prefix, is_first).into());
+                    }
+                    if previous.get(..rel_start) == Some(before.as_slice()) {
+                        let mut prev_iter = previous.into_iter();
+                        target.extend(prev_iter.by_ref().take(rel_end));
+                        let added_completed = output.completed_end.saturating_sub(output.start);
+                        for line in rendered_iter.by_ref().take(added_completed) {
+                            let is_first = target.is_empty();
+                            target.push(apply_prefix(line, prefix, is_first).into());
+                        }
+                        let new_fence_end = target.len();
+                        for line in rendered_iter {
+                            let is_first = target.is_empty();
+                            target.push(apply_prefix(line, prefix, is_first).into());
+                        }
+                        if still_tail {
+                            self.fence_range = Some(prev_range.start..new_fence_end);
+                        }
+                        self.source_bytes = source.len();
+                        return keep
+                            + rel_end
+                            + target
+                                .iter()
+                                .skip(keep + rel_end)
+                                .zip(prev_iter)
+                                .take_while(|(a, b)| *a == b)
+                                .count();
+                    }
+                    let (full, _) = render_with_mode(remaining, base, width, soft_wrap, None);
+                    append_prefixed(target, full, prefix);
+                } else {
+                    let before_append = target.len();
+                    let had_blank = !target.is_empty() && !rendered.is_empty();
+                    append_prefixed(target, rendered, prefix);
+                    if still_tail && let Some(output) = fence {
+                        let offset = before_append + usize::from(had_blank);
+                        self.fence_range =
+                            Some((offset + output.start)..(offset + output.completed_end));
+                    }
+                }
+                // Container layout and reference resolution may change any tail line.
+                keep + target
+                    .iter()
+                    .skip(keep)
+                    .zip(&previous)
+                    .take_while(|(a, b)| a == b)
+                    .count()
             }
         };
         self.source_bytes = source.len();
@@ -170,33 +331,59 @@ impl StreamCache {
     }
 }
 
-fn append_prefixed(
-    target: &mut Vec<Line<'static>>,
-    lines: Vec<Line<'static>>,
+impl From<RenderedLine> for Line<'static> {
+    fn from(rendered: RenderedLine) -> Self {
+        rendered.line
+    }
+}
+
+fn blank_prefixed(prefix: Option<LinePrefix>) -> RenderedLine {
+    let mut blank = Line::default();
+    if let Some(prefix) = prefix {
+        blank
+            .spans
+            .insert(0, Span::styled(prefix.rest, prefix.style));
+    }
+    RenderedLine {
+        line: blank,
+        links: Vec::new(),
+    }
+}
+
+fn apply_prefix(
+    mut rendered: RenderedLine,
+    prefix: Option<LinePrefix>,
+    first: bool,
+) -> RenderedLine {
+    if let Some(prefix) = prefix {
+        let marker = if first { prefix.first } else { prefix.rest };
+        rendered
+            .line
+            .spans
+            .insert(0, Span::styled(marker, prefix.style));
+        let shift = marker.len();
+        for link in &mut rendered.links {
+            link.range.start = link.range.start.saturating_add(shift);
+            link.range.end = link.range.end.saturating_add(shift);
+        }
+    }
+    rendered
+}
+
+fn append_prefixed<S: From<RenderedLine> + PartialEq>(
+    target: &mut Vec<S>,
+    lines: Vec<RenderedLine>,
     prefix: Option<LinePrefix>,
 ) {
     if lines.is_empty() {
         return;
     }
     if !target.is_empty() {
-        let mut blank = Line::default();
-        if let Some(prefix) = prefix {
-            blank
-                .spans
-                .insert(0, Span::styled(prefix.rest, prefix.style));
-        }
-        target.push(blank);
+        target.push(blank_prefixed(prefix).into());
     }
-    for mut line in lines {
-        if let Some(prefix) = prefix {
-            let marker = if target.is_empty() {
-                prefix.first
-            } else {
-                prefix.rest
-            };
-            line.spans.insert(0, Span::styled(marker, prefix.style));
-        }
-        target.push(line);
+    for rendered in lines {
+        let first = target.is_empty();
+        target.push(apply_prefix(rendered, prefix, first).into());
     }
 }
 
@@ -205,7 +392,7 @@ fn render_prefix_chunk(
     base: Style,
     width: usize,
     soft_wrap: bool,
-) -> (Vec<Line<'static>>, bool, bool) {
+) -> (Vec<RenderedLine>, bool, bool) {
     let mut has_unresolved_ref = false;
     let mut has_html = false;
     let mut callback = |_: BrokenLink<'_>| {
@@ -268,21 +455,36 @@ struct Item {
     first_line: bool,
 }
 
+struct CellSpan {
+    span: Span<'static>,
+    link: Option<Arc<str>>,
+}
+
 #[derive(Default)]
 struct Table {
     alignments: Vec<Alignment>,
-    rows: Vec<(Vec<Vec<Span<'static>>>, bool)>,
-    row: Vec<Vec<Span<'static>>>,
-    cell: Vec<Span<'static>>,
+    rows: Vec<(Vec<Vec<CellSpan>>, bool)>,
+    row: Vec<Vec<CellSpan>>,
+    cell: Vec<CellSpan>,
     in_head: bool,
 }
 
+struct ActiveLink {
+    href: Arc<str>,
+    clickable: bool,
+    had_text: bool,
+}
+
 struct Writer {
+    stream_fence: Option<FenceReuse>,
+    fence_output: Option<FenceOutput>,
     soft_wrap: bool,
     base: Style,
     width: usize,
-    lines: Vec<Line<'static>>,
+    lines: Vec<RenderedLine>,
     current: Option<Line<'static>>,
+    current_bytes: usize,
+    current_links: Vec<LinkSpan>,
     styles: Vec<Style>,
     lists: Vec<Option<u64>>,
     items: Vec<Item>,
@@ -291,18 +493,22 @@ struct Writer {
     code_language: String,
     code_buffer: String,
     needs_blank: bool,
-    link: Option<String>,
+    active_link: Option<ActiveLink>,
     table: Option<Table>,
 }
 
 impl Writer {
     fn new(base: Style, width: usize) -> Self {
         Self {
+            stream_fence: None,
+            fence_output: None,
             soft_wrap: true,
             base,
             width: width.max(1),
             lines: Vec::new(),
             current: None,
+            current_bytes: 0,
+            current_links: Vec::new(),
             styles: vec![Style::default()],
             lists: Vec::new(),
             items: Vec::new(),
@@ -311,17 +517,25 @@ impl Writer {
             code_language: String::new(),
             code_buffer: String::new(),
             needs_blank: false,
-            link: None,
+            active_link: None,
             table: None,
         }
     }
 
-    fn finish(mut self) -> Vec<Line<'static>> {
+    fn finish(self) -> Vec<RenderedLine> {
+        self.finish_with_fence().0
+    }
+
+    fn finish_with_fence(mut self) -> (Vec<RenderedLine>, Option<FenceOutput>) {
         self.flush();
-        while self.lines.last().is_some_and(|line| line.spans.is_empty()) {
+        while self
+            .lines
+            .last()
+            .is_some_and(|rendered| rendered.line.spans.is_empty())
+        {
             self.lines.pop();
         }
-        self.lines
+        (self.lines, self.fence_output)
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -398,21 +612,21 @@ impl Writer {
             Tag::Strikethrough => {
                 self.push_style(Style::default().add_modifier(Modifier::CROSSED_OUT));
             }
-            Tag::Link {
-                link_type,
-                dest_url,
-                ..
-            } => {
-                self.link = (!matches!(
-                    link_type,
-                    pulldown_cmark::LinkType::Autolink | pulldown_cmark::LinkType::Email
-                ))
-                .then(|| dest_url.into_string());
-                self.push_style(
+            Tag::Link { dest_url, .. } => {
+                let clickable = super::links::parse(&dest_url).is_some();
+                self.active_link = Some(ActiveLink {
+                    href: Arc::from(dest_url.as_ref()),
+                    clickable,
+                    had_text: false,
+                });
+                let style = if clickable {
                     current()
                         .style(Role::Info)
-                        .add_modifier(Modifier::UNDERLINED),
-                );
+                        .add_modifier(Modifier::UNDERLINED)
+                } else {
+                    Style::default()
+                };
+                self.push_style(style);
             }
             Tag::Table(alignments) => {
                 self.start_block();
@@ -469,15 +683,19 @@ impl Writer {
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => self.pop_style(),
             TagEnd::Link => {
                 self.pop_style();
-                if let Some(destination) = self.link.take() {
-                    self.push(" (");
-                    self.push_styled(
-                        &destination,
+                if let Some(active) = self.active_link.take()
+                    && !active.had_text
+                    && !active.href.is_empty()
+                {
+                    let style = if active.clickable {
                         current()
                             .style(Role::Info)
-                            .add_modifier(Modifier::UNDERLINED),
-                    );
-                    self.push(")");
+                            .add_modifier(Modifier::UNDERLINED)
+                    } else {
+                        Style::default()
+                    };
+                    let link = active.clickable.then_some(Arc::clone(&active.href));
+                    self.push_styled_with_link(&active.href, style, link);
                 }
             }
             TagEnd::Table => self.end_table(),
@@ -558,14 +776,36 @@ impl Writer {
     }
 
     fn push_styled(&mut self, text: &str, style: Style) {
+        let link = if let Some(active) = self.active_link.as_mut() {
+            if !text.is_empty() {
+                active.had_text = true;
+            }
+            active.clickable.then(|| Arc::clone(&active.href))
+        } else {
+            None
+        };
+        self.push_styled_with_link(text, style, link);
+    }
+
+    fn push_styled_with_link(&mut self, text: &str, style: Style, link: Option<Arc<str>>) {
         let style = self.styles.last().copied().unwrap_or_default().patch(style);
         if let Some(table) = self.table.as_mut() {
-            table.cell.push(Span::styled(text.to_owned(), style));
+            table.cell.push(CellSpan {
+                span: Span::styled(text.to_owned(), style),
+                link,
+            });
             return;
         }
         self.ensure_line();
         if let Some(line) = self.current.as_mut() {
+            let start = self.current_bytes;
             line.push_span(Span::styled(text.to_owned(), style));
+            self.current_bytes = self.current_bytes.saturating_add(text.len());
+            if let Some(href) = link
+                && self.current_bytes > start
+            {
+                push_link_span(&mut self.current_links, start..self.current_bytes, href);
+            }
         }
     }
 
@@ -597,10 +837,14 @@ impl Writer {
         if self.in_code_block {
             line.push_span(Span::styled("│ ", theme.style(Role::Neutral)));
         }
+        self.current_bytes = line.spans.iter().map(|span| span.content.len()).sum();
+        self.current_links.clear();
         self.current = Some(line);
     }
 
     fn flush(&mut self) {
+        let links = std::mem::take(&mut self.current_links);
+        self.current_bytes = 0;
         if let Some(line) = self.current.take()
             && !line.spans.is_empty()
         {
@@ -612,21 +856,30 @@ impl Writer {
                 continuation.push_str("│ ");
             }
             if self.soft_wrap {
-                self.lines.extend(wrap_line(
-                    line,
-                    self.width,
-                    &continuation,
-                    self.in_code_block,
-                ));
+                self.lines.extend(
+                    wrap_line(line, self.width, &continuation, self.in_code_block)
+                        .into_iter()
+                        .map(|line| RenderedLine {
+                            line,
+                            links: Vec::new(),
+                        }),
+                );
             } else {
-                self.lines.push(line);
+                self.lines.push(RenderedLine { line, links });
             }
         }
     }
 
     fn push_blank(&mut self) {
-        if self.lines.last().is_none_or(|line| !line.spans.is_empty()) {
-            self.lines.push(Line::default());
+        if self
+            .lines
+            .last()
+            .is_none_or(|rendered| !rendered.line.spans.is_empty())
+        {
+            self.lines.push(RenderedLine {
+                line: Line::default(),
+                links: Vec::new(),
+            });
         }
     }
 
@@ -641,19 +894,59 @@ impl Writer {
         }
     }
 
+    fn push_code_spans(&mut self, spans: Vec<Span<'static>>) {
+        self.ensure_line();
+        if let Some(line) = self.current.as_mut() {
+            line.spans.extend(spans);
+        }
+        self.flush();
+    }
+
     fn end_code_block(&mut self) {
         let code = std::mem::take(&mut self.code_buffer);
+        if let Some(fence) = self.stream_fence.take()
+            && let Some(streamed) = super::highlight::streaming_lines(
+                fence.owner,
+                &code,
+                &self.code_language,
+                fence.reuse_has_lines.is_some(),
+            )
+        {
+            let start = self.lines.len();
+            if streamed.incremental
+                && fence.reuse_has_lines == Some(true)
+                && let Some(item) = self.items.last_mut()
+            {
+                item.first_line = false;
+            }
+            for spans in streamed.completed {
+                self.push_code_spans(spans);
+            }
+            let completed_end = self.lines.len();
+            if let Some(spans) = streamed.partial {
+                self.push_code_spans(spans);
+            }
+            self.fence_output = Some(FenceOutput {
+                start,
+                completed_end,
+                end_after_partial: self.lines.len(),
+                incremental: streamed.incremental,
+                closed_by_following: false,
+            });
+            self.in_code_block = false;
+            self.needs_blank = true;
+            return;
+        }
+        if let Some(output) = self.fence_output.as_mut() {
+            output.closed_by_following = true;
+        }
         let lines = super::highlight::lines(&code, &self.code_language).unwrap_or_else(|| {
             code.lines()
                 .map(|line| vec![Span::styled(line.to_owned(), current().style(Role::Code))])
                 .collect()
         });
         for spans in lines {
-            self.ensure_line();
-            if let Some(line) = self.current.as_mut() {
-                line.spans.extend(spans);
-            }
-            self.flush();
+            self.push_code_spans(spans);
         }
         self.in_code_block = false;
         self.needs_blank = true;
@@ -686,12 +979,20 @@ impl Writer {
                         .style(Role::AccentStrong)
                         .add_modifier(Modifier::BOLD);
                     for span in label {
-                        self.push_styled(&span.content, span.style.patch(header_style));
+                        self.push_styled_with_link(
+                            &span.span.content,
+                            span.span.style.patch(header_style),
+                            span.link.as_ref().map(Arc::clone),
+                        );
                     }
                     self.push(": ");
                 }
                 for span in cell {
-                    self.push_styled(&span.content, span.style);
+                    self.push_styled_with_link(
+                        &span.span.content,
+                        span.span.style,
+                        span.link.as_ref().map(Arc::clone),
+                    );
                 }
                 self.flush();
             }
@@ -706,7 +1007,7 @@ impl Writer {
                 .iter()
                 .map(|width| {
                     let cell = row_cells.next().unwrap_or_default();
-                    wrap_line(Line::from(cell), (*width).max(1), "", false)
+                    wrap_cell_spans(&cell, (*width).max(1))
                 })
                 .collect();
             let height = cells.iter().map(Vec::len).max().unwrap_or(1);
@@ -729,7 +1030,7 @@ impl Writer {
 
     fn render_table_row(
         &mut self,
-        cells: &[Vec<Line<'static>>],
+        cells: &[Vec<Vec<CellSpan>>],
         widths: &[usize],
         alignments: &[Alignment],
         display_row: usize,
@@ -738,9 +1039,7 @@ impl Writer {
         let theme = current();
         let header_style = theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD);
         for (column, wrapped) in cells.iter().enumerate() {
-            let cell = wrapped
-                .get(display_row)
-                .map_or(&[][..], |line| line.spans.as_slice());
+            let cell = wrapped.get(display_row).map_or(&[][..], Vec::as_slice);
             if column > 0 {
                 self.push_styled(" │ ", theme.style(Role::Neutral));
             }
@@ -748,25 +1047,116 @@ impl Writer {
                 .get(column)
                 .copied()
                 .unwrap_or_default()
-                .saturating_sub(cell.iter().map(Span::width).sum());
+                .saturating_sub(cell.iter().map(|part| part.span.width()).sum());
             let left = match alignments.get(column) {
                 Some(Alignment::Right) => padding,
                 Some(Alignment::Center) => padding / 2,
                 Some(Alignment::Left | Alignment::None) | None => 0,
             };
             self.push(&" ".repeat(left));
-            for span in cell {
+            for part in cell {
                 let style = if header {
-                    span.style.patch(header_style)
+                    part.span.style.patch(header_style)
                 } else {
-                    span.style
+                    part.span.style
                 };
-                self.push_styled(&span.content, style);
+                self.push_styled_with_link(
+                    &part.span.content,
+                    style,
+                    part.link.as_ref().map(Arc::clone),
+                );
             }
-            self.push(&" ".repeat(padding - left));
+            self.push(&" ".repeat(padding.saturating_sub(left)));
         }
         self.flush();
     }
+}
+
+fn push_link_span(links: &mut Vec<LinkSpan>, range: Range<usize>, href: Arc<str>) {
+    if let Some(last) = links.last_mut()
+        && last.range.end == range.start
+        && Arc::ptr_eq(&last.href, &href)
+    {
+        last.range.end = range.end;
+    } else {
+        links.push(LinkSpan { range, href });
+    }
+}
+
+fn wrap_cell_spans(cell: &[CellSpan], width: usize) -> Vec<Vec<CellSpan>> {
+    let total_width: usize = cell.iter().map(|part| part.span.width()).sum();
+    if total_width <= width {
+        return vec![
+            cell.iter()
+                .map(|part| CellSpan {
+                    span: Span::styled(part.span.content.as_ref().to_owned(), part.span.style),
+                    link: part.link.as_ref().map(Arc::clone),
+                })
+                .collect(),
+        ];
+    }
+    let mut glyphs: Vec<(&str, Style, Option<&Arc<str>>, bool)> = Vec::new();
+    for part in cell {
+        for glyph in part.span.styled_graphemes(Style::default()) {
+            glyphs.push((
+                glyph.symbol,
+                glyph.style,
+                part.link.as_ref(),
+                glyph.is_whitespace(),
+            ));
+        }
+    }
+    let mut result = Vec::new();
+    let mut start = 0;
+    while start < glyphs.len() {
+        let mut used = 0;
+        let mut end = start;
+        let mut word_break = None;
+        while let Some(&(symbol, _, _, whitespace)) = glyphs.get(end) {
+            let next = used + Span::raw(symbol).width();
+            if next > width {
+                break;
+            }
+            used = next;
+            if whitespace && end > start {
+                word_break = Some(end);
+            }
+            end += 1;
+        }
+        if glyphs.get(end).is_some_and(|&(_, _, _, ws)| !ws)
+            && let Some(boundary) = word_break
+        {
+            end = boundary;
+        }
+        end = end.max(start + 1);
+        let mut wrapped: Vec<CellSpan> = Vec::new();
+        for &(symbol, style, link, _) in glyphs.get(start..end).unwrap_or_default() {
+            if let Some(last) = wrapped.last_mut()
+                && last.span.style == style
+                && match (&last.link, link) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                last.span.content.to_mut().push_str(symbol);
+            } else {
+                wrapped.push(CellSpan {
+                    span: Span::styled(symbol.to_owned(), style),
+                    link: link.map(Arc::clone),
+                });
+            }
+        }
+        result.push(wrapped);
+        start = end;
+        while glyphs.get(start).is_some_and(|&(_, _, _, ws)| ws) {
+            start += 1;
+        }
+    }
+    if result.is_empty() {
+        result.push(Vec::new());
+    }
+    result
 }
 
 fn allocate_table_widths(
@@ -780,7 +1170,7 @@ fn allocate_table_widths(
                 .rows
                 .iter()
                 .filter_map(|(row, _)| row.get(column))
-                .map(|cell| cell.iter().map(Span::width).sum())
+                .map(|cell| cell.iter().map(|part| part.span.width()).sum())
                 .max()
                 .unwrap_or(0)
         })
@@ -797,7 +1187,7 @@ fn allocate_table_widths(
                 .iter()
                 .filter_map(|(row, _)| row.get(column))
                 .any(|spans| {
-                    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                    let text: String = spans.iter().map(|s| s.span.content.as_ref()).collect();
                     text.contains('/') || text.contains("://")
                 });
             let compact = *natural <= 12;

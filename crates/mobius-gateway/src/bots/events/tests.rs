@@ -8,6 +8,21 @@ fn fixture() -> (tempfile::TempDir, BotStorage) {
     (root, storage)
 }
 
+#[test]
+fn cursor_bookkeeping_does_not_wake_the_dispatcher() {
+    use futures_util::FutureExt as _;
+    let (_root, storage) = fixture();
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let activity = Arc::new(crate::host::WorkActivity::new());
+    storage.attach_telemetry_notify(&notify, &activity);
+    storage
+        .advance_source_cursor(&SessionId::new("chat").unwrap(), "bot", 7)
+        .unwrap();
+    assert!(notify.notified().now_or_never().is_none());
+    storage.record_hook(&started("test")).unwrap();
+    assert!(notify.notified().now_or_never().is_some());
+}
+
 fn source() -> HookSource {
     HookSource::Session {
         session_id: SessionId::new("session-a").unwrap(),

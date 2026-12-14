@@ -127,7 +127,6 @@ impl HostState {
         }
 
         self.settle_idle().await;
-        self.telemetry.notify.notify_one();
         Ok(())
     }
 
@@ -139,6 +138,10 @@ impl HostState {
         validate_gateway_event(&journal.event.msg)?;
         let sequence_kind = classify_journal_sequence(self.sequence, journal.sequence, delivery)?;
         let sequence = journal.sequence;
+        if crate::host::bot_events::projects_to_bot(&journal.event.msg) {
+            self.bots.mark_session_dirty(self.running.session_id())?;
+            self.telemetry.notify.notify_one();
+        }
         let (mut record, blocks) = project_record(&*self.running, journal);
         let transcript = if sequence_kind == JournalSequence::Next {
             self.transcript

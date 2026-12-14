@@ -17,9 +17,16 @@ use tokio::time::MissedTickBehavior;
 use super::clipboard::{
     ClipboardPreparation, ClipboardUploads, UploadCandidate, prepare_clipboard,
 };
+use super::editor_pane::{
+    ClosedEditor, EditorEvent, EditorPane, EditorSource, OpenEditorRequest, RemoteFileBacking,
+    initial_editor_size,
+};
 use super::events::{handle_gateway_event, handle_gateway_history};
 use super::input::UiAction;
-use super::{Evict, InputDraft, TranscriptTone, TuiState};
+use super::links::{self, FileOpenRoute, LinkTarget, RemoteFileTarget};
+use super::{
+    Evict, InputDraft, PendingRemoteFileOpen, PendingRemoteFileSave, TranscriptTone, TuiState,
+};
 use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
 use crate::frontend::terminal::{Screen, TerminalGuard, next_input_batch};
@@ -49,6 +56,8 @@ const RECONNECT_BACKOFF: [Duration; 5] = [
 ];
 const RECONNECT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const CLEAR_SCREEN_AND_SCROLLBACK: &str = "\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
+const MAX_REMOTE_EDITOR_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REMOTE_WRITE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 struct PendingSessionCreation {
@@ -70,6 +79,96 @@ async fn copy_status(receiver: &mut Option<super::clipboard::CopyResult>) -> Str
         Ok(Ok(())) => "Copied · Esc clears selection".into(),
         Ok(Err(error)) => format!("Copy failed: {error}"),
         Err(_) => "Copy worker stopped".into(),
+    }
+}
+
+async fn recv_editor_event(editor: &mut Option<EditorPane>) -> Option<EditorEvent> {
+    match editor.as_mut() {
+        Some(pane) => pane.next_event().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn terminal_dimensions(terminal: &Screen) -> (u16, u16) {
+    terminal
+        .size()
+        .map_or((80, 24), |size| (size.width, size.height))
+}
+
+fn warm_highlighter_once() {
+    static HIGHLIGHT_WARM: std::sync::Once = std::sync::Once::new();
+    HIGHLIGHT_WARM.call_once(|| {
+        drop(
+            std::thread::Builder::new()
+                .name("mobius-highlight-warm".into())
+                .spawn(super::highlight::warm),
+        );
+    });
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "gateway frame handling keeps active frontend state explicit"
+)]
+async fn handle_gateway_event_stream(
+    event: mobius_gateway::Result<Option<mobius_gateway::wire::ServerFrame>>,
+    sender: &GatewaySender,
+    terminal_size: (u16, u16),
+    gateway: &mut ReadyPayload,
+    session: &mut SessionReadyPayload,
+    catalog: &mut UiCatalog,
+    state: &mut TuiState,
+    uploads: &mut ClipboardUploads,
+    pending_session_creation: &mut Option<PendingSessionCreation>,
+    clipboard_preparation: &mut Option<ClipboardPreparation>,
+    replaying: &mut bool,
+    events_open: &mut bool,
+    workspace_reference_open: bool,
+) -> Option<(FrontendExit, bool)> {
+    match event {
+        Ok(Some(frame)) => {
+            *replaying &= !replay_complete(&frame.message, &session.session.session_id);
+            let message = refresh_workspace(
+                sender,
+                frame.message,
+                session,
+                catalog,
+                state,
+                !*replaying,
+                workspace_reference_open,
+            )
+            .await?;
+            if let Some(done) = handle_incoming_message(
+                message,
+                sender,
+                terminal_size,
+                gateway,
+                session,
+                state,
+                uploads,
+                pending_session_creation,
+            )
+            .await
+            {
+                return Some(done);
+            }
+            request_git_summary(sender, &session.session.session_id, state).await;
+            None
+        }
+        closed => {
+            disconnect(
+                state,
+                uploads,
+                clipboard_preparation,
+                replaying,
+                closed.err().map_or_else(
+                    || "gateway disconnected · reconnecting".into(),
+                    |error| error.to_string(),
+                ),
+            );
+            *events_open = false;
+            None
+        }
     }
 }
 
@@ -126,14 +225,7 @@ pub(in crate::frontend) async fn run(
     gateway_endpoint: String,
     opening: crate::frontend::Opening,
 ) -> Result<(FrontendExit, GatewaySender, GatewayEvents)> {
-    static HIGHLIGHT_WARM: std::sync::Once = std::sync::Once::new();
-    HIGHLIGHT_WARM.call_once(|| {
-        drop(
-            std::thread::Builder::new()
-                .name("mobius-highlight-warm".into())
-                .spawn(super::highlight::warm),
-        );
-    });
+    warm_highlighter_once();
     let mut guard = TerminalGuard::alternate()?;
     let mut terminal = Screen::new(CrosstermBackend::new(io::stdout()))?;
     // The input reader already owns terminal replies when entering from a draft.
@@ -182,46 +274,26 @@ pub(in crate::frontend) async fn run(
                 wake_redraw(&mut dirty, replaying, &mut next_frame);
             }
             event = events.next(), if events_open => {
-                match event {
-                    Ok(Some(frame)) => {
-                        replaying &= !replay_complete(&frame.message, &session.session.session_id);
-                        let Some(message) = refresh_workspace(
-                            &sender, frame.message, session, &mut catalog, &mut state,
-                            !replaying, workspace_reference_open,
-                        ).await else {
-                            mark_dirty(&mut dirty, replaying, &mut next_frame);
-                            continue 'ui;
-                        };
-                        if let Some((next_exit, should_clear)) = handle_incoming_message(
-                            message,
-                            &sender,
-                            gateway,
-                            session,
-                            &mut state,
-                            &mut uploads,
-                            &mut pending_session_creation,
-                        )
-                        .await
-                        {
-                            clear_on_exit |= should_clear;
-                            exit = next_exit;
-                            break 'ui;
-                        }
-                        request_git_summary(&sender, &session.session.session_id, &mut state).await;
-                    }
-                    closed => {
-                        disconnect(
-                            &mut state,
-                            &mut uploads,
-                            &mut clipboard_preparation,
-                            &mut replaying,
-                            closed.err().map_or_else(
-                                || "gateway disconnected · reconnecting".into(),
-                                |error| error.to_string(),
-                            ),
-                        );
-                        events_open = false;
-                    }
+                if let Some((next_exit, should_clear)) = handle_gateway_event_stream(
+                    event,
+                    &sender,
+                    terminal_dimensions(&terminal),
+                    gateway,
+                    session,
+                    &mut catalog,
+                    &mut state,
+                    &mut uploads,
+                    &mut pending_session_creation,
+                    &mut clipboard_preparation,
+                    &mut replaying,
+                    &mut events_open,
+                    workspace_reference_open,
+                )
+                .await
+                {
+                    clear_on_exit |= should_clear;
+                    exit = next_exit;
+                    break 'ui;
                 }
                 mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
@@ -269,6 +341,16 @@ pub(in crate::frontend) async fn run(
             status = copy_status(&mut state.clipboard_copy), if state.clipboard_copy.is_some() => {
                 state.clipboard_copy = None;
                 state.reader.status(status);
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
+            }
+            editor_event = recv_editor_event(&mut state.editor), if state.editor.is_some() => {
+                handle_editor_event(
+                    editor_event,
+                    &sender,
+                    &session.session.session_id,
+                    &mut state,
+                )
+                .await;
                 mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             () = sleep_until_optional(state.reconnect_at), if state.reconnect_at.is_some() => {
@@ -645,11 +727,21 @@ async fn handle_terminal_input(
                 && state.preview.is_none()
                 && state.capability_overlay.is_none()
                 && !state.tasks_centre.open
+                && !state.editor_focused()
         )
         .then(|| state.snapshot_input_draft());
         let action = terminal_action(event, state, catalog, dirty);
         match action {
             UiAction::None => {}
+            UiAction::OpenLink(href) => {
+                open_transcript_link(&href, terminal, sender, session, gateway_endpoint, state)
+                    .await;
+                *dirty = true;
+            }
+            UiAction::CloseEditor => {
+                close_open_editor(sender, &session.session.session_id, state).await;
+                *dirty = true;
+            }
             UiAction::CopyTranscript(text) => {
                 if std::env::var_os("SSH_CONNECTION").is_some()
                     || std::env::var_os("SSH_TTY").is_some()
@@ -805,9 +897,14 @@ async fn handle_terminal_input(
     Ok(None)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "incoming gateway dispatch keeps active frontend state explicit"
+)]
 async fn handle_incoming_message(
     message: ServerMessage,
     sender: &GatewaySender,
+    terminal_size: (u16, u16),
     gateway: &mut ReadyPayload,
     session: &mut SessionReadyPayload,
     state: &mut TuiState,
@@ -824,7 +921,8 @@ async fn handle_incoming_message(
         _ => false,
     };
     let should_clear = settle_session_creation(&message, pending_session_creation);
-    if !handle_file_download_message(&message, sender, state).await
+    if !handle_remote_file_message(&message, sender, terminal_size, state).await
+        && !handle_file_download_message(&message, sender, state).await
         && let Some(message) =
             handle_upload_message(message, sender, state, uploads, &session.session.session_id)
                 .await
@@ -1195,6 +1293,15 @@ fn disconnect(
     }
     uploads.abort();
     state.upload_in_progress = false;
+    state.remote_file_open = None;
+    if let Some(save) = state.remote_file_save.take() {
+        let _kept = save.temp_dir.keep();
+        state.reader.status(format!(
+            "Disconnected while saving {} · local copy kept at {}",
+            save.display_path,
+            save.local_path.display()
+        ));
+    }
     state.disconnected = true;
     state.reconnect_at = Some(Instant::now() + reconnect_delay(0));
     while let Some(turn_id) = state.active_turns.pop() {
@@ -1276,9 +1383,14 @@ fn terminal_action(
                 *dirty |= state.insert_capability_overlay_paste(&text);
             } else if state.preview.is_none() && state.picker.is_none() && !state.tasks_centre.open
             {
-                let before = (state.composer.text.len(), state.input_limit_reached);
-                state.insert_paste(&text);
-                *dirty |= before != (state.composer.text.len(), state.input_limit_reached);
+                if let Some(editor) = state.editor.as_ref().filter(|pane| pane.focused) {
+                    editor.handle_paste(&text);
+                    *dirty = true;
+                } else {
+                    let before = (state.composer.text.len(), state.input_limit_reached);
+                    state.insert_paste(&text);
+                    *dirty |= before != (state.composer.text.len(), state.input_limit_reached);
+                }
             }
             UiAction::None
         }
@@ -1639,6 +1751,466 @@ async fn finish_file_download(state: &mut TuiState) {
 fn fail_file_download(state: &mut TuiState, message: &str) {
     state.file_download = None;
     state.push(message, TranscriptTone::Error);
+}
+
+async fn open_transcript_link(
+    href: &str,
+    terminal: &Screen,
+    sender: &GatewaySender,
+    session: &SessionReadyPayload,
+    gateway_endpoint: &str,
+    state: &mut TuiState,
+) {
+    let Some(target) = links::parse(href) else {
+        state.reader.status("Unsupported or unsafe link".into());
+        return;
+    };
+    match target {
+        LinkTarget::Browser(url) => match links::open_browser(&url) {
+            Ok(()) => state.reader.status(format!("Opened {url}")),
+            Err(error) => state.reader.status(error),
+        },
+        LinkTarget::File(file_target) => {
+            let local = links::is_local_gateway(gateway_endpoint);
+            let workspace = session.workspace.as_ref().map(|ws| ws.path.as_path());
+            match links::route_file(file_target, workspace, local) {
+                FileOpenRoute::Unavailable(message) => state.reader.status(message),
+                FileOpenRoute::Local {
+                    path,
+                    display_name,
+                    display_path,
+                    line,
+                    column,
+                } => {
+                    close_open_editor(sender, &session.session.session_id, state).await;
+                    let request = OpenEditorRequest {
+                        source: EditorSource::Local {
+                            file_path: path,
+                            working_dir: workspace.map(Path::to_path_buf),
+                            subtitle: display_path,
+                        },
+                        title: display_name,
+                        line,
+                        column,
+                        initial_size: initial_editor_size(terminal_dimensions(terminal)),
+                    };
+                    open_editor_pane(request, state);
+                }
+                FileOpenRoute::Remote(target) => {
+                    if state.disconnected {
+                        state
+                            .reader
+                            .status("Gateway is disconnected · cannot load remote file".into());
+                        return;
+                    }
+                    start_remote_file_open(sender, &session.session.session_id, target, state)
+                        .await;
+                }
+            }
+        }
+    }
+}
+
+fn open_editor_pane(request: OpenEditorRequest, state: &mut TuiState) {
+    match EditorPane::spawn(request) {
+        Ok(pane) => {
+            state.tasks_centre.close();
+            state.picker = None;
+            state.preview = None;
+            state.capability_overlay = None;
+            state.editor = Some(pane);
+            state.reader.clear_status();
+        }
+        Err(error) => {
+            state.reader.status(error);
+        }
+    }
+}
+
+async fn close_open_editor(
+    sender: &GatewaySender,
+    session_id: &mobius::SessionId,
+    state: &mut TuiState,
+) {
+    if let Some(pane) = state.editor.take() {
+        let closed = pane.close_now();
+        finalize_closed_editor(closed, sender, session_id, state).await;
+    }
+}
+
+async fn handle_editor_event(
+    event: Option<EditorEvent>,
+    sender: &GatewaySender,
+    session_id: &mobius::SessionId,
+    state: &mut TuiState,
+) {
+    match event {
+        Some(EditorEvent::Output(bytes)) => {
+            let exited = if let Some(pane) = state.editor.as_mut() {
+                pane.process_output(&bytes);
+                pane.drain_queued_output()
+            } else {
+                None
+            };
+            if let Some(exit) = exited
+                && let Some(pane) = state.editor.take()
+            {
+                let closed = pane.finish_exit(exit);
+                finalize_closed_editor(closed, sender, session_id, state).await;
+            }
+        }
+        Some(EditorEvent::Exited(exit)) => {
+            if let Some(pane) = state.editor.take() {
+                let closed = pane.finish_exit(exit);
+                finalize_closed_editor(closed, sender, session_id, state).await;
+            }
+        }
+        None => {
+            close_open_editor(sender, session_id, state).await;
+        }
+    }
+}
+
+async fn finalize_closed_editor(
+    closed: ClosedEditor,
+    sender: &GatewaySender,
+    session_id: &mobius::SessionId,
+    state: &mut TuiState,
+) {
+    if let Some(failure) = closed.failure {
+        if let Some(backing) = closed.remote {
+            sync_remote_backing(backing, sender, session_id, state, false).await;
+        }
+        state.reader.status(failure);
+        return;
+    }
+    if let Some(backing) = closed.remote {
+        sync_remote_backing(backing, sender, session_id, state, closed.quick_clean_exit).await;
+        return;
+    }
+    if closed.quick_clean_exit {
+        state
+            .reader
+            .status(format!("Opened {} in {}", closed.title, closed.editor_name));
+    } else {
+        state.reader.clear_status();
+    }
+}
+
+enum RemoteWritePlan {
+    Unchanged {
+        notice: Option<String>,
+    },
+    Write {
+        path: String,
+        content: String,
+        display_path: String,
+        local_path: PathBuf,
+        temp_dir: tempfile::TempDir,
+    },
+    KeptLocal(String),
+}
+
+async fn prepare_remote_write(
+    backing: RemoteFileBacking,
+    quick_clean_exit: bool,
+) -> RemoteWritePlan {
+    let current_bytes = match tokio::fs::read(&backing.local_path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return RemoteWritePlan::KeptLocal(format!(
+                "Could not read edited {}: {error}",
+                backing.display_path
+            ));
+        }
+    };
+    if current_bytes == backing.original_bytes {
+        let notice = quick_clean_exit.then(|| {
+            format!(
+                "Opened {} (use a blocking flag like --wait to sync remote edits)",
+                backing.display_path
+            )
+        });
+        return RemoteWritePlan::Unchanged { notice };
+    }
+    let Some(write_path) = backing.write_path else {
+        let _kept = backing.temp_dir.keep();
+        return RemoteWritePlan::KeptLocal(format!(
+            "Edits to {} cannot sync outside workspace · copy kept at {}",
+            backing.display_path,
+            backing.local_path.display()
+        ));
+    };
+    if current_bytes.len() > MAX_REMOTE_WRITE_BYTES {
+        let _kept = backing.temp_dir.keep();
+        return RemoteWritePlan::KeptLocal(format!(
+            "{} exceeds the 1 MiB remote write limit · copy kept at {}",
+            backing.display_path,
+            backing.local_path.display()
+        ));
+    }
+    let Ok(content) = String::from_utf8(current_bytes) else {
+        let _kept = backing.temp_dir.keep();
+        return RemoteWritePlan::KeptLocal(format!(
+            "Non-UTF-8 edits to {} cannot sync · copy kept at {}",
+            backing.display_path,
+            backing.local_path.display()
+        ));
+    };
+    RemoteWritePlan::Write {
+        path: write_path,
+        content,
+        display_path: backing.display_path,
+        local_path: backing.local_path,
+        temp_dir: backing.temp_dir,
+    }
+}
+
+async fn sync_remote_backing(
+    backing: RemoteFileBacking,
+    sender: &GatewaySender,
+    session_id: &mobius::SessionId,
+    state: &mut TuiState,
+    quick_clean_exit: bool,
+) {
+    match prepare_remote_write(backing, quick_clean_exit).await {
+        RemoteWritePlan::Unchanged { notice: None } => {
+            state.reader.clear_status();
+        }
+        RemoteWritePlan::Unchanged {
+            notice: Some(notice),
+        }
+        | RemoteWritePlan::KeptLocal(notice) => state.reader.status(notice),
+        RemoteWritePlan::Write {
+            path,
+            content,
+            display_path,
+            local_path,
+            temp_dir,
+        } => {
+            let request_id: Arc<str> = crate::fresh_id();
+            let message = ClientMessage::WriteWorkspaceFile {
+                request_id: Arc::clone(&request_id),
+                session_id: session_id.share(),
+                path,
+                content,
+            };
+            if let Err(error) = sender.send(message).await {
+                let _kept = temp_dir.keep();
+                state.reader.status(format!(
+                    "Could not save {display_path}: {error} · copy kept at {}",
+                    local_path.display()
+                ));
+                return;
+            }
+            state
+                .reader
+                .status(format!("Saving {display_path} to remote workspace…"));
+            state.remote_file_save = Some(PendingRemoteFileSave {
+                request_id,
+                display_path,
+                local_path,
+                temp_dir,
+            });
+        }
+    }
+}
+
+async fn start_remote_file_open(
+    sender: &GatewaySender,
+    session_id: &mobius::SessionId,
+    target: RemoteFileTarget,
+    state: &mut TuiState,
+) {
+    let request_id: Arc<str> = crate::fresh_id();
+    let request = ClientMessage::ReadWorkspaceFile {
+        request_id: Arc::clone(&request_id),
+        session_id: session_id.share(),
+        path: target.gateway_path.clone(), // rules-allow: wire request and pending state both need the gateway path for subsequent chunks
+        offset: 0,
+        max_bytes: mobius_gateway::wire::MAX_READ_CHUNK_BYTES,
+    };
+    if let Err(error) = sender.send(request).await {
+        state
+            .reader
+            .status(format!("Could not load {}: {error}", target.display_path));
+        return;
+    }
+    state
+        .reader
+        .status(format!("Loading {}…", target.display_path));
+    state.remote_file_open = Some(PendingRemoteFileOpen {
+        request_id,
+        session_id: session_id.share(),
+        target,
+        bytes: Vec::new(),
+    });
+}
+
+fn settle_remote_file_save(message: &ServerMessage, state: &mut TuiState) -> bool {
+    let Some(save) = state.remote_file_save.as_ref() else {
+        return false;
+    };
+    let matches_save = match message {
+        ServerMessage::Accepted { request_id } => *request_id == save.request_id,
+        ServerMessage::Rejected { request_id, .. } => **request_id == *save.request_id,
+        _ => false,
+    };
+    if !matches_save {
+        return false;
+    }
+    let Some(save) = state.remote_file_save.take() else {
+        return true;
+    };
+    match message {
+        ServerMessage::Accepted { .. } => {
+            state
+                .reader
+                .status(format!("Saved {} to remote workspace", save.display_path));
+        }
+        ServerMessage::Rejected { message, .. } => {
+            let _kept = save.temp_dir.keep();
+            state.reader.status(format!(
+                "Could not save {}: {message} · copy kept at {}",
+                save.display_path,
+                save.local_path.display()
+            ));
+        }
+        _ => {}
+    }
+    true
+}
+
+async fn handle_remote_file_message(
+    message: &ServerMessage,
+    sender: &GatewaySender,
+    terminal_size: (u16, u16),
+    state: &mut TuiState,
+) -> bool {
+    if settle_remote_file_save(message, state) {
+        return true;
+    }
+
+    let Some(pending) = state.remote_file_open.as_ref() else {
+        return false;
+    };
+    let matches_open = match message {
+        ServerMessage::WorkspaceFileChunk { request_id, .. } => *request_id == pending.request_id,
+        ServerMessage::Rejected { request_id, .. } => **request_id == *pending.request_id,
+        _ => false,
+    };
+    if !matches_open {
+        return false;
+    }
+    match message {
+        ServerMessage::Rejected { message, .. } => {
+            let display_path = state
+                .remote_file_open
+                .take()
+                .map_or_else(|| "file".to_owned(), |pending| pending.target.display_path);
+            state
+                .reader
+                .status(format!("Could not open {display_path}: {message}"));
+        }
+        ServerMessage::WorkspaceFileChunk {
+            data, next_offset, ..
+        } => {
+            let Some(pending) = state.remote_file_open.as_mut() else {
+                return true;
+            };
+            if pending.bytes.len().saturating_add(data.len()) > MAX_REMOTE_EDITOR_BYTES {
+                let display_path = state
+                    .remote_file_open
+                    .take()
+                    .map_or_else(|| "file".to_owned(), |pending| pending.target.display_path);
+                state
+                    .reader
+                    .status(format!("{display_path} exceeds the 16 MiB editor limit"));
+                return true;
+            }
+            pending.bytes.extend_from_slice(data);
+            if let Some(offset) = next_offset {
+                let request_id: Arc<str> = crate::fresh_id();
+                pending.request_id = Arc::clone(&request_id);
+                let request = ClientMessage::ReadWorkspaceFile {
+                    request_id,
+                    session_id: pending.session_id.share(),
+                    path: pending.target.gateway_path.clone(), // rules-allow: each chunk request names the file being fetched
+                    offset: *offset,
+                    max_bytes: mobius_gateway::wire::MAX_READ_CHUNK_BYTES,
+                };
+                if let Err(error) = sender.send(request).await {
+                    let display_path = state
+                        .remote_file_open
+                        .take()
+                        .map_or_else(|| "file".to_owned(), |pending| pending.target.display_path);
+                    state
+                        .reader
+                        .status(format!("Could not load {display_path}: {error}"));
+                }
+            } else if let Some(pending) = state.remote_file_open.take() {
+                finish_remote_file_open(pending, sender, terminal_size, state).await;
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+async fn finish_remote_file_open(
+    pending: PendingRemoteFileOpen,
+    sender: &GatewaySender,
+    terminal_size: (u16, u16),
+    state: &mut TuiState,
+) {
+    let temp_dir = match tempfile::Builder::new().prefix("mobius-edit-").tempdir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            state.reader.status(format!(
+                "Could not stage {}: {error}",
+                pending.target.display_path
+            ));
+            return;
+        }
+    };
+    let safe_name = Path::new(&pending.target.display_name)
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| std::ffi::OsStr::new("file"));
+    let local_path = temp_dir.path().join(safe_name);
+    if let Err(error) = write_private_file(&local_path, &pending.bytes).await {
+        state.reader.status(format!(
+            "Could not stage {}: {error}",
+            pending.target.display_path
+        ));
+        return;
+    }
+    close_open_editor(sender, &pending.session_id, state).await;
+    let backing = RemoteFileBacking {
+        temp_dir,
+        local_path,
+        original_bytes: pending.bytes,
+        write_path: pending.target.write_path,
+        display_path: pending.target.display_path,
+    };
+    let request = OpenEditorRequest {
+        source: EditorSource::Remote(backing),
+        title: pending.target.display_name,
+        line: pending.target.line,
+        column: pending.target.column,
+        initial_size: initial_editor_size(terminal_size),
+    };
+    open_editor_pane(request, state);
+}
+
+async fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await
 }
 
 async fn open_gateway_settings(

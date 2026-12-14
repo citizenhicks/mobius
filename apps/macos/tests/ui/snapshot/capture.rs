@@ -479,11 +479,11 @@ impl Workspace {
                 report(name, stepped);
                 for _ in 0..100 {
                     wait(cx.background_executor(), 100).await;
-                    if this.read_with(cx, settled).unwrap_or(true) {
+                    if !super::selection::PENDING.get() && this.read_with(cx, settled).unwrap_or(true) {
                         break;
                     }
                 }
-                assert!(!sidebar::title_scroll_pending(), "title scroll scenario timed out");
+                assert!(!super::selection::PENDING.get() && !sidebar::title_scroll_pending(), "snapshot {name} timed out");
                 wait(cx.background_executor(), 800).await;
                 // Draw explicitly: a locked or sleeping display delivers no frames.
                 report("draw", cx.update(|window, cx| window.draw(cx).clear(cx)));

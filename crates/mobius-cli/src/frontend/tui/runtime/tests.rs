@@ -246,6 +246,122 @@ fn session_snapshot_restores_command_rows_and_clears_retired_jobs() {
     );
 }
 
+#[tokio::test]
+async fn remote_file_write_plan_and_settlement_preserve_edits_on_failure_and_clean_up_on_success() {
+    // 1. Unchanged remote file drops temp dir cleanly.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local_path = dir.path().join("notes.md");
+    std::fs::write(&local_path, b"original").expect("write");
+    let plan = prepare_remote_write(
+        RemoteFileBacking {
+            temp_dir: dir,
+            local_path: local_path.clone(),
+            original_bytes: b"original".to_vec(),
+            write_path: Some("docs/notes.md".into()),
+            display_path: "docs/notes.md".into(),
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(plan, RemoteWritePlan::Unchanged { notice: None }));
+    assert!(!local_path.exists());
+
+    // 2. Modified remote workspace file prepares UTF-8 write payload, and Accepted cleans up.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local_path = dir.path().join("notes.md");
+    std::fs::write(&local_path, b"updated body").expect("write");
+    let plan = prepare_remote_write(
+        RemoteFileBacking {
+            temp_dir: dir,
+            local_path,
+            original_bytes: b"original".to_vec(),
+            write_path: Some("docs/notes.md".into()),
+            display_path: "docs/notes.md".into(),
+        },
+        false,
+    )
+    .await;
+    let RemoteWritePlan::Write {
+        path,
+        content,
+        display_path,
+        local_path: staged_path,
+        temp_dir,
+    } = plan
+    else {
+        panic!("expected write plan");
+    };
+    assert_eq!(path, "docs/notes.md");
+    assert_eq!(content, "updated body");
+
+    let mut state = TuiState {
+        remote_file_save: Some(PendingRemoteFileSave {
+            request_id: "save-1".into(),
+            display_path,
+            local_path: staged_path.clone(),
+            temp_dir,
+        }),
+        ..Default::default()
+    };
+    assert!(settle_remote_file_save(
+        &ServerMessage::Accepted {
+            request_id: "save-1".into(),
+        },
+        &mut state
+    ));
+    assert!(state.remote_file_save.is_none());
+    assert_eq!(
+        state.reader.status_text(),
+        Some("Saved docs/notes.md to remote workspace")
+    );
+    assert!(!staged_path.exists());
+
+    // 3. Rejected save preserves the edited local copy on disk and reports its path.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let preserved = dir.path().join("notes.md");
+    std::fs::write(&preserved, b"keep my edits").expect("write");
+    state.remote_file_save = Some(PendingRemoteFileSave {
+        request_id: "save-2".into(),
+        display_path: "docs/notes.md".into(),
+        local_path: preserved.clone(),
+        temp_dir: dir,
+    });
+    assert!(settle_remote_file_save(
+        &ServerMessage::Rejected {
+            request_id: "save-2".into(),
+            code: "busy".into(),
+            message: "session is busy".into(),
+            fatal: false,
+        },
+        &mut state
+    ));
+    assert!(preserved.exists());
+    assert_eq!(std::fs::read(&preserved).expect("read"), b"keep my edits");
+    let status = state.reader.status_text().expect("rejection status");
+    assert!(status.contains("session is busy"));
+    assert!(status.contains(&preserved.display().to_string()));
+    std::fs::remove_dir_all(preserved.parent().expect("parent")).expect("cleanup");
+
+    // 4. Read-only remote file (outside workspace) preserves edits locally and reports path.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ro_path = dir.path().join("hosts");
+    std::fs::write(&ro_path, b"edited hosts").expect("write");
+    let plan = prepare_remote_write(
+        RemoteFileBacking {
+            temp_dir: dir,
+            local_path: ro_path.clone(),
+            original_bytes: b"orig hosts".to_vec(),
+            write_path: None,
+            display_path: "/etc/hosts".into(),
+        },
+        false,
+    )
+    .await;
+    assert!(matches!(plan, RemoteWritePlan::KeptLocal(msg) if msg.contains("outside workspace")));
+    assert!(ro_path.exists());
+    std::fs::remove_dir_all(ro_path.parent().expect("parent")).expect("cleanup");
+}
+
 fn session_payload(session_id: &str) -> SessionReadyPayload {
     SessionReadyPayload {
         active_turn_ids: Vec::new(),

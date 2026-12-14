@@ -405,6 +405,24 @@ pub trait CheckpointStore: Send + Sync {
         request: EventPageRequest,
     ) -> BoxFuture<'a, Result<EventPage>>;
 
+    /// Latest retained event per session for consumers reconciling durable cursors.
+    fn journal_heads(&self) -> BoxFuture<'_, Result<Vec<(SessionId, u64)>>> {
+        Box::pin(async {
+            Err(Error::Checkpoint(
+                "this backend has no event journal index".into(),
+            ))
+        })
+    }
+
+    /// Sessions with a durable approval, including decisions awaiting consumption.
+    fn pending_approval_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionSummary>>> {
+        Box::pin(async {
+            Err(Error::Checkpoint(
+                "this checkpoint backend has no approval candidate index".into(),
+            ))
+        })
+    }
+
     /// Loads retained events after a durable cursor in ascending sequence order.
     fn events_after<'a>(
         &'a self,

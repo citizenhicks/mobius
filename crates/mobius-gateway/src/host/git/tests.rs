@@ -165,3 +165,93 @@ async fn branch_switch_disables_hooks_and_confines_filters_to_the_workspace() {
         ("feature", "feature\n".into(), false, true, true)
     );
 }
+
+#[tokio::test]
+async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    std::fs::write(
+        root.join(".git/info/attributes"),
+        "opaque -diff\nforced diff\n",
+    )
+    .unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    let mut expected = Vec::new();
+    for (name, content) in [
+        ("binary", "a\0b"),
+        ("empty", ""),
+        ("exec", "ok\n"),
+        ("forced", "a\0b"),
+        ("no newline", "1\n2"),
+        ("opaque", "hidden\n"),
+        ("quoted\tfile", "quoted\n"),
+    ] {
+        std::fs::write(root.join(name), content).unwrap();
+        if name == "exec" {
+            std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let patch = untracked_diff(
+            &sandbox.git_operation(),
+            name,
+            &["--no-ext-diff", "--no-color", "--no-textconv"],
+        )
+        .await
+        .unwrap();
+        if !is_binary_diff(&patch) {
+            append_diff(&mut expected, &patch);
+        }
+    }
+    assert_eq!(
+        diff(&sandbox, root, GitDiffScope::Unstaged)
+            .await
+            .unwrap()
+            .text,
+        String::from_utf8(expected).unwrap()
+    );
+    let totals = diff_totals(&sandbox, root, GitDiffScope::Unstaged)
+        .await
+        .unwrap();
+    assert_eq!((totals.additions, totals.deletions), (5, 0));
+}
+
+#[tokio::test]
+async fn untracked_patch_respects_repository_header_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    run_git(root, &["config", "diff.noprefix", "true"]);
+    run_git(root, &["config", "core.abbrev", "12"]);
+    std::fs::write(root.join("new.txt"), "added\n").unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    let patch = diff(&sandbox, root, GitDiffScope::Unstaged).await.unwrap();
+    assert!(patch.text.starts_with("diff --git new.txt new.txt\n"));
+    assert!(patch.text.contains("\nindex 000000000000.."));
+}
+
+#[tokio::test]
+async fn direct_untracked_read_failure_falls_back_to_git_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    std::fs::create_dir(root.join("real")).unwrap();
+    std::fs::write(root.join("real/note.txt"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    // symlink_metadata sees the target file, while the sandbox refuses the symlinked parent.
+    let patch = untracked_patch(
+        &sandbox.git_operation(),
+        root,
+        "linked/note.txt",
+        &["--no-ext-diff", "--no-color", "--no-textconv"],
+        false,
+        true,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let text = String::from_utf8(patch).unwrap();
+    assert!(text.contains("+++ b/linked/note.txt\n"));
+    assert!(text.contains("+hello\n"));
+}
