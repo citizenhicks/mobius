@@ -51,14 +51,7 @@ fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context
         let mut stable = 0;
         for _ in 0..80 {
             wait(cx.background_executor(), 32).await;
-            let bounds = cx
-                .update(|window, cx| {
-                    PROBES.with(|probes| probes.borrow_mut().remove(PROSE));
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    PROBES.with(|probes| probes.borrow().get(PROSE).copied())
-                })
-                .expect("selection fixture frame");
+            let bounds = cx.update(prose_bounds).expect("selection fixture frame");
             if bounds.is_some() && previous == bounds {
                 stable += 1;
                 if stable == 3 {
@@ -128,6 +121,13 @@ fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context
         eprintln!("chat-selection: selection and copy survived six unrelated frames");
     })
     .detach();
+}
+
+fn prose_bounds(window: &mut Window, cx: &mut App) -> Option<gpui::Bounds<Pixels>> {
+    PROBES.with(|probes| probes.borrow_mut().remove(PROSE));
+    window.refresh();
+    window.draw(cx).clear(cx);
+    PROBES.with(|probes| probes.borrow().get(PROSE).copied())
 }
 
 fn move_pointer(

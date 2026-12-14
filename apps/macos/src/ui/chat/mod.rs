@@ -806,6 +806,7 @@ impl Workspace {
         let scope = format!("chat:{}", session_id.map_or("", SessionId::as_str));
         let last = index + 1 == self.chat_ui.items.len();
         let mut parts = Vec::new();
+        let mut streaming = false;
         match self.chat_ui.items.get(index) {
             Some(ChatItem::Row(row)) => {
                 if let Some(row) = self
@@ -817,6 +818,7 @@ impl Workspace {
                     // A question's call or an approval's block says only what its card says.
                     let decisions = self.row_decisions(row, cx);
                     if decisions.show_source {
+                        streaming = transcript::streaming_row(&self.client.state.transcript, row);
                         parts.push(self.transcript_row_view(
                             &self.client.state.transcript,
                             row,
@@ -850,7 +852,7 @@ impl Workspace {
             .get(&scope)
             .and_then(|state| state.rows.get(index))
             .map_or("", |id| &**id);
-        let view = self.transcript_list_item(&scope, id, last, parts);
+        let view = self.transcript_list_item(&scope, id, last, streaming, parts);
         // Every list item's painted bounds, for the live motion watch.
         #[cfg(feature = "snapshot")]
         let view = div()

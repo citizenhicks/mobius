@@ -46,6 +46,13 @@ fn tone(tone: FrontendTone) -> Tone {
     }
 }
 
+pub(in crate::ui) fn streaming_row(transcript: &TranscriptStore, row: &TranscriptRow) -> bool {
+    matches!(row.kind, TranscriptRowKind::Entry { .. })
+        && transcript.row_items(row).next().is_some_and(|entry| {
+            entry.state == mobius_gateway::wire::TranscriptItemState::Streaming
+        })
+}
+
 impl Workspace {
     /// One projected row at the transcript's width, rising in if it just arrived.
     pub(in crate::ui) fn transcript_row_view(
@@ -88,6 +95,7 @@ impl Workspace {
         scope: &str,
         id: &str,
         last: bool,
+        streaming: bool,
         parts: impl IntoIterator<Item = AnyElement>,
     ) -> AnyElement {
         let column = div()
@@ -98,7 +106,8 @@ impl Workspace {
             .children(parts)
             .when(!last, |column| column.pb(space::S));
         let item = motion::smooth(row_motion_id(scope, id), column)
-            .grow_in(self.animate_transcript_row(scope, id));
+            .grow_in(self.animate_transcript_row(scope, id))
+            .streaming(streaming);
         if !last {
             return item.into_any_element();
         }
