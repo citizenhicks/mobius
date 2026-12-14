@@ -2,7 +2,6 @@
 
 use super::composition::validate_bot_workspace;
 use super::gateway_host::GatewayHost;
-use super::profile::gateway_session_summaries;
 
 use super::rejection::{
     Rejection, internal, invalid_bot, invalid_config, invalid_routine, unknown_session,
@@ -311,35 +310,57 @@ impl GatewayHost {
         Ok(())
     }
 
-    pub(crate) async fn dispatch_bot_events(&self) -> std::result::Result<(), Rejection> {
+    pub(crate) async fn dispatch_bot_events(
+        &self,
+        reconcile: bool,
+    ) -> std::result::Result<(), Rejection> {
         // BotStorage is synchronous. Keep its SQLite waits off the runtime workers,
         // and retain admission guards inside the task if its caller is cancelled.
         let host = self.share();
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || runtime.block_on(host.dispatch_stored_bot_events()))
-            .await
-            .map_err(internal)?
+        tokio::task::spawn_blocking(move || {
+            runtime.block_on(host.dispatch_stored_bot_events(reconcile))
+        })
+        .await
+        .map_err(internal)?
     }
 
-    async fn dispatch_stored_bot_events(&self) -> std::result::Result<(), Rejection> {
+    async fn dispatch_stored_bot_events(
+        &self,
+        reconcile: bool,
+    ) -> std::result::Result<(), Rejection> {
         let mutation = self.begin_mutation().await?;
         let (bots, checkpoints) = {
             let state = self.state.lock().await;
             (Arc::clone(&state.bots), Arc::clone(&state.checkpoints))
         };
-        for summary in gateway_session_summaries(&checkpoints)
-            .await
-            .map_err(internal)?
-        {
-            project_session_journal(
+        // Drain before reading so an event racing this pass stays queued for the next one.
+        let mut sessions = bots.take_dirty_sessions().map_err(internal)?;
+        if reconcile {
+            let cursors = bots.storage.source_cursors().map_err(internal)?;
+            for (id, sequence) in checkpoints.journal_heads().await.map_err(internal)? {
+                if sequence > cursors.get(&id).copied().unwrap_or_default() {
+                    sessions.insert(id);
+                }
+            }
+        }
+        for id in sessions {
+            let Some(summary) = checkpoints.session_summary(&id).await.map_err(internal)? else {
+                continue;
+            };
+            if project_session_journal(
                 &checkpoints,
                 &bots,
-                &summary.session_id,
+                &id,
                 &summary.session_context.owner_id,
                 None,
             )
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            {
+                bots.mark_session_dirty(&id).map_err(internal)?;
+                self.telemetry.notify.notify_one();
+            }
         }
 
         for event in bots.storage.unpublished_events(100).map_err(internal)? {
@@ -673,6 +694,14 @@ fn source_author(
     }
 }
 
+pub(super) fn projects_to_bot(event: &EventMsg) -> bool {
+    turn_lifecycle(event).is_some()
+        || matches!(
+            event,
+            EventMsg::SessionConfigured(_) | EventMsg::Frontend(FrontendEvent::Widget { .. })
+        )
+}
+
 async fn lifecycle_event(
     checkpoints: &Arc<dyn CheckpointStore>,
     bots: &BotStore,
@@ -853,21 +882,25 @@ fn session_causality(author: MessageAuthor) -> (Option<Arc<str>>, Vec<Arc<str>>)
     }
 }
 
+/// Returns true when a full page may have more records to dispatch.
 async fn project_session_journal(
     checkpoints: &Arc<dyn CheckpointStore>,
     bots: &BotStore,
     session_id: &SessionId,
     fallback_owner: &str,
     through: Option<u64>,
-) -> Result<()> {
+) -> Result<bool> {
+    const PAGE: usize = 100;
     let (mut cursor, mut owner) = bots.storage.source_cursor(session_id)?;
     loop {
         if through.is_some_and(|sequence| cursor >= sequence) {
-            return Ok(());
+            return Ok(false);
         }
         let previous_cursor = cursor;
         let mut persisted_cursor = cursor;
-        for mut record in checkpoints.events_after(session_id, cursor, 100).await? {
+        let records = checkpoints.events_after(session_id, cursor, PAGE).await?;
+        let full = records.len() == PAGE;
+        for mut record in records {
             if through.is_some_and(|sequence| record.sequence > sequence) {
                 break;
             }
@@ -883,6 +916,9 @@ async fn project_session_journal(
                     continue;
                 }
                 owner = Some(next);
+            }
+            if !projects_to_bot(&record.event.msg) {
+                continue;
             }
             let bot_id = owner.as_deref().unwrap_or(fallback_owner);
             if bots.require_bot(bot_id).is_ok() {
@@ -903,7 +939,7 @@ async fn project_session_journal(
             )?;
         }
         if through.is_none() {
-            return Ok(());
+            return Ok(full);
         }
         if cursor == previous_cursor {
             return Err(Error::Internal(
@@ -967,6 +1003,7 @@ pub(super) async fn close_reassigned_source(
         Some(record.sequence),
     )
     .await
+    .map(drop)
 }
 
 async fn execution_for_turn(

@@ -583,11 +583,7 @@ impl BotStorage {
         &self,
         operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut connection = self.lock()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = operation(&transaction)?;
-        transaction.commit()?;
-        drop(connection);
+        let result = self.quiet_transaction(operation)?;
         if let Some((notify, activity)) = self.telemetry_notify.get() {
             if let Some(activity) = activity.upgrade() {
                 activity.wake();
@@ -596,6 +592,18 @@ impl BotStorage {
                 notify.notify_one();
             }
         }
+        Ok(result)
+    }
+
+    pub(super) fn quiet_transaction<T>(
+        &self,
+        operation: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = operation(&transaction)?;
+        transaction.commit()?;
+        drop(connection);
         Ok(result)
     }
 }

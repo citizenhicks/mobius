@@ -220,7 +220,7 @@ async fn idle_compaction_keeps_the_last_answer_and_emits_no_turn_hooks() {
         .unwrap()
         .activity;
     assert_eq!(previous.message.as_deref(), Some("Done."));
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     let mut hooks = gateway.subscribe();
     tokio::time::pause();
     tokio::task::yield_now().await;
@@ -254,7 +254,7 @@ async fn idle_compaction_keeps_the_last_answer_and_emits_no_turn_hooks() {
         "maintenance preserves the completed user turn"
     );
     assert!(model.calls.load(Ordering::Relaxed) > 1);
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     while let Ok(frame) = hooks.try_recv() {
         assert!(
             !matches!(&frame.message(), ServerMessage::HookEvent { event }
@@ -315,7 +315,7 @@ async fn a_steered_idle_turn_publishes_normal_activity_and_hooks_without_an_extr
         .await
         .unwrap();
     host.wait_idle().await;
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     let mut catalog = gateway.subscribe();
     tokio::time::pause();
     tokio::task::yield_now().await;
@@ -385,7 +385,7 @@ async fn a_steered_idle_turn_publishes_normal_activity_and_hooks_without_an_extr
     tokio::time::timeout(std::time::Duration::from_secs(5), host.wait_idle())
         .await
         .unwrap();
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     let mut hooks = Vec::new();
     while let Ok(frame) = catalog.try_recv() {
         if let ServerMessage::HookEvent { event } = frame.message() {
@@ -516,7 +516,7 @@ async fn canonical_chat_queues_sources_and_deduplicates_delivery_after_ack_gap()
             .await
             .unwrap()
     );
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     assert!(!bots.storage.action_pending(&pending.id).unwrap());
     let history =
         mobius::backend::checkpoint::event_turn_page(checkpoints.as_ref(), main.session_id(), None)
@@ -681,7 +681,7 @@ async fn session_closure_keeps_final_fact_and_revokes_old_source_authorization()
     let workspace = root.path().join("project");
     std::fs::create_dir(&workspace).unwrap();
     let source = gateway.create_session(&workspace, &bot.id).await.unwrap();
-    gateway.dispatch_bot_events().await.unwrap();
+    gateway.dispatch_bot_events(false).await.unwrap();
     gateway
         .set_bot_subscription(subscription(
             &bot.id,
@@ -811,5 +811,33 @@ async fn deletion_hook_recovers_after_checkpoint_commit_before_bot_commit() {
     );
     assert!(state.bots.subscriptions(&bot.id).unwrap().is_empty());
     drop(state);
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn hot_dispatch_skips_clean_sessions_and_reconciliation_drains_full_pages() {
+    let (_root, gateway, bot) = gateway_with_bot().await;
+    let db = Arc::clone(&gateway.state.lock().await.checkpoints);
+    let id = SessionId::new("missed").unwrap();
+    let mut checkpoint = Checkpoint::empty(id.share());
+    Arc::make_mut(&mut checkpoint.session_context).owner_id = bot.id;
+    db.save(checkpoint, vec![], None).await.unwrap();
+    for time in 0..101 {
+        let event = Event {
+            submission_id: None,
+            msg: EventMsg::Warning(mobius::protocol::WarningEvent {
+                message: "notice".into(),
+            }),
+        };
+        assert!(!crate::host::bot_events::projects_to_bot(&event.msg));
+        db.append_event(&id, time, event).await.unwrap();
+    }
+    let cursor = || gateway.bots.storage.source_cursor(&id).unwrap().0;
+    gateway.dispatch_bot_events(false).await.unwrap();
+    assert_eq!(cursor(), 0);
+    gateway.dispatch_bot_events(true).await.unwrap();
+    assert_eq!(cursor(), 100);
+    gateway.dispatch_bot_events(false).await.unwrap();
+    assert_eq!(cursor(), 101);
     gateway.shutdown().await;
 }

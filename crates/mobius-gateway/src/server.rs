@@ -308,7 +308,7 @@ impl GatewayServer {
                         next_nudge = Instant::now() + Duration::from_secs(1);
                         let host = Arc::clone(&self.host);
                         routine_dispatchers.spawn(async move {
-                            if let Err(error) = host.dispatch_bot_events().await {
+                            if let Err(error) = host.dispatch_bot_events(false).await {
                                 tracing::warn!(code = %error.code, "Bot delivery failed");
                             }
                         });
@@ -351,7 +351,7 @@ impl GatewayServer {
                         // One event delivery worker at a time; all retries retain their original message ID.
                         if routine_dispatchers.is_empty() {
                             routine_dispatchers.spawn(async move {
-                                if let Err(error) = host.dispatch_bot_events().await {
+                                if let Err(error) = host.dispatch_bot_events(true).await {
                                     tracing::warn!(code = %error.code, "Bot delivery failed");
                                 }
                             });

@@ -92,6 +92,7 @@ pub(crate) struct BotStore {
     voices: std::sync::RwLock<Arc<crate::harness::mobius::provider_catalog::VoiceRoutes>>,
     voices_generation: AtomicU64,
     pending_bot_deletion: AtomicBool,
+    dirty_sessions: std::sync::Mutex<BTreeSet<SessionId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,6 +464,7 @@ impl BotStore {
             voices: std::sync::RwLock::default(),
             voices_generation: AtomicU64::new(0),
             pending_bot_deletion: AtomicBool::new(false),
+            dirty_sessions: std::sync::Mutex::default(),
         };
         let state = store.fresh_state()?;
         store
@@ -480,6 +482,22 @@ impl BotStore {
             .collect::<BTreeSet<_>>();
         store.storage.validate_run_owners(&bot_ids)?;
         Ok(store)
+    }
+
+    pub(crate) fn mark_session_dirty(&self, id: &SessionId) -> Result<()> {
+        self.dirty_sessions
+            .lock()
+            .map_err(crate::poisoned("Bot event queue"))?
+            .insert(id.share());
+        Ok(())
+    }
+
+    pub(crate) fn take_dirty_sessions(&self) -> Result<BTreeSet<SessionId>> {
+        let mut dirty = self
+            .dirty_sessions
+            .lock()
+            .map_err(crate::poisoned("Bot event queue"))?;
+        Ok(std::mem::take(&mut *dirty))
     }
 
     /// Resolves later Bot records against the gateway's current voice routes.

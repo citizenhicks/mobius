@@ -174,6 +174,23 @@ impl BotStorage {
         })
     }
 
+    pub(crate) fn source_cursors(&self) -> Result<std::collections::HashMap<SessionId, u64>> {
+        let connection = self.lock()?;
+        let mut statement =
+            connection.prepare("SELECT session_id, sequence FROM bot_session_cursors")?;
+        let mut rows = statement.query([])?;
+        let mut cursors = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            let sequence = u64::try_from(row.get::<_, i64>(1)?)
+                .map_err(|error| Error::Internal(format!("negative session cursor: {error}")))?;
+            cursors.insert(row.get(0)?, sequence);
+        }
+        drop(rows);
+        drop(statement);
+        drop(connection);
+        Ok(cursors)
+    }
+
     pub(crate) fn source_cursor(&self, session_id: &SessionId) -> Result<(u64, Option<Arc<str>>)> {
         let connection = self.lock()?;
         let Some((sequence, owner)) = connection
@@ -197,7 +214,7 @@ impl BotStorage {
         bot_id: &str,
         sequence: u64,
     ) -> Result<()> {
-        self.transaction(|tx| {
+        self.quiet_transaction(|tx| {
             advance_cursor(tx, session_id, bot_id, sequence)?;
             Ok(())
         })
