@@ -165,3 +165,55 @@ async fn branch_switch_disables_hooks_and_confines_filters_to_the_workspace() {
         ("feature", "feature\n".into(), false, true, true)
     );
 }
+
+#[tokio::test]
+async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    std::fs::write(
+        root.join(".git/info/attributes"),
+        "opaque -diff\nforced diff\n",
+    )
+    .unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    let git = sandbox.git_operation();
+    let mut expected = Vec::new();
+    for (name, content) in [
+        ("binary", "a\0b"),
+        ("empty", ""),
+        ("exec", "ok\n"),
+        ("forced", "a\0b"),
+        ("no newline", "1\n2"),
+        ("opaque", "hidden\n"),
+        ("quoted\tfile", "quoted\n"),
+    ] {
+        std::fs::write(root.join(name), content).unwrap();
+        if name == "exec" {
+            std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let patch = untracked_diff(
+            &git,
+            name,
+            &["--no-ext-diff", "--no-color", "--no-textconv"],
+        )
+        .await
+        .unwrap();
+        if !is_binary_diff(&patch) {
+            append_diff(&mut expected, &patch);
+        }
+    }
+    drop(git);
+    assert_eq!(
+        diff(&sandbox, root, GitDiffScope::Unstaged)
+            .await
+            .unwrap()
+            .text,
+        String::from_utf8(expected).unwrap()
+    );
+    let totals = diff_totals(&sandbox, root, GitDiffScope::Unstaged)
+        .await
+        .unwrap();
+    assert_eq!((totals.additions, totals.deletions), (5, 0));
+}

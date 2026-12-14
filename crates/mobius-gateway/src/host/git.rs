@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path};
 use std::pin::pin;
 use std::process::Stdio;
@@ -389,7 +390,7 @@ pub(super) async fn diff(
     })
 }
 
-/// Exact line totals from Git's own counts, independent of the display patch budget.
+/// Exact line totals, independent of the display patch budget.
 pub(super) async fn diff_totals(
     sandbox: &GatewaySandbox,
     workspace: &Path,
@@ -414,7 +415,11 @@ async fn diff_inner(
     const PATCH: [&str; 3] = ["--no-ext-diff", "--no-color", "--no-textconv"];
     const NUMSTAT: [&str; 4] = ["--numstat", "--no-ext-diff", "--no-color", "--no-textconv"];
     let flags: &[&str] = if numstat { &NUMSTAT } else { &PATCH };
-    let repository = output(&git, &["rev-parse", "--is-inside-work-tree"]).await?;
+    let repository = output(
+        &git,
+        &["rev-parse", "--is-inside-work-tree", "--show-object-format"],
+    )
+    .await?;
     if repository.exit_code != 0 {
         if repository.stderr.contains("not a git repository") {
             return Ok(Vec::new());
@@ -424,7 +429,7 @@ async fn diff_inner(
             &repository.stderr,
         ));
     }
-    if repository.stdout != "true\n" {
+    if !repository.stdout.starts_with("true\n") {
         return Ok(Vec::new());
     }
 
@@ -455,7 +460,15 @@ async fn diff_inner(
     };
 
     if scope == GitDiffScope::Unstaged {
-        append_untracked(&git, workspace, &mut diff, flags, numstat).await?;
+        append_untracked(
+            &git,
+            workspace,
+            &mut diff,
+            flags,
+            numstat,
+            repository.stdout == "true\nsha1\n",
+        )
+        .await?;
     }
     Ok(diff)
 }
@@ -466,6 +479,7 @@ async fn append_untracked(
     diff: &mut Vec<u8>,
     flags: &[&str],
     numstat: bool,
+    sha1: bool,
 ) -> std::result::Result<(), Rejection> {
     let untracked = successful_output(
         output(
@@ -482,43 +496,58 @@ async fn append_untracked(
     } else {
         1
     };
-    // Owned paths keep this future `Send`; a borrowing closure argument defeats inference.
-    let paths = untracked
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect::<Vec<_>>();
-    let mut patches = pin!(
-        stream::iter(paths)
-            .map(|path| async move { untracked_patch(git, workspace, &path, flags).await })
-            .buffered(concurrency)
-    );
-    while numstat || diff.len() < MAX_GIT_DIFF_BYTES {
-        let Some(patch) = patches.try_next().await? else {
+    let untracked = std::str::from_utf8(&untracked).map_err(error_rejection)?;
+    let paths: Vec<_> = untracked.split_terminator('\0').collect();
+    for batch in paths.chunks(64) {
+        if !numstat && diff.len() >= MAX_GIT_DIFF_BYTES {
             break;
-        };
-        if let Some(patch) = patch
-            && !is_binary_diff(&patch)
-        {
-            append_diff(diff, &patch);
+        }
+        // Git owns attribute-driven conversions, binary overrides and custom diff drivers.
+        let attrs = successful_output(
+            output(git, &[&["check-attr", "-z", "--all", "--"], batch].concat()).await?,
+            "reading untracked file attributes failed",
+        )?;
+        let attributed: std::collections::HashSet<_> =
+            attrs.split(|b| *b == 0).step_by(3).collect();
+        let files = batch
+            .iter()
+            .map(|&path| {
+                (
+                    path.to_owned(),
+                    sha1 && !attributed.contains(path.as_bytes()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut patches = pin!(
+            stream::iter(files)
+                .map(|(path, direct)| async move {
+                    untracked_patch(git, workspace, &path, flags, numstat, direct).await
+                })
+                .buffered(concurrency)
+        );
+        while numstat || diff.len() < MAX_GIT_DIFF_BYTES {
+            let Some(patch) = patches.try_next().await? else {
+                break;
+            };
+            if let Some(patch) = patch
+                && !is_binary_diff(&patch)
+            {
+                append_diff(diff, &patch);
+            }
         }
     }
     Ok(())
 }
 
-/// Diffs one untracked path, or returns `None` when it is gone or not a regular file.
+/// Diffs one untracked path, skipping missing files, binary data and non-regular files.
 async fn untracked_patch(
     git: &GitOperation<'_>,
     workspace: &Path,
-    path: &[u8],
+    path: &str,
     flags: &[&str],
+    numstat: bool,
+    direct: bool,
 ) -> std::result::Result<Option<Vec<u8>>, Rejection> {
-    let path = std::str::from_utf8(path).map_err(|error| {
-        Rejection::new(
-            "git_error",
-            format!("Git returned an invalid untracked path: {error}"),
-        )
-    })?;
     let relative = Path::new(path);
     if !safe_path(relative) {
         return Err(invalid_path());
@@ -531,7 +560,65 @@ async fn untracked_patch(
     if !metadata.file_type().is_file() {
         return Ok(None);
     }
+    if direct
+        && metadata.len() <= MAX_GIT_DIFF_BYTES as u64
+        && path
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'"' | b'\\'))
+    {
+        let bytes = git
+            .read_untracked(path, MAX_GIT_DIFF_BYTES)
+            .await
+            .map_err(error_rejection)?;
+        if bytes.iter().take(8000).any(|b| *b == 0) {
+            return Ok(None);
+        }
+        // core.autocrlf can normalize even paths with no attributes.
+        if !bytes.contains(&b'\r') {
+            let executable = metadata.permissions().mode() & 0o100 != 0;
+            return Ok(Some(new_file_diff(path, &bytes, executable, numstat)));
+        }
+    }
     untracked_diff(git, path, flags).await.map(Some)
+}
+
+fn new_file_diff(path: &str, bytes: &[u8], executable: bool, numstat: bool) -> Vec<u8> {
+    use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
+
+    let lines = bytes.split_inclusive(|b| *b == b'\n').count();
+    if numstat {
+        return format!("{lines}\t0\t/dev/null => {path}\n").into_bytes();
+    }
+    let mut blob = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    blob.update(format!("blob {}\0", bytes.len()).as_bytes());
+    blob.update(bytes);
+    let hash = blob.finish();
+    let [a, b, c, d, ..] = hash.as_ref() else {
+        unreachable!()
+    };
+    let mode = if executable { "100755" } else { "100644" };
+    let mut patch = format!(
+        "diff --git a/{path} b/{path}\nnew file mode {mode}\nindex 0000000..{a:02x}{b:02x}{c:02x}{:x}\n", d >> 4
+    ).into_bytes();
+    if lines != 0 {
+        let tab = if path.contains(' ') { "\t" } else { "" };
+        let range = if lines == 1 {
+            "1".to_owned()
+        } else {
+            format!("1,{lines}")
+        };
+        patch.extend_from_slice(
+            format!("--- /dev/null\n+++ b/{path}{tab}\n@@ -0,0 +{range} @@\n").as_bytes(),
+        );
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            patch.push(b'+');
+            patch.extend_from_slice(line);
+        }
+        if !bytes.ends_with(b"\n") {
+            patch.extend_from_slice(b"\n\\ No newline at end of file\n");
+        }
+    }
+    patch
 }
 
 async fn output(
