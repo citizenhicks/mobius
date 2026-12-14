@@ -15,6 +15,10 @@ use gpui::{
 
 pub(super) const SCENARIOS: &[Scenario] = &[("chat-selection", select_transcript)];
 
+thread_local! {
+    pub(super) static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const PROSE: &str = "selection:assistant:done:final_answer";
 const EXPECTED: &str = "The pills row is tightened.";
 
@@ -23,6 +27,7 @@ const EXPECTED: &str = "The pills row is tightened.";
     reason = "a self-checking scenario: a failed step or missing probe is the failure report, as in tests"
 )]
 fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    PENDING.set(true);
     open_chat(this, window, cx);
     assert!(
         matches!(this.page_tabs.first(), Some(PageTab::Chat(_))),
@@ -118,6 +123,7 @@ fn select_transcript(this: &mut Workspace, window: &mut Window, cx: &mut Context
             assert_eq!(copied.as_deref(), Some(EXPECTED));
         })
         .expect("copy selected fixture text");
+        PENDING.set(false);
         eprintln!("chat-selection: selection and copy survived six unrelated frames");
     })
     .detach();
