@@ -204,7 +204,6 @@ async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
             append_diff(&mut expected, &patch);
         }
     }
-    drop(git);
     assert_eq!(
         diff(&sandbox, root, GitDiffScope::Unstaged)
             .await
