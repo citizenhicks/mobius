@@ -414,6 +414,15 @@ pub trait CheckpointStore: Send + Sync {
         })
     }
 
+    /// Sessions with a durable approval, including decisions awaiting consumption.
+    fn pending_approval_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionSummary>>> {
+        Box::pin(async {
+            Err(Error::Checkpoint(
+                "this checkpoint backend has no approval candidate index".into(),
+            ))
+        })
+    }
+
     /// Loads retained events after a durable cursor in ascending sequence order.
     fn events_after<'a>(
         &'a self,

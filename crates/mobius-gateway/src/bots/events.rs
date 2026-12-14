@@ -177,7 +177,7 @@ impl BotStorage {
     pub(crate) fn source_cursors(&self) -> Result<std::collections::HashMap<SessionId, u64>> {
         let connection = self.lock()?;
         let mut statement =
-            connection.prepare("SELECT session_id, sequence FROM bot_session_cursors")?;
+            connection.prepare_cached("SELECT session_id, sequence FROM bot_session_cursors")?;
         let mut rows = statement.query([])?;
         let mut cursors = std::collections::HashMap::new();
         while let Some(row) = rows.next()? {

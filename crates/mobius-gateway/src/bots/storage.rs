@@ -528,9 +528,13 @@ impl BotStorage {
         Ok(self.runs(query, [session_id])?.pop())
     }
 
-    fn runs(&self, clause: &str, parameters: impl rusqlite::Params) -> Result<Vec<RoutineRun>> {
+    fn runs(
+        &self,
+        clause: &'static str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<RoutineRun>> {
         let connection = self.lock()?;
-        let mut statement = connection.prepare(&format!("{RUN_SELECT} {clause}"))?;
+        let mut statement = connection.prepare_cached(&format!("{RUN_SELECT} {clause}"))?;
         let runs = statement
             .query_map(parameters, run_from_row)?
             .map(|run| {

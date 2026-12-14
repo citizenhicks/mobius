@@ -193,10 +193,10 @@ impl GatewayHost {
                 ])
             })
             .await?;
-        let checkpoints = SqliteCheckpoint::new(store.checkpoints_path())?;
+        let checkpoints: Arc<dyn CheckpointStore> =
+            Arc::new(SqliteCheckpoint::new(store.checkpoints_path())?);
         let activities = Arc::new(Mutex::new(catalog::SessionCatalog::default()));
         restore_pending_approval_activities(&checkpoints, &activities).await?;
-        let checkpoints: Arc<dyn CheckpointStore> = Arc::new(checkpoints);
         let memory = Arc::new(Memory::new(
             Arc::clone(&checkpoints),
             store.state_dir().join("memory"),

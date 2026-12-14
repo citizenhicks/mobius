@@ -113,13 +113,13 @@ pub(super) async fn hidden_bot_session_catalog(
 }
 
 pub(super) async fn restore_pending_approval_activities(
-    checkpoints: &mobius::backend::checkpoint::sqlite::SqliteCheckpoint,
+    checkpoints: &Arc<dyn CheckpointStore>,
     activities: &SessionActivities,
 ) -> Result<()> {
     let mut catalog = activities.lock().await;
     for summary in checkpoints.pending_approval_sessions().await? {
         let Some(runtime) =
-            super::SessionRuntimeState::load(checkpoints, &summary.session_id).await?
+            super::SessionRuntimeState::load(checkpoints.as_ref(), &summary.session_id).await?
         else {
             continue;
         };
