@@ -249,11 +249,7 @@ impl GatewayHost {
             let state = self.state.lock().await;
             (Arc::clone(&state.bots), Arc::clone(&state.checkpoints))
         };
-        for run in bots
-            .history(None)?
-            .into_iter()
-            .filter(|run| run.status == RoutineRunStatus::Running)
-        {
+        for run in bots.storage.running_runs()? {
             let Some(session_id) = &run.session_id else {
                 continue;
             };
@@ -778,10 +774,7 @@ async fn session_hook(
     });
     // Routine prompts are user-authored, but their invocation retains the schedule/hook cause.
     if cause_id.is_none()
-        && let Some(run) = bots
-            .history(None)?
-            .into_iter()
-            .find(|run| run.session_id.as_ref() == Some(session_id))
+        && let Some(run) = bots.storage.session_run(session_id, false)?
         && let Some(cause) = bots
             .storage
             .hook_event(&format!("run-{}-running", run.id))?
