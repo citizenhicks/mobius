@@ -497,6 +497,17 @@ async fn append_untracked(
         1
     };
     let untracked = std::str::from_utf8(&untracked).map_err(error_rejection)?;
+    if untracked.is_empty() || (!numstat && diff.len() >= MAX_GIT_DIFF_BYTES) {
+        return Ok(());
+    }
+    let header_config = [
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^(core\.abbrev|diff\.(noprefix|mnemonicprefix|srcprefix|dstprefix))$",
+    ];
+    // Git exits with 1 when no custom patch header settings match.
+    let direct = sha1 && (numstat || output(git, &header_config).await?.exit_code == 1);
     let paths: Vec<_> = untracked.split_terminator('\0').collect();
     for batch in paths.chunks(64) {
         if !numstat && diff.len() >= MAX_GIT_DIFF_BYTES {
@@ -514,7 +525,7 @@ async fn append_untracked(
             .map(|&path| {
                 (
                     path.to_owned(),
-                    sha1 && !attributed.contains(path.as_bytes()),
+                    direct && !attributed.contains(path.as_bytes()),
                 )
             })
             .collect::<Vec<_>>();

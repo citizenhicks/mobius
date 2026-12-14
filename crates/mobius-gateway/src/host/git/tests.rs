@@ -217,3 +217,17 @@ async fn untracked_files_match_git_for_patches_modes_attributes_and_counts() {
         .unwrap();
     assert_eq!((totals.additions, totals.deletions), (5, 0));
 }
+
+#[tokio::test]
+async fn untracked_patch_respects_repository_header_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    run_git(root, &["config", "diff.noprefix", "true"]);
+    run_git(root, &["config", "core.abbrev", "12"]);
+    std::fs::write(root.join("new.txt"), "added\n").unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    let patch = diff(&sandbox, root, GitDiffScope::Unstaged).await.unwrap();
+    assert!(patch.text.starts_with("diff --git new.txt new.txt\n"));
+    assert!(patch.text.contains("\nindex 000000000000.."));
+}
