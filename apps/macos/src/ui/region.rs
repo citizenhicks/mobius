@@ -1,5 +1,5 @@
 //! The chat catalog re-renders only when a hash of its inputs changes.
-//! Transcript text stays outside this scene cache to register selection each frame.
+//! The transcript has a separate scroll owner and participates in normal GPUI invalidation.
 
 use super::*;
 use crate::gateway::Update;
@@ -22,7 +22,19 @@ impl Render for Region {
     }
 }
 
+/// An animation in the composer or window chrome must not disqualify the list's scroll layer.
+pub(super) struct TranscriptRegion(WeakEntity<Workspace>);
+
+impl Render for TranscriptRegion {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |workspace, cx| workspace.transcript_region(window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 pub(super) struct Regions {
+    pub(super) transcript: Entity<TranscriptRegion>,
     pub(super) catalog: Entity<Region>,
     pub(super) catalog_revision: u64,
 }
@@ -30,8 +42,10 @@ pub(super) struct Regions {
 impl Regions {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         let workspace = cx.weak_entity();
+        let transcript = cx.weak_entity();
         Self {
             catalog: cx.new(|_| Region { workspace, key: 0 }),
+            transcript: cx.new(|_| TranscriptRegion(transcript)),
             catalog_revision: 0,
         }
     }

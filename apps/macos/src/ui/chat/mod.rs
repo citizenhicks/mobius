@@ -446,9 +446,8 @@ impl Workspace {
         let body = if let Some(kind) = placeholder {
             self.chat_placeholder(&kind, window, cx)
         } else {
-            // TextView must register selection on every painted frame; cached
-            // scene replay skips registration and clears the highlight.
-            self.transcript_region(window, cx)
+            // Explicit scene caching skips TextView selection registration.
+            Entity::clone(&self.regions.transcript).into_any_element()
         };
         // The session card takes its own column, beside the transcript, so the
         // conversation narrows beside it instead of running underneath.
