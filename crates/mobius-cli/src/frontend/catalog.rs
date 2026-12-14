@@ -129,6 +129,8 @@ pub(crate) enum UiAction {
     None,
     PasteClipboard,
     CopyTranscript(String),
+    OpenLink(Arc<str>),
+    CloseEditor,
     Submit(Box<Op>),
     Resume(mobius::SessionId),
     ResumePicker,
@@ -369,6 +371,7 @@ impl UiCatalog {
         ("Alt+Enter", "alternate delivery while working"),
         ("Esc", "toggle Tasks Centre (idle) / stop turn (working)"),
         ("Ctrl-B", "toggle Tasks Centre anytime"),
+        ("Ctrl-] / F6", "switch focus between chat and editor pane"),
         ("Ctrl-P / Ctrl-N", "previous / next input history"),
         ("Ctrl-R", "recover previous draft"),
     ];

@@ -434,10 +434,7 @@ impl HostHandle {
             let runtime =
                 SessionRuntimeState::load(state.checkpoints.as_ref(), &shared_session_id).await?;
             if let Some(active) = runtime.and_then(|runtime| runtime.active_turn)
-                && let Some(run) = state.bots.history(None)?.into_iter().find(|run| {
-                    run.status == RoutineRunStatus::Running
-                        && run.session_id.as_ref() == Some(&shared_session_id)
-                })
+                && let Some(run) = state.bots.storage.session_run(&shared_session_id, true)?
             {
                 state.active_routine = Some(ActiveRoutine {
                     run: state.bots.resume_run(&run.id)?,

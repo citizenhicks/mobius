@@ -651,3 +651,37 @@ pub(crate) mod catalog {
         assert_eq!(state.memories.as_deref().map(<[_]>::len), Some(0));
     }
 }
+
+#[test]
+fn attachment_cache_tracks_block_changes_but_ignores_streamed_text() {
+    let mut store = TranscriptStore::default();
+    store.apply(vec![TranscriptOp::Item {
+        item: block("run", ""),
+    }]);
+    let files = store.files_revision();
+    let structure = store.structure_revision();
+    let append = |delta| TranscriptOp::AppendBlock {
+        id: "block:tools:run".into(),
+        delta,
+    };
+    store.apply(vec![
+        TranscriptOp::AppendText {
+            id: "block:tools:run".into(),
+            text: "abc".into(),
+        },
+        append(BlockDelta {
+            text: "def".into(),
+            ..Default::default()
+        }),
+    ]);
+    assert_eq!(store.files_revision(), files);
+    store.apply(vec![append(BlockDelta {
+        role: Some(mobius::protocol::FrontendBlockRole::Artifact),
+        ..Default::default()
+    })]);
+    assert_ne!(store.files_revision(), files);
+    assert_eq!(store.structure_revision(), structure);
+    let files = store.files_revision();
+    store.replace(TranscriptPage::default());
+    assert_ne!(store.files_revision(), files);
+}

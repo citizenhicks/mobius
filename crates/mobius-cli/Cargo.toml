@@ -1,6 +1,6 @@
 [package]
 name = "mobius-cli"
-version = "0.18.6"
+version = "0.18.7"
 edition.workspace = true
 rust-version.workspace = true
 description = "The terminal client for a möbius gateway"
@@ -30,15 +30,19 @@ clap.workspace = true
 diffy.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 mobius.workspace = true
-mobius-gateway = { version = "=0.18.6", path = "../mobius-gateway" }
+mobius-gateway = { version = "=0.18.7", path = "../mobius-gateway" }
+portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+shlex = "2"
 syntect = { version = "5", default-features = false, features = ["parsing", "regex-onig"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
+url = "2"
 uuid.workspace = true
+vt100 = "0.18"
 
 [dev-dependencies]
 clap_mangen = "0.3.3"

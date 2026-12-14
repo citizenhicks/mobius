@@ -155,3 +155,178 @@ fn streaming_cache_logical_mode_matches_full_logical_render() {
         assert_eq!(lines, logical(source, style, 14));
     }
 }
+
+#[test]
+fn links_render_clean_labels_record_spans_in_prose_and_tables_and_stream_identically() {
+    let source = "Read [the full report](docs/completion.md#L12) and [`reader.rs`](src/reader.rs).\n\n\
+        Ignore [local anchor](#section) and [unsafe](javascript:alert(1)).\n\n\
+        | Item | File |\n|---|---|\n| Report | [completion](docs/completion.md) |\n\n\
+        Reference [later][ref].\n\n[ref]: https://example.com/guide\n";
+
+    let rendered = logical_with_links(source, Style::default(), 64);
+    let rendered_text: String = rendered
+        .iter()
+        .map(|entry| {
+            entry
+                .line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered_text.contains("Read the full report and reader.rs."));
+    assert!(!rendered_text.contains("(docs/completion.md#L12)"));
+    assert!(!rendered_text.contains("(src/reader.rs)"));
+    assert!(!rendered_text.contains("(https://example.com/guide)"));
+
+    let collected_links: Vec<(String, String)> = rendered
+        .iter()
+        .flat_map(|entry| {
+            let full: String = entry
+                .line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            entry
+                .links
+                .iter()
+                .map(move |link| {
+                    let label = full.get(link.range.clone()).unwrap_or_default().to_owned();
+                    (label, link.href.as_ref().to_owned())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        collected_links,
+        vec![
+            ("the full report".into(), "docs/completion.md#L12".into()),
+            ("reader.rs".into(), "src/reader.rs".into()),
+            ("completion".into(), "docs/completion.md".into()),
+            ("later".into(), "https://example.com/guide".into()),
+        ]
+    );
+
+    let mut cache = StreamCache::default();
+    let mut streamed = Vec::new();
+    for end in 1..=source.len() {
+        if let Some(prefix) = source.get(..end) {
+            cache.render_logical_links_into(prefix, Style::default(), 64, &mut streamed);
+            assert_eq!(
+                streamed,
+                logical_with_links(prefix, Style::default(), 64),
+                "{prefix:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn growing_containers_reuse_unchanged_lines_and_keep_multiline_syntax() {
+    for (start, end) in [
+        ("~~~rust\n/* first\nsecond\npar", "t */ let n = 4;\n"),
+        ("- first\n- second\n- thi", "rd\n"),
+        ("> first\n>\n> second\n>\n> thi", "rd\n"),
+        ("| wide | header |\n|---|---|\n| a | b |\n", "| c | d |\n"),
+    ] {
+        let mut cache = StreamCache::default();
+        let mut lines = Vec::new();
+        cache.render_logical_links_into(start, Style::default(), 64, &mut lines);
+        let source = format!("{start}{end}");
+        let keep = cache.render_logical_links_into(&source, Style::default(), 64, &mut lines);
+        assert!(keep > 0, "{source}");
+        assert_eq!(lines, logical_with_links(&source, Style::default(), 64));
+    }
+}
+
+#[test]
+fn incremental_code_fence_matches_full_render_across_reopens_wrapping_prefixes_and_interleaving() {
+    let prefix = Some(LinePrefix {
+        first: "• ",
+        rest: "  ",
+        style: Style::default(),
+    });
+    for source in [
+        "```rust\nfn demo() {\n    let x = \"long line that wraps cleanly at narrow width\";\n```\n",
+        "```rust\nfn demo() {\n```not_closing\n    let y = 2;\n```\n",
+        "- ```rust\n  let a = 1;\n  let b = 2;\n  ```\n",
+        "> ```rust\n> /* multi\n> line */\n> let ok = true;\n> ```\n>\n> ```rust\n> let second = 2;\n> ```\n",
+    ] {
+        let mut soft_cache = StreamCache::default();
+        let mut soft_lines = Vec::new();
+        let mut logical_cache = StreamCache::default();
+        let mut logical_lines = Vec::new();
+        for end in 1..=source.len() {
+            if let Some(chunk) = source.get(..end) {
+                soft_cache.render_into(chunk, Style::default(), 24, prefix, &mut soft_lines);
+                let mut expected_soft = Vec::new();
+                append_prefixed(
+                    &mut expected_soft,
+                    render_with_mode(chunk, Style::default(), 24, true, None).0,
+                    prefix,
+                );
+                assert_eq!(soft_lines, expected_soft, "soft: {chunk:?}");
+
+                logical_cache.render_logical_links_into(
+                    chunk,
+                    Style::default(),
+                    40,
+                    &mut logical_lines,
+                );
+                assert_eq!(
+                    logical_lines,
+                    logical_with_links(chunk, Style::default(), 40),
+                    "logical: {chunk:?}"
+                );
+            }
+        }
+    }
+
+    // Two caches sharing the same leading lines must never splice across each other.
+    let mut first = StreamCache::default();
+    let mut first_lines = Vec::new();
+    let mut second = StreamCache::default();
+    let mut second_lines = Vec::new();
+    first.render_logical_links_into(
+        "```rust\nfn main() {\n    let a = 1;\n",
+        Style::default(),
+        64,
+        &mut first_lines,
+    );
+    second.render_logical_links_into(
+        "```rust\nfn main() {\n    let b = 2;\n",
+        Style::default(),
+        64,
+        &mut second_lines,
+    );
+    assert_eq!(
+        second_lines,
+        logical_with_links(
+            "```rust\nfn main() {\n    let b = 2;\n",
+            Style::default(),
+            64
+        )
+    );
+    let updated_first = "```rust\nfn main() {\n    let a = 1;\n    let c = 3;\n";
+    first.render_logical_links_into(updated_first, Style::default(), 64, &mut first_lines);
+    assert_eq!(
+        first_lines,
+        logical_with_links(updated_first, Style::default(), 64)
+    );
+
+    // A line exceeding the highlight limit mid-stream falls back cleanly to plain code.
+    let mut overflow = StreamCache::default();
+    let mut overflow_lines = Vec::new();
+    let start = "```rust\nlet ok = 1;\n";
+    overflow.render_logical_links_into(start, Style::default(), 64, &mut overflow_lines);
+    let huge = format!("{start}{}\n", "x".repeat(5000));
+    overflow.render_logical_links_into(&huge, Style::default(), 64, &mut overflow_lines);
+    assert_eq!(
+        overflow_lines,
+        logical_with_links(&huge, Style::default(), 64)
+    );
+}

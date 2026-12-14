@@ -142,6 +142,7 @@ pub struct TranscriptStore {
     nested: HashMap<Arc<str>, usize>,
     revision: u64,
     structure_revision: u64,
+    files_revision: u64,
 }
 
 impl TranscriptStore {
@@ -156,10 +157,16 @@ impl TranscriptStore {
         self.structure_revision
     }
 
+    /// Changes when the set of attachments or the blocks displaying them may change.
+    pub fn files_revision(&self) -> u64 {
+        self.files_revision
+    }
+
     fn changed(&mut self, structure: bool) {
         self.revision = next_revision();
         if structure {
             self.structure_revision = self.revision;
+            self.files_revision = self.revision;
         }
     }
 
@@ -195,6 +202,7 @@ impl TranscriptStore {
                 TranscriptOp::AppendText { .. } | TranscriptOp::AppendBlock { .. }
             )
         });
+        let mut files_changed = false;
         for op in ops {
             match op {
                 TranscriptOp::Item { item } => {
@@ -210,6 +218,10 @@ impl TranscriptStore {
                 }
                 TranscriptOp::AppendBlock { id, delta } => {
                     if let Some(entry) = self.items.get_mut(&id) {
+                        files_changed |= !delta.files.is_empty()
+                            || !delta.content.is_empty()
+                            || delta.role.is_some()
+                            || delta.format.is_some();
                         delta.apply(entry.edit());
                         touched.push(id);
                     }
@@ -234,6 +246,9 @@ impl TranscriptStore {
             }
         }
         self.changed(structure);
+        if files_changed {
+            self.files_revision = self.revision;
+        }
         touched
     }
 

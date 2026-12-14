@@ -446,9 +446,21 @@ impl Workspace {
         let body = if let Some(kind) = placeholder {
             self.chat_placeholder(&kind, window, cx)
         } else {
-            // TextView must register selection on every painted frame; cached
-            // scene replay skips registration and clears the highlight.
-            self.transcript_region(window, cx)
+            let transcript = Entity::clone(&self.regions.transcript);
+            // Selection endpoints must register on every painted frame.
+            if gpui_base::TextSelection::has_selection(window, cx) {
+                transcript.into_any_element()
+            } else {
+                transcript
+                    .cached(
+                        StyleRefinement::default()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0(),
+                    )
+                    .into_any_element()
+            }
         };
         // The session card takes its own column, beside the transcript, so the
         // conversation narrows beside it instead of running underneath.
@@ -547,13 +559,14 @@ impl Workspace {
             move |bounds, _, cx| {
                 let height = bounds.size.height;
                 cx.defer(move |cx| {
-                    if let Err(error) = entity.update(cx, |this, cx| {
-                        if (this.chat_ui.composer_inset - height).abs() > px(0.5) {
+                    let Some(workspace) = entity.upgrade() else {
+                        return;
+                    };
+                    if (workspace.read(cx).chat_ui.composer_inset - height).abs() > px(0.5) {
+                        workspace.update(cx, |this, cx| {
                             this.chat_ui.composer_inset = height;
                             cx.notify();
-                        }
-                    }) {
-                        tracing::debug!(%error, "the workspace closed before the composer was measured");
+                        });
                     }
                 });
             },
@@ -564,7 +577,7 @@ impl Workspace {
         div().absolute().bottom_0().child(measure).child(composer)
     }
 
-    /// The live transcript, including per-frame text selection registration.
+    /// The chat transcript list and overlays; cached by `render_chat` outside active selection.
     pub(in crate::ui) fn transcript_region(
         &mut self,
         window: &Window,
@@ -807,6 +820,7 @@ impl Workspace {
         let scope = format!("chat:{}", session_id.map_or("", SessionId::as_str));
         let last = index + 1 == self.chat_ui.items.len();
         let mut parts = Vec::new();
+        let mut streaming = false;
         match self.chat_ui.items.get(index) {
             Some(ChatItem::Row(row)) => {
                 if let Some(row) = self
@@ -818,6 +832,7 @@ impl Workspace {
                     // A question's call or an approval's block says only what its card says.
                     let decisions = self.row_decisions(row, cx);
                     if decisions.show_source {
+                        streaming = transcript::streaming_row(&self.client.state.transcript, row);
                         parts.push(self.transcript_row_view(
                             &self.client.state.transcript,
                             row,
@@ -851,7 +866,7 @@ impl Workspace {
             .get(&scope)
             .and_then(|state| state.rows.get(index))
             .map_or("", |id| &**id);
-        let view = self.transcript_list_item(&scope, id, last, parts);
+        let view = self.transcript_list_item(&scope, id, last, streaming, parts);
         // Every list item's painted bounds, for the live motion watch.
         #[cfg(feature = "snapshot")]
         let view = div()

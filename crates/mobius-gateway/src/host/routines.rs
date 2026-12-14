@@ -62,12 +62,9 @@ impl GatewayHost {
             .map_err(invalid_routine)?;
         let runs = state
             .bots
-            .history(None)
-            .map_err(internal)?
-            .into_iter()
-            .filter(|run| *run.bot_id == *bot_id)
-            .take(100)
-            .collect::<Vec<_>>();
+            .storage
+            .recent_bot_runs(bot_id)
+            .map_err(internal)?;
         drop(state);
         Ok(serde_json::json!({"routines":routines,"recent_runs":runs}))
     }

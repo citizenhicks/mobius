@@ -572,6 +572,37 @@ impl CheckpointStore for SqliteCheckpoint {
         })
     }
 
+    fn journal_heads(&self) -> BoxFuture<'_, Result<Vec<(SessionId, u64)>>> {
+        Box::pin(self.run(|connection, _| {
+            // Transient events advance latest_event_sequence without leaving a journal row.
+            let mut statement = connection.prepare_cached(
+                "SELECT COALESCE((SELECT MAX(sequence) FROM event_journal
+                    WHERE session_id = sessions.session_id), 0), session_id FROM sessions",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut heads = Vec::new();
+            while let Some(row) = rows.next()? {
+                heads.push((row.get(1)?, row_sequence(row, "event journal")?));
+            }
+            Ok(heads)
+        }))
+    }
+
+    fn pending_approval_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionSummary>>> {
+        Box::pin(self.run(|connection, _| {
+            let mut statement = connection.prepare_cached(&format!(
+                "SELECT {SESSION_COLUMNS} FROM sessions
+                 WHERE json_extract(latest_checkpoint_json, '$.pending_approval') IS NOT NULL"
+            ))?;
+            let mut rows = statement.query([])?;
+            let mut sessions = Vec::new();
+            while let Some(row) = rows.next()? {
+                sessions.push(session_summary_row(row)?);
+            }
+            Ok(sessions)
+        }))
+    }
+
     fn events_after<'a>(
         &'a self,
         session_id: &'a SessionId,

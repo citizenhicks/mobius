@@ -20,9 +20,9 @@ use crate::frontend::popup;
 use crate::frontend::terminal::{borrow_line, terminal_text};
 use crate::frontend::theme::{
     CHEVRON_PREFIX, CURSOR_BLOCK, CURSOR_CARET, DOTTED_BORDER, LOGO_LINE, MESSAGE_INSET,
-    POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, Role,
-    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_SPLIT_WIDTH, SIDEBAR_MIN_WIDTH, current, key_legend, pad_line,
-    page_title, render_vertical_rule, rule_line, rule_with_counter,
+    POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, RULE_V,
+    Role, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_SPLIT_WIDTH, SIDEBAR_MIN_WIDTH, current, key_legend,
+    pad_line, page_title, render_vertical_rule, rule_line, rule_with_counter,
 };
 use mobius::protocol::{
     ActiveMessageDelivery, FrontendBlockFormat, FrontendBlockRole, FrontendSlot, FrontendTone,
@@ -52,7 +52,12 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         Block::default().style(theme.style(Role::Canvas)),
         total_area,
     );
+    let modal_open =
+        state.picker.is_some() || state.preview.is_some() || state.capability_overlay.is_some();
     let chat_area = if state.tasks_centre.open {
+        if let Some(editor) = state.editor.as_mut() {
+            editor.area = Rect::default();
+        }
         if total_area.width >= SIDEBAR_MIN_SPLIT_WIDTH {
             let sidebar_width = (total_area.width / 3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
             let [sidebar_area, divider_area, right_area] = Layout::horizontal([
@@ -68,20 +73,47 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
             super::tasks_centre::render(frame, total_area, &mut state.tasks_centre);
             return;
         }
+    } else if let Some(editor) = state.editor.as_mut() {
+        if total_area.width >= super::editor_pane::EDITOR_MIN_SPLIT_WIDTH {
+            let left_width = total_area.width.saturating_sub(1) / 2;
+            let [left_area, divider_area, editor_area] = Layout::horizontal([
+                Constraint::Length(left_width),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(total_area);
+            let divider_style = theme.border(editor.focused && !modal_open);
+            let divider_lines: Vec<Line<'static>> = (0..divider_area.height)
+                .map(|_| Line::styled(RULE_V, divider_style))
+                .collect();
+            frame.render_widget(Paragraph::new(divider_lines), divider_area);
+            editor.render(frame, editor_area);
+            left_area
+        } else if editor.focused && !modal_open {
+            editor.render(frame, total_area);
+            return;
+        } else {
+            editor.area = Rect::default();
+            total_area
+        }
     } else {
         total_area
     };
-    let reference_suggestions = (state.picker.is_none() && !state.tasks_centre.open)
-        .then(|| {
-            state
-                .reference_suggestions(catalog)
-                .map(|(_, matches)| matches.len())
-        })
-        .flatten();
-    let slash_suggestions =
-        (state.picker.is_none() && !state.tasks_centre.open && reference_suggestions.is_none())
-            .then(|| state.slash_suggestions(catalog))
+    let editor_focused = state.editor_focused() && !modal_open;
+    let reference_suggestions =
+        (state.picker.is_none() && !state.tasks_centre.open && !editor_focused)
+            .then(|| {
+                state
+                    .reference_suggestions(catalog)
+                    .map(|(_, matches)| matches.len())
+            })
             .flatten();
+    let slash_suggestions = (state.picker.is_none()
+        && !state.tasks_centre.open
+        && !editor_focused
+        && reference_suggestions.is_none())
+    .then(|| state.slash_suggestions(catalog))
+    .flatten();
     let menu_height = reference_suggestions
         .or_else(|| slash_suggestions.as_ref().map(Vec::len))
         .map_or(0, |length| {
@@ -155,9 +187,14 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
 }
 
 fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
+    let border_role = if state.editor_focused() {
+        Role::Border
+    } else {
+        Role::Neutral
+    };
     let block = Block::bordered()
         .border_set(DOTTED_BORDER)
-        .border_style(current().style(Role::Neutral))
+        .border_style(current().style(border_role))
         .title(composer_title(state, budget.width));
     let inner = block.inner(budget);
     // Keep horizontal padding when three cells remain for editing; vertical air comes from
@@ -1187,7 +1224,10 @@ const fn tone_role(tone: FrontendTone) -> Role {
 
 fn marked_input(state: &TuiState) -> (String, usize) {
     let (mut input, cursor) = state.visible_input();
-    input.insert(cursor, '█');
+    let show_cursor = !state.editor_focused();
+    if show_cursor {
+        input.insert(cursor, '█');
+    }
     let mut marked = state
         .composer
         .attachments
@@ -1199,7 +1239,7 @@ fn marked_input(state: &TuiState) -> (String, usize) {
         marked.push('\n');
     }
     marked.push_str(COMPOSER_PROMPT);
-    let cursor_end = marked.len() + cursor + '█'.len_utf8();
+    let cursor_end = marked.len() + cursor + if show_cursor { '█'.len_utf8() } else { 0 };
     marked.push_str(&input);
     (marked, cursor_end)
 }
@@ -1476,6 +1516,12 @@ fn status_line(state: &TuiState, width: u16) -> Line<'static> {
                 theme.style(Role::Warning),
             ),
         ]);
+    }
+    if state.editor.is_some() && !state.editor_focused() {
+        return Line::styled(
+            "Ctrl+] editor · Enter send · / commands · @ files",
+            theme.style(Role::Muted),
+        );
     }
     Line::styled(UiCatalog::COMPOSER_HINT, theme.style(Role::Muted))
 }

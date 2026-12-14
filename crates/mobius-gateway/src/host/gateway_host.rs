@@ -195,6 +195,8 @@ impl GatewayHost {
             .await?;
         let checkpoints: Arc<dyn CheckpointStore> =
             Arc::new(SqliteCheckpoint::new(store.checkpoints_path())?);
+        let activities = Arc::new(Mutex::new(catalog::SessionCatalog::default()));
+        restore_pending_approval_activities(&checkpoints, &activities).await?;
         let memory = Arc::new(Memory::new(
             Arc::clone(&checkpoints),
             store.state_dir().join("memory"),
@@ -215,8 +217,6 @@ impl GatewayHost {
         let usage = Arc::new(crate::config::UsageStore::open(store.usage_path())?);
         let config = Arc::new(StdMutex::new(config));
         let (events, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let activities = Arc::new(Mutex::new(catalog::SessionCatalog::default()));
-        restore_pending_approval_activities(&checkpoints, &activities).await?;
         let session_mutations = Arc::new(RwLock::new(()));
         let host = Self {
             desktop: Arc::new(DesktopControl::default()),
