@@ -1,5 +1,5 @@
 //! The chat catalog re-renders only when a hash of its inputs changes.
-//! The transcript has a separate scroll owner and participates in normal GPUI invalidation.
+//! The transcript owns its scroll layer and replays cached paint only outside selection.
 
 use super::*;
 use crate::gateway::Update;
@@ -27,9 +27,11 @@ pub(super) struct TranscriptRegion(WeakEntity<Workspace>);
 
 impl Render for TranscriptRegion {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0
-            .update(cx, |workspace, cx| workspace.transcript_region(window, cx))
-            .unwrap_or_else(|_| div().into_any_element())
+        div().size_full().flex().flex_col().children(
+            self.0
+                .update(cx, |workspace, cx| workspace.transcript_region(window, cx))
+                .ok(),
+        )
     }
 }
 

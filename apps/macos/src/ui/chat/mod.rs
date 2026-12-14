@@ -446,8 +446,21 @@ impl Workspace {
         let body = if let Some(kind) = placeholder {
             self.chat_placeholder(&kind, window, cx)
         } else {
-            // Explicit scene caching skips TextView selection registration.
-            Entity::clone(&self.regions.transcript).into_any_element()
+            let transcript = Entity::clone(&self.regions.transcript);
+            // Selection endpoints must register on every painted frame.
+            if gpui_base::TextSelection::has_selection(window, cx) {
+                transcript.into_any_element()
+            } else {
+                transcript
+                    .cached(
+                        StyleRefinement::default()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0(),
+                    )
+                    .into_any_element()
+            }
         };
         // The session card takes its own column, beside the transcript, so the
         // conversation narrows beside it instead of running underneath.
@@ -546,13 +559,14 @@ impl Workspace {
             move |bounds, _, cx| {
                 let height = bounds.size.height;
                 cx.defer(move |cx| {
-                    if let Err(error) = entity.update(cx, |this, cx| {
-                        if (this.chat_ui.composer_inset - height).abs() > px(0.5) {
+                    let Some(workspace) = entity.upgrade() else {
+                        return;
+                    };
+                    if (workspace.read(cx).chat_ui.composer_inset - height).abs() > px(0.5) {
+                        workspace.update(cx, |this, cx| {
                             this.chat_ui.composer_inset = height;
                             cx.notify();
-                        }
-                    }) {
-                        tracing::debug!(%error, "the workspace closed before the composer was measured");
+                        });
                     }
                 });
             },
