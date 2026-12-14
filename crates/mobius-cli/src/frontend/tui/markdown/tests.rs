@@ -224,3 +224,21 @@ fn links_render_clean_labels_record_spans_in_prose_and_tables_and_stream_identic
         }
     }
 }
+
+#[test]
+fn growing_containers_reuse_unchanged_lines_and_keep_multiline_syntax() {
+    for (start, end) in [
+        ("~~~rust\n/* first\nsecond\npar", "t */ let n = 4;\n"),
+        ("- first\n- second\n- thi", "rd\n"),
+        ("> first\n>\n> second\n>\n> thi", "rd\n"),
+        ("| wide | header |\n|---|---|\n| a | b |\n", "| c | d |\n"),
+    ] {
+        let mut cache = StreamCache::default();
+        let mut lines = Vec::new();
+        cache.render_logical_links_into(start, Style::default(), 64, &mut lines);
+        let source = format!("{start}{end}");
+        let keep = cache.render_logical_links_into(&source, Style::default(), 64, &mut lines);
+        assert!(keep > 0, "{source}");
+        assert_eq!(lines, logical_with_links(&source, Style::default(), 64));
+    }
+}

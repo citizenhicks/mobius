@@ -34,7 +34,7 @@ fn options() -> Options {
 }
 
 pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Vec<Line<'static>> {
-    render_with_mode(source, base, width, true)
+    render_with_mode(source, base, width, true, false)
         .into_iter()
         .map(|rendered| rendered.line)
         .collect()
@@ -43,7 +43,7 @@ pub(in crate::frontend) fn render(source: &str, base: Style, width: usize) -> Ve
 /// Logical lines for the reader: table layout uses the viewport width, prose soft wraps
 /// are left to the reader, and clickable link spans retain byte offsets into each line.
 pub(super) fn logical_with_links(source: &str, base: Style, width: usize) -> Vec<RenderedLine> {
-    render_with_mode(source, base, width, false)
+    render_with_mode(source, base, width, false, false)
 }
 
 #[cfg(test)]
@@ -54,8 +54,15 @@ pub(super) fn logical(source: &str, base: Style, width: usize) -> Vec<Line<'stat
         .collect()
 }
 
-fn render_with_mode(source: &str, base: Style, width: usize, soft_wrap: bool) -> Vec<RenderedLine> {
+fn render_with_mode(
+    source: &str,
+    base: Style,
+    width: usize,
+    soft_wrap: bool,
+    streaming: bool,
+) -> Vec<RenderedLine> {
     let mut writer = Writer::new(base, width);
+    writer.streaming = streaming;
     writer.soft_wrap = soft_wrap;
     for event in Parser::new_ext(source, options()) {
         writer.event(event);
@@ -131,13 +138,13 @@ impl StreamCache {
         self.render_into_mode(source, base, width, None, target, false)
     }
 
-    fn render_into_mode<S: LineSink>(
+    fn render_into_mode<S: From<RenderedLine> + PartialEq>(
         &mut self,
         source: &str,
         base: Style,
         width: usize,
         prefix: Option<LinePrefix>,
-        target: &mut S,
+        target: &mut Vec<S>,
         soft_wrap: bool,
     ) -> usize {
         let changed_layout = self.width != width
@@ -173,14 +180,14 @@ impl StreamCache {
                 target.clear();
                 append_prefixed(
                     target,
-                    render_with_mode(source, base, width, soft_wrap),
+                    render_with_mode(source, base, width, soft_wrap, false),
                     prefix,
                 );
                 0
             }
             Some(tail) => {
                 let keep = self.prefix_lines;
-                target.truncate(keep);
+                let previous = target.split_off(keep);
                 let (finished, remaining) = tail.split_at_checked(split).unwrap_or(("", tail));
                 if !finished.is_empty() {
                     let (rendered, unresolved_ref, has_html) =
@@ -193,10 +200,16 @@ impl StreamCache {
                 }
                 append_prefixed(
                     target,
-                    render_with_mode(remaining, base, width, soft_wrap),
+                    render_with_mode(remaining, base, width, soft_wrap, true),
                     prefix,
                 );
-                keep
+                // Container layout and reference resolution may change any tail line.
+                keep + target
+                    .iter()
+                    .skip(keep)
+                    .zip(&previous)
+                    .take_while(|(a, b)| a == b)
+                    .count()
             }
         };
         self.source_bytes = source.len();
@@ -204,60 +217,14 @@ impl StreamCache {
     }
 }
 
-trait LineSink {
-    fn len(&self) -> usize;
-    fn is_empty(&self) -> bool;
-    fn clear(&mut self);
-    fn truncate(&mut self, len: usize);
-    fn push_rendered(&mut self, rendered: RenderedLine);
-}
-
-impl LineSink for Vec<Line<'static>> {
-    fn len(&self) -> usize {
-        Self::len(self)
-    }
-
-    fn is_empty(&self) -> bool {
-        Self::is_empty(self)
-    }
-
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-
-    fn truncate(&mut self, len: usize) {
-        Self::truncate(self, len);
-    }
-
-    fn push_rendered(&mut self, rendered: RenderedLine) {
-        self.push(rendered.line);
+impl From<RenderedLine> for Line<'static> {
+    fn from(rendered: RenderedLine) -> Self {
+        rendered.line
     }
 }
 
-impl LineSink for Vec<RenderedLine> {
-    fn len(&self) -> usize {
-        Self::len(self)
-    }
-
-    fn is_empty(&self) -> bool {
-        Self::is_empty(self)
-    }
-
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-
-    fn truncate(&mut self, len: usize) {
-        Self::truncate(self, len);
-    }
-
-    fn push_rendered(&mut self, rendered: RenderedLine) {
-        self.push(rendered);
-    }
-}
-
-fn append_prefixed<S: LineSink>(
-    target: &mut S,
+fn append_prefixed<S: From<RenderedLine> + PartialEq>(
+    target: &mut Vec<S>,
     lines: Vec<RenderedLine>,
     prefix: Option<LinePrefix>,
 ) {
@@ -271,10 +238,13 @@ fn append_prefixed<S: LineSink>(
                 .spans
                 .insert(0, Span::styled(prefix.rest, prefix.style));
         }
-        target.push_rendered(RenderedLine {
-            line: blank,
-            links: Vec::new(),
-        });
+        target.push(
+            RenderedLine {
+                line: blank,
+                links: Vec::new(),
+            }
+            .into(),
+        );
     }
     for mut rendered in lines {
         if let Some(prefix) = prefix {
@@ -293,7 +263,7 @@ fn append_prefixed<S: LineSink>(
                 link.range.end = link.range.end.saturating_add(shift);
             }
         }
-        target.push_rendered(rendered);
+        target.push(rendered.into());
     }
 }
 
@@ -386,6 +356,7 @@ struct ActiveLink {
 }
 
 struct Writer {
+    streaming: bool,
     soft_wrap: bool,
     base: Style,
     width: usize,
@@ -408,6 +379,7 @@ struct Writer {
 impl Writer {
     fn new(base: Style, width: usize) -> Self {
         Self {
+            streaming: false,
             soft_wrap: true,
             base,
             width: width.max(1),
@@ -798,7 +770,12 @@ impl Writer {
 
     fn end_code_block(&mut self) {
         let code = std::mem::take(&mut self.code_buffer);
-        let lines = super::highlight::lines(&code, &self.code_language).unwrap_or_else(|| {
+        let lines = if self.streaming {
+            super::highlight::streaming_lines(&code, &self.code_language)
+        } else {
+            super::highlight::lines(&code, &self.code_language)
+        }
+        .unwrap_or_else(|| {
             code.lines()
                 .map(|line| vec![Span::styled(line.to_owned(), current().style(Role::Code))])
                 .collect()
