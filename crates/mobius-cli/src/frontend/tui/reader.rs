@@ -161,6 +161,7 @@ struct Cell {
     tone: TranscriptTone,
     pending: bool,
     tool: bool,
+    body_ready: bool,
     width: u16,
     text: String,
     links: Vec<markdown::LinkSpan>,
@@ -182,6 +183,7 @@ impl Cell {
     fn build(
         entry: &TranscriptEntry,
         width: u16,
+        expanded: bool,
         previous: Option<&Self>,
         streams: &mut HashMap<u64, StreamLayout>,
     ) -> Self {
@@ -208,6 +210,7 @@ impl Cell {
             && entry.title.is_none()
             && entry.detail.is_none()
             && !source.is_empty();
+        let body_ready = !tool || expanded;
         let (text, links, rows) = if streamable {
             build_streaming_markdown(
                 entry,
@@ -220,7 +223,11 @@ impl Cell {
             )
         } else {
             streams.remove(&entry.serial);
-            build_static_content(entry, source, base, tool, wrap_width)
+            if body_ready {
+                build_static_content(entry, source, base, tool, wrap_width)
+            } else {
+                Default::default()
+            }
         };
         Self {
             id: entry.serial,
@@ -231,6 +238,7 @@ impl Cell {
             tone: entry.tone,
             pending: entry.pending,
             tool,
+            body_ready,
             width,
             text,
             links,
@@ -1147,7 +1155,9 @@ impl Reader {
                     active.insert(entry.serial);
                     let cell = {
                         let previous = self.cache.get(&entry.serial);
+                        let expanded = self.expanded.contains(&entry.serial);
                         if let Some(cell) = previous
+                            && (cell.body_ready || !expanded)
                             && cell.matches(entry, width)
                         {
                             return Arc::clone(cell);
@@ -1155,6 +1165,7 @@ impl Reader {
                         Arc::new(Cell::build(
                             entry,
                             width,
+                            expanded,
                             previous.map(Arc::as_ref),
                             &mut self.streams,
                         ))
@@ -1187,7 +1198,11 @@ impl Reader {
             if let [first, ..] = run
                 && first.tool
             {
-                let open = self.run_open(run);
+                let open = if run.len() == 1 {
+                    self.expanded.contains(&first.id)
+                } else {
+                    self.run_open(run)
+                };
                 if run.len() == 1 && open {
                     first.append_rows(&mut self.rows, self.area, true);
                     continue;

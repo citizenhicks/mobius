@@ -993,3 +993,26 @@ fn clicking_wrapped_or_table_links_opens_href_while_dragging_selects_and_copy_ke
         Some(UiAction::OpenLink("docs/plan.md".into()))
     );
 }
+
+#[test]
+fn closed_tool_diffs_skip_body_layout_until_expanded() {
+    let mut state = TuiState::default();
+    state.push_titled(
+        "Edit",
+        "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new",
+        TranscriptTone::Neutral,
+    );
+    let entry = &mut state.transcript[0];
+    entry.role = Some(FrontendBlockRole::Tool);
+    entry.format = FrontendBlockFormat::UnifiedDiff;
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    paint(&mut reader, &state, &mut viewport, 60, 20);
+    assert!(reader.cells[0].rows.is_empty());
+    assert!(reader.cells[0].payload().contains("+new"));
+    reader.toggle_latest();
+    assert!(paint(&mut reader, &state, &mut viewport, 60, 20).contains("new"));
+    reader.toggle_latest();
+    assert!(!paint(&mut reader, &state, &mut viewport, 45, 20).contains("new"));
+    assert!(reader.cells[0].rows.is_empty());
+}
