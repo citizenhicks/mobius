@@ -337,29 +337,59 @@ impl GatewayHost {
         // Drain before reading so an event racing this pass stays queued for the next one.
         let mut sessions = bots.take_dirty_sessions().map_err(internal)?;
         if reconcile {
-            let cursors = bots.storage.source_cursors().map_err(internal)?;
-            for (id, sequence) in checkpoints.journal_heads().await.map_err(internal)? {
-                if sequence > cursors.get(&id).copied().unwrap_or_default() {
-                    sessions.insert(id);
+            let reconciled: Result<()> = async {
+                let cursors = bots.storage.source_cursors()?;
+                for (id, sequence) in checkpoints.journal_heads().await? {
+                    if sequence > cursors.get(&id).copied().unwrap_or_default() {
+                        sessions.insert(id);
+                    }
                 }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = reconciled {
+                if let Err(requeue_error) = bots.requeue_dirty_sessions(sessions) {
+                    tracing::warn!(
+                        %requeue_error,
+                        "failed to restore dirty bot sessions after reconciliation error"
+                    );
+                }
+                return Err(internal(error));
             }
         }
-        for id in sessions {
-            let Some(summary) = checkpoints.session_summary(&id).await.map_err(internal)? else {
-                continue;
-            };
-            if project_session_journal(
-                &checkpoints,
-                &bots,
-                &id,
-                &summary.session_context.owner_id,
-                None,
-            )
-            .await
-            .map_err(internal)?
-            {
-                bots.mark_session_dirty(&id).map_err(internal)?;
-                self.telemetry.notify.notify_one();
+        let mut pending = sessions.into_iter();
+        while let Some(id) = pending.next() {
+            let projected: Result<bool> = async {
+                let Some(summary) = checkpoints.session_summary(&id).await? else {
+                    return Ok(false);
+                };
+                project_session_journal(
+                    &checkpoints,
+                    &bots,
+                    &id,
+                    &summary.session_context.owner_id,
+                    None,
+                )
+                .await
+            }
+            .await;
+            match projected {
+                Ok(true) => {
+                    bots.mark_session_dirty(&id).map_err(internal)?;
+                    self.telemetry.notify.notify_one();
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    if let Err(requeue_error) =
+                        bots.requeue_dirty_sessions(std::iter::once(id).chain(pending))
+                    {
+                        tracing::warn!(
+                            %requeue_error,
+                            "failed to restore dirty bot sessions after projection error"
+                        );
+                    }
+                    return Err(internal(error));
+                }
             }
         }
 

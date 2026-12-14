@@ -88,6 +88,13 @@ impl<T> PendingRequest<T> {
 const ROUTINE_TICK: Duration = Duration::from_secs(15);
 const MAX_DIRECTORY_ENTRIES: usize = 512;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReconcileState {
+    Idle,
+    Due,
+    Retry,
+}
+
 const ACCESS_EXPIRY_ENV: &str = "MOBIUS_GATEWAY_ACCESS_EXPIRES_AT";
 
 const _: () = assert!(MAX_FRAME_BYTES <= u32::MAX as usize);
@@ -262,7 +269,7 @@ impl GatewayServer {
         let mut routine_dispatchers = JoinSet::new();
         let mut releases = JoinSet::new();
         let mut next_nudge = Instant::now();
-        let mut reconcile_pending = false;
+        let mut reconcile_state = ReconcileState::Idle;
         let connection_admission = ConnectionAdmission::new(
             self.config.connections.pre_authentication,
             self.config.connections.authenticated,
@@ -303,18 +310,28 @@ impl GatewayServer {
                 tokio::select! {
                     biased;
                     () = async {
-                        if !reconcile_pending {
-                            tokio::time::sleep_until(next_nudge).await;
-                            self.host.telemetry.notify.notified().await;
+                        match reconcile_state {
+                            ReconcileState::Due => {}
+                            ReconcileState::Retry => tokio::time::sleep_until(next_nudge).await,
+                            ReconcileState::Idle => {
+                                tokio::time::sleep_until(next_nudge).await;
+                                self.host.telemetry.notify.notified().await;
+                            }
                         }
                     }, if routine_dispatchers.is_empty() => {
-                        let reconcile = std::mem::take(&mut reconcile_pending);
+                        let reconcile = reconcile_state != ReconcileState::Idle;
+                        reconcile_state = ReconcileState::Idle;
                         next_nudge = Instant::now() + Duration::from_secs(1);
                         let host = Arc::clone(&self.host);
                         routine_dispatchers.spawn(async move {
                             if let Err(error) = host.dispatch_bot_events(reconcile).await {
                                 tracing::warn!(code = %error.code, "Bot delivery failed");
+                                if !reconcile {
+                                    host.telemetry.notify.notify_one();
+                                }
+                                return reconcile;
                             }
+                            false
                         });
                     }
                     _ = routine_timer.tick() => {
@@ -352,7 +369,7 @@ impl GatewayServer {
                         }
                         has_active_routines = routines_active;
                         // Keep the recovery pass due even if a nudge already started a worker.
-                        reconcile_pending = true;
+                        reconcile_state = ReconcileState::Due;
                         // The clock only committed schedule.due events. The same
                         // hook action worker starts scheduled and manually requested runs.
                         drop(poll.events);
@@ -377,7 +394,10 @@ impl GatewayServer {
                             }
                         }
                     }
-                    Some(_) = routine_dispatchers.join_next(), if !routine_dispatchers.is_empty() => {
+                    Some(result) = routine_dispatchers.join_next(), if !routine_dispatchers.is_empty() => {
+                        if matches!(result, Ok(true)) && reconcile_state == ReconcileState::Idle {
+                            reconcile_state = ReconcileState::Retry;
+                        }
                         self.tick_telemetry(client_connections, Trigger::Interval, &mut telemetry_tasks).await;
                     }
                     accepted = async {

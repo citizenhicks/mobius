@@ -500,6 +500,17 @@ impl BotStore {
         Ok(std::mem::take(&mut *dirty))
     }
 
+    pub(crate) fn requeue_dirty_sessions(
+        &self,
+        sessions: impl IntoIterator<Item = SessionId>,
+    ) -> Result<()> {
+        self.dirty_sessions
+            .lock()
+            .map_err(crate::poisoned("Bot event queue"))?
+            .extend(sessions);
+        Ok(())
+    }
+
     /// Resolves later Bot records against the gateway's current voice routes.
     pub(crate) fn set_voice_routes(
         &self,
