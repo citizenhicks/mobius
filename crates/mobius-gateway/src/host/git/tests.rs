@@ -231,3 +231,29 @@ async fn untracked_patch_respects_repository_header_settings() {
     assert!(patch.text.starts_with("diff --git new.txt new.txt\n"));
     assert!(patch.text.contains("\nindex 000000000000.."));
 }
+
+#[tokio::test]
+async fn direct_untracked_read_failure_falls_back_to_git_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize_repository(root, "main");
+    std::fs::create_dir(root.join("real")).unwrap();
+    std::fs::write(root.join("real/note.txt"), "hello\n").unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+    let (_state, sandbox) = test_sandbox(root, GIT_TIMEOUT);
+    // symlink_metadata sees the target file, while the sandbox refuses the symlinked parent.
+    let patch = untracked_patch(
+        &sandbox.git_operation(),
+        root,
+        "linked/note.txt",
+        &["--no-ext-diff", "--no-color", "--no-textconv"],
+        false,
+        true,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let text = String::from_utf8(patch).unwrap();
+    assert!(text.contains("+++ b/linked/note.txt\n"));
+    assert!(text.contains("+hello\n"));
+}

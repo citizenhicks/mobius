@@ -507,7 +507,7 @@ async fn append_untracked(
         r"^(core\.abbrev|diff\.(noprefix|mnemonicprefix|srcprefix|dstprefix))$",
     ];
     // Git exits with 1 when no custom patch header settings match.
-    let direct = sha1 && (numstat || output(git, &header_config).await?.exit_code == 1);
+    let direct = numstat || (sha1 && output(git, &header_config).await?.exit_code == 1);
     let paths: Vec<_> = untracked.split_terminator('\0').collect();
     for batch in paths.chunks(64) {
         if !numstat && diff.len() >= MAX_GIT_DIFF_BYTES {
@@ -572,55 +572,79 @@ async fn untracked_patch(
         return Ok(None);
     }
     if direct
-        && metadata.len() <= MAX_GIT_DIFF_BYTES as u64
+        && usize::try_from(metadata.len()).is_ok_and(|len| len <= MAX_GIT_DIFF_BYTES)
         && path
             .bytes()
             .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'"' | b'\\'))
     {
-        let bytes = git
-            .read_untracked(path, MAX_GIT_DIFF_BYTES)
-            .await
-            .map_err(error_rejection)?;
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            return Ok(None);
-        }
-        // core.autocrlf can normalize even paths with no attributes.
-        if !bytes.contains(&b'\r') {
-            let executable = metadata.permissions().mode() & 0o100 != 0;
-            return Ok(Some(new_file_diff(path, &bytes, executable, numstat)));
+        match git.read_untracked(path, MAX_GIT_DIFF_BYTES).await {
+            Ok(bytes) => {
+                if bytes.iter().take(8000).any(|b| *b == 0) {
+                    return Ok(None);
+                }
+                // core.autocrlf can normalize even paths with no attributes.
+                if !bytes.contains(&b'\r') {
+                    let executable = metadata.permissions().mode() & 0o100 != 0;
+                    if let Some(patch) = new_file_diff(path, &bytes, executable, numstat) {
+                        return Ok(Some(patch));
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, path, "direct untracked read fell back to git diff");
+                match tokio::fs::symlink_metadata(workspace.join(relative)).await {
+                    Ok(current) if !current.file_type().is_file() => return Ok(None),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    _ => {}
+                }
+            }
         }
     }
     untracked_diff(git, path, flags).await.map(Some)
 }
 
-fn new_file_diff(path: &str, bytes: &[u8], executable: bool, numstat: bool) -> Vec<u8> {
+fn new_file_diff(path: &str, bytes: &[u8], executable: bool, numstat: bool) -> Option<Vec<u8>> {
     use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
+    use std::io::Write as _;
 
     let lines = bytes.split_inclusive(|b| *b == b'\n').count();
     if numstat {
-        return format!("{lines}\t0\t/dev/null => {path}\n").into_bytes();
+        let mut row = Vec::with_capacity(path.len().saturating_add(32));
+        writeln!(row, "{lines}\t0\t/dev/null => {path}").ok()?;
+        return Some(row);
     }
     let mut blob = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
-    blob.update(format!("blob {}\0", bytes.len()).as_bytes());
+    let mut header = [0_u8; 32];
+    let mut cursor = std::io::Cursor::new(header.as_mut_slice());
+    write!(cursor, "blob {}\0", bytes.len()).ok()?;
+    let header_len = usize::try_from(cursor.position()).ok()?;
+    blob.update(header.get(..header_len)?);
     blob.update(bytes);
     let hash = blob.finish();
     let [a, b, c, d, ..] = hash.as_ref() else {
-        unreachable!()
+        return None;
     };
     let mode = if executable { "100755" } else { "100644" };
-    let mut patch = format!(
-        "diff --git a/{path} b/{path}\nnew file mode {mode}\nindex 0000000..{a:02x}{b:02x}{c:02x}{:x}\n", d >> 4
-    ).into_bytes();
+    let mut patch = Vec::with_capacity(
+        bytes
+            .len()
+            .saturating_add(lines)
+            .saturating_add(path.len().saturating_mul(3))
+            .saturating_add(160),
+    );
+    write!(
+        patch,
+        "diff --git a/{path} b/{path}\nnew file mode {mode}\nindex 0000000..{a:02x}{b:02x}{c:02x}{:x}\n",
+        d >> 4
+    )
+    .ok()?;
     if lines != 0 {
         let tab = if path.contains(' ') { "\t" } else { "" };
-        let range = if lines == 1 {
-            "1".to_owned()
-        } else {
-            format!("1,{lines}")
-        };
-        patch.extend_from_slice(
-            format!("--- /dev/null\n+++ b/{path}{tab}\n@@ -0,0 +{range} @@\n").as_bytes(),
-        );
+        write!(patch, "--- /dev/null\n+++ b/{path}{tab}\n@@ -0,0 +1").ok()?;
+        if lines > 1 {
+            write!(patch, ",{lines}").ok()?;
+        }
+        patch.extend_from_slice(b" @@\n");
         for line in bytes.split_inclusive(|b| *b == b'\n') {
             patch.push(b'+');
             patch.extend_from_slice(line);
@@ -629,7 +653,7 @@ fn new_file_diff(path: &str, bytes: &[u8], executable: bool, numstat: bool) -> V
             patch.extend_from_slice(b"\n\\ No newline at end of file\n");
         }
     }
-    patch
+    Some(patch)
 }
 
 async fn output(
