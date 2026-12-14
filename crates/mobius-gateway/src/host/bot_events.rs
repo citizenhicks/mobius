@@ -695,11 +695,13 @@ fn source_author(
 }
 
 pub(super) fn projects_to_bot(event: &EventMsg) -> bool {
-    turn_lifecycle(event).is_some()
-        || matches!(
-            event,
-            EventMsg::SessionConfigured(_) | EventMsg::Frontend(FrontendEvent::Widget { .. })
-        )
+    match event {
+        EventMsg::SessionConfigured(_) => true,
+        EventMsg::Frontend(FrontendEvent::Widget { item, .. }) => {
+            item.pending_attention_items().next().is_some()
+        }
+        _ => turn_lifecycle(event).is_some(),
+    }
 }
 
 async fn lifecycle_event(
@@ -1102,6 +1104,7 @@ mod tests {
                 }),
             },
         };
+        assert!(projects_to_bot(&record(Arc::new(widget.clone())).event.msg));
         let mut widgets = Vec::new();
         crate::wire::apply_session_widget_event(
             &mut widgets,
@@ -1127,6 +1130,9 @@ mod tests {
         if let Some(FrontendWidgetContent::ActionList { items, .. }) = &mut widget.content {
             items[0].state = FrontendListItemState::Completed;
         }
+        assert!(!projects_to_bot(
+            &record(Arc::new(widget.clone())).event.msg
+        ));
         crate::wire::apply_session_widget_event(
             &mut widgets,
             &record(Arc::new(widget.clone())).event.msg,
