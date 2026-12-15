@@ -148,6 +148,7 @@ impl Workspace {
         let gateway = self.client.state.gateway.as_ref();
         match page {
             PageTab::Content(id) => self.content.tabs.contains_key(id),
+            PageTab::Extension(id) => self.extension(id).is_some(),
             PageTab::Chat(id) => self
                 .client
                 .state

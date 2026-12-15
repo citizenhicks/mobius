@@ -16,25 +16,40 @@ pub(in crate::ui) struct MenuAction {
     label: SharedString,
     glyph: &'static str,
     disabled: bool,
+    destructive: bool,
     run: Run,
 }
 
 impl MenuAction {
-    pub(super) fn new(
+    pub(in crate::ui::pages) fn new(
         label: impl Into<SharedString>,
         glyph: &'static str,
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        Self::from_run(label, glyph, Rc::new(run))
+    }
+
+    pub(in crate::ui::pages) fn from_run(
+        label: impl Into<SharedString>,
+        glyph: &'static str,
+        run: Run,
     ) -> Self {
         Self {
             label: label.into(),
             glyph,
             disabled: false,
-            run: Rc::new(run),
+            destructive: false,
+            run,
         }
     }
 
-    pub(super) fn disabled(mut self, disabled: bool) -> Self {
+    pub(in crate::ui::pages) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub(in crate::ui::pages) fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
         self
     }
 }
@@ -45,7 +60,15 @@ pub(super) fn fill_menu(
     actions: &[MenuAction],
     cx: &App,
 ) -> PopupMenu {
+    let mut has_plain = false;
+    let mut separated = false;
     for action in actions {
+        if action.destructive && has_plain && !separated {
+            menu = menu.separator();
+            separated = true;
+        } else if !action.destructive {
+            has_plain = true;
+        }
         let run = Rc::clone(&action.run);
         let label = SharedString::clone(&action.label);
         menu = menu.item(
@@ -63,7 +86,7 @@ pub(super) fn fill_menu(
 }
 
 /// A "More" button that opens `actions` as a menu under its trailing edge.
-pub(super) fn more_menu(
+pub(in crate::ui::pages) fn more_menu(
     button: Button,
     actions: Vec<MenuAction>,
     cx: &Context<Workspace>,

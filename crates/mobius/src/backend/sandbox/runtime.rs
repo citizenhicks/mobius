@@ -23,6 +23,7 @@ use super::ToolPermissions;
 use super::WorkerCommand;
 use super::approval::Approval;
 use super::background::BackgroundCommands;
+use super::default_approval_expiry_seconds;
 use super::default_tool_output_limit;
 use crate::BoxFuture;
 use crate::Error;
@@ -49,6 +50,7 @@ pub struct Sandbox {
     workers: super::worker::Workers,
     workspace_prompt: Option<Arc<str>>,
     tool_output_limit: usize,
+    approval_expiry: std::time::Duration,
 }
 
 impl std::fmt::Debug for Sandbox {
@@ -57,6 +59,7 @@ impl std::fmt::Debug for Sandbox {
             .debug_struct("Sandbox")
             .field("workspace_prompt", &self.workspace_prompt)
             .field("tool_output_limit", &self.tool_output_limit)
+            .field("approval_expiry", &self.approval_expiry)
             .finish_non_exhaustive()
     }
 }
@@ -79,6 +82,7 @@ impl Sandbox {
             workers: super::worker::Workers::default(),
             workspace_prompt: None,
             tool_output_limit: default_tool_output_limit(),
+            approval_expiry: std::time::Duration::from_secs(default_approval_expiry_seconds()),
         }
     }
 
@@ -90,8 +94,38 @@ impl Sandbox {
         let mut scoped = Self::new(self.backend.isolated_execution()?, self.approval_policy());
         scoped.workspace_prompt = self.workspace_prompt.as_ref().map(Arc::clone);
         scoped.tool_output_limit = self.tool_output_limit;
+        scoped.approval_expiry = self.approval_expiry;
         scoped.background = BackgroundCommands::new(self.background.limit());
         Ok(scoped)
+    }
+
+    /// Sets how long a pending approval request remains executable after it is requested.
+    /// # Errors
+    /// Returns an error when `expiry` is zero.
+    pub fn approval_expiry(mut self, expiry: std::time::Duration) -> Result<Self> {
+        if expiry.is_zero() {
+            return Err(Error::Invalid(
+                "approval expiry must be greater than zero".into(),
+            ));
+        }
+        self.approval_expiry = expiry;
+        Ok(self)
+    }
+
+    pub(crate) const fn approval_expiry_duration(&self) -> std::time::Duration {
+        self.approval_expiry
+    }
+
+    pub(crate) fn approval_expired_message(elapsed: std::time::Duration) -> String {
+        super::approval::expired_message(elapsed)
+    }
+
+    pub(crate) fn approval_expired_event(
+        turn_id: &str,
+        request_id: &str,
+        elapsed: std::time::Duration,
+    ) -> EventMsg {
+        super::approval::expired_event(turn_id, request_id, elapsed)
     }
 
     /// Sets the retained text budget for tool dispatch.

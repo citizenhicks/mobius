@@ -3,6 +3,7 @@
 //! are read on demand. While a chat sits idle, memory "dreams": it distills the chat's new
 //! transcript into pages and tidies them, the way compaction runs on the same idle timer.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -222,8 +223,8 @@ struct Op {
     page: String,
     global: bool,
     change: Change,
-    /// When set, the op applies only while the page is still at this version (0 = absent).
-    base_updated_at: Option<u64>,
+    /// Required expected page version; 0 is exclusively for creating a new page.
+    base_updated_at: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -269,7 +270,7 @@ impl MemoryStore {
         _access: &Access<'_>,
     ) -> Result<Vec<String>> {
         let scopes = self.visible(owner).await?;
-        validate_patch(&scopes, &ops, writer)?;
+        validate_patch(&scopes, &ops)?;
         ops.sort_by_key(|op| matches!(op.change, Change::Delete));
         let mut results = Vec::with_capacity(ops.len());
         let (mut global_changes, mut scoped_changes) = (Vec::new(), Vec::new());
@@ -396,7 +397,21 @@ impl MemoryStore {
 }
 
 /// Checks the freshly read snapshot once, including the resulting scope sizes.
-fn validate_patch(scopes: &[Scope; 2], ops: &[Op], writer: Writer<'_>) -> Result<()> {
+fn validate_patch(scopes: &[Scope; 2], ops: &[Op]) -> Result<()> {
+    let counts = validate_patch_ops(scopes, ops)?;
+    if counts.into_iter().any(|count| count > pages::MAX_PAGES) {
+        return Err(Error::Tool(
+            text::DEFINITION
+                .error_page_count
+                .replace("{max}", &pages::MAX_PAGES.to_string()),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates batch uniqueness and optimistic version preconditions against `scopes`,
+/// returning the resulting `[global, owner]` page counts.
+fn validate_patch_ops(scopes: &[Scope; 2], ops: &[Op]) -> Result<[usize; 2]> {
     let [global_scope, owner_scope] = scopes;
     let (mut global_count, mut owner_count) = (global_scope.pages.len(), owner_scope.pages.len());
     let mut names = BTreeSet::new();
@@ -410,16 +425,7 @@ fn validate_patch(scopes: &[Scope; 2], ops: &[Op], writer: Writer<'_>) -> Result
         if !names.insert((op.global, &op.page)) {
             return Err(Error::Tool("a batch can change each page only once".into()));
         }
-        let reason = match (op.base_updated_at, existing) {
-            (None, _) if matches!(writer, Writer::Dream(_)) => Some("base_updated_at is required"),
-            (Some(0), Some(_)) => Some("the page already exists"),
-            (Some(base), Some(page)) if page.updated_at != base => {
-                Some("the page changed since it was read")
-            }
-            (Some(1..), None) => Some("the page no longer exists"),
-            _ => None,
-        };
-        if let Some(reason) = reason {
+        if let Some(reason) = version_conflict(&op.change, op.base_updated_at, existing) {
             return Err(Error::Tool(format!(
                 "{}: batch rejected, {reason}",
                 op.page
@@ -432,22 +438,38 @@ fn validate_patch(scopes: &[Scope; 2], ops: &[Op], writer: Writer<'_>) -> Result
             (Change::Set { .. }, Some(_)) => {}
         }
     }
-    if [global_count, owner_count]
-        .into_iter()
-        .any(|count| count > pages::MAX_PAGES)
-    {
-        return Err(Error::Tool(
-            text::DEFINITION
-                .error_page_count
-                .replace("{max}", &pages::MAX_PAGES.to_string()),
-        ));
-    }
-    Ok(())
+    Ok([global_count, owner_count])
 }
 
-/// A strictly increasing version, so `base_updated_at` detects every rewrite.
+fn version_conflict(
+    change: &Change,
+    base_updated_at: u64,
+    existing: Option<&Page>,
+) -> Option<&'static str> {
+    match (change, base_updated_at, existing) {
+        (Change::Delete, 0, _) => Some(
+            "`base_updated_at` 0 is only for creating a new page; read the page with `read_memory` and pass its `updated_at` to delete it",
+        ),
+        (Change::Set { .. }, 0, Some(_)) => Some(
+            "the page already exists; read it with `read_memory`, reconsider and reconcile your changes, and submit a revised `patch_memory` call with its current `base_updated_at`",
+        ),
+        (_, base, Some(page)) if page.updated_at != base => Some(
+            "the page changed since it was read; read it with `read_memory`, reconsider and reconcile your changes, and submit a revised `patch_memory` call",
+        ),
+        (Change::Delete, 1.., None) => {
+            Some("the page no longer exists; reconsider whether any change is still needed")
+        }
+        (Change::Set { .. }, 1.., None) => Some(
+            "the page no longer exists; reconsider your changes and pass `base_updated_at: 0` only if you want to create it anew",
+        ),
+        _ => None,
+    }
+}
+
+/// A strictly increasing positive version, so `base_updated_at` detects every rewrite
+/// and `0` stays reserved for creating a new page.
 fn next_version(existing: Option<&Page>) -> u64 {
-    now().max(existing.map_or(0, |page| page.updated_at + 1))
+    now().max(existing.map_or(1, |page| page.updated_at.saturating_add(1)))
 }
 
 fn slug(text: &str) -> String {
@@ -928,6 +950,31 @@ impl Middleware for Memory {
         })
     }
 
+    fn pre_tool_use<'a>(
+        &'a self,
+        context: &'a mut super::PreToolUseContext<'_>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if context.call().name.as_ref() != text::DEFINITION.patch_memory.tool.name {
+                return Ok(());
+            }
+            let ops = match tools::parse_ops(&context.call().arguments) {
+                Ok(ops) => ops,
+                Err(error) => return context.deny(denial_reason(&error)),
+            };
+            let scopes = {
+                let access = self.store.access.read().await;
+                let scopes = self.store.visible(self.owner()?).await?;
+                drop(access);
+                scopes
+            };
+            if let Err(error) = validate_patch_ops(&scopes, &ops) {
+                return context.deny(denial_reason(&error));
+            }
+            Ok(())
+        })
+    }
+
     fn turn_end<'a>(&'a self, context: &'a mut TurnEndContext<'_>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             if self.dream_after.is_some() && !context.is_idle() {
@@ -1010,6 +1057,13 @@ fn items(scopes: &[Scope]) -> Result<Vec<MemoryItem>> {
 
 fn now() -> u64 {
     u64::try_from(chrono::Utc::now().timestamp()).unwrap_or_default()
+}
+
+fn denial_reason(error: &Error) -> Cow<'_, str> {
+    match error {
+        Error::Tool(reason) => Cow::Borrowed(reason.as_str()),
+        other => Cow::Owned(other.to_string()),
+    }
 }
 
 fn missing() -> Error {

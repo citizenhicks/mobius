@@ -49,6 +49,7 @@ pub(in crate::ui) struct ShellState {
     pub(in crate::ui) next_toast_id: u64,
     pub(in crate::ui) sidebar_width: Pixels,
     pub(in crate::ui) pinned_bots: BTreeMap<String, String>,
+    pub(in crate::ui) last_details: BTreeMap<String, preferences::GatewayDetails>,
     pub(in crate::ui) last_sessions: BTreeMap<String, String>,
     pub(in crate::ui) full_access_notices: std::collections::BTreeSet<String>,
     /// The last chat has been offered once, on the first Ready.
@@ -84,6 +85,7 @@ impl ShellState {
                 .sidebar_width
                 .map_or(width::SIDEBAR, px)
                 .clamp(width::SIDEBAR_MIN, width::SIDEBAR_MAX),
+            last_details: std::mem::take(&mut preferences.last_details),
             last_sessions: std::mem::take(&mut preferences.last_sessions),
             pinned_bots: std::mem::take(&mut preferences.pinned_bots),
             full_access_notices: std::mem::take(&mut preferences.full_access_notices),
@@ -201,14 +203,7 @@ impl Workspace {
         self.navigation_visible = true;
         match section {
             Section::Bots => {
-                if let Some(id) = self
-                    .client
-                    .state
-                    .gateway
-                    .as_ref()
-                    .and_then(|gateway| gateway.bots.first())
-                    .map(|bot| Arc::clone(&bot.id))
-                {
+                if let Some(id) = self.preferred_bot_id() {
                     self.open_bot_page(id, window, cx);
                 } else {
                     self.open_page(PageTab::Empty(section), window, cx);

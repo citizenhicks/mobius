@@ -429,7 +429,7 @@ fn face_gallery(window: &mut Window, cx: &mut Context<Workspace>) {
 
 fn first_extension(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     this.select_section(Section::Mobius, window, cx);
-    if let Some(id) = this.first_extension_id() {
+    if let Some(id) = this.preferred_extension_id() {
         this.open_page(PageTab::Extension(id), window, cx);
     }
 }

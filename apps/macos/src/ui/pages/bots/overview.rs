@@ -22,14 +22,13 @@ use std::sync::Arc;
 const CHATS_PAGE: usize = 5;
 
 impl Workspace {
-    /// The Bots landing: the first Bot by name, or the empty state.
+    /// The Bots landing: the preferred Bot, or the empty state.
     pub(in crate::ui) fn render_bots(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Page {
-        let first = self.first_bot_id();
-        if let Some(id) = first {
+        if let Some(id) = self.preferred_bot_id() {
             return self.render_bot(&id, window, cx);
         }
         if self.catalog_loading() {
@@ -151,8 +150,15 @@ impl Workspace {
             .subtitle(subtitle)
     }
 
-    /// The Bot the Bots landing shows: the first by name.
-    pub(in crate::ui) fn first_bot_id(&self) -> Option<Arc<str>> {
+    /// The Bot the Bots landing shows, falling back to the first by name.
+    pub(in crate::ui) fn preferred_bot_id(&self) -> Option<Arc<str>> {
+        if let Some(bot) = self
+            .last_details()
+            .and_then(|d| d.bot.as_deref())
+            .and_then(|id| self.client.state.bot(id))
+        {
+            return Some(Arc::clone(&bot.id));
+        }
         self.client.state.gateway.as_ref().and_then(|gateway| {
             gateway
                 .bots

@@ -3,6 +3,7 @@ mod conversation;
 pub(in crate::ui) use chat_menu::{MenuScope, session_menu};
 
 use super::*;
+use crate::ui::primitives::Skeleton;
 use gpui_component::Disableable;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
@@ -79,7 +80,7 @@ impl Workspace {
             .state
             .session
             .as_ref()
-            .filter(|_| self.active_session_ready())?;
+            .filter(|_| self.active_session_loaded())?;
         let path = session.workspace.as_ref()?.path.display().to_string();
         let parts = [
             crate::ui::navigation::workspace_name(&path).to_owned(),
@@ -149,12 +150,12 @@ impl Workspace {
             .children(status)
             .children(header)
             .when(!conversation && !has_header, |bar| {
-                bar.child(title_stack(
-                    "page-title",
-                    SharedString::clone(&title),
-                    subtitle,
-                    tooltip,
-                ))
+                if self.loading_chat() {
+                    let known = matches!(primary, Some(PageTab::Chat(id)) if self.client.state.session_record(id).is_some());
+                    bar.child(loading_title(known.then_some(title)))
+                } else {
+                    bar.child(title_stack("page-title", title, subtitle, tooltip))
+                }
             })
             .when(conversation, |bar| bar.child(div().flex_1()))
             .when(chat, |bar| {
@@ -254,6 +255,38 @@ impl RenderOnce for TitleStack {
                 stack.tooltip(text_tooltip(tooltip))
             })
     }
+}
+
+fn loading_title(title: Option<SharedString>) -> Div {
+    let line = |role: Type, width| {
+        div()
+            .h(role.line_height())
+            .w_full()
+            .max_w(width::NOTE)
+            .flex()
+            .items_center()
+            .child(
+                Skeleton::new()
+                    .w(relative(width))
+                    .h(role.size())
+                    .pill_corners(),
+            )
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .child(match title {
+            Some(title) => div()
+                .min_w_0()
+                .truncate()
+                .typography(Type::BodyMedium)
+                .child(title),
+            None => line(Type::BodyMedium, 0.75),
+        })
+        .child(line(Type::Caption, 0.5))
 }
 
 /// A titlebar control fading in as it appears, so controls never pop in; instant under

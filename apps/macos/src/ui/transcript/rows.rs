@@ -111,8 +111,8 @@ impl Workspace {
         if !last {
             return item.into_any_element();
         }
-        // A gliding turn has a screen of its own below its message, as room at the end.
-        let room = self.glide_room(scope);
+        // An opening or gliding turn can keep room below its last row.
+        let room = self.turn_room(scope);
         div()
             .w_full()
             .child(item)

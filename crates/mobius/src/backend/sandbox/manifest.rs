@@ -26,6 +26,12 @@ pub fn default_command_timeout_seconds() -> u64 {
     super::text::DEFINITION.defaults_command_timeout_seconds
 }
 
+/// Default pending approval lifetime in seconds before an approval must be rechecked.
+#[must_use]
+pub fn default_approval_expiry_seconds() -> u64 {
+    super::text::DEFINITION.defaults_approval_expiry_seconds
+}
+
 /// Default retained text budget for command execution and tool dispatch.
 #[must_use]
 pub fn default_tool_output_limit() -> usize {

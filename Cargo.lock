@@ -4801,7 +4801,7 @@ dependencies = [
 
 [[package]]
 name = "mobius"
-version = "0.18.7"
+version = "0.18.8"
 dependencies = [
  "base64 0.22.1",
  "bm25",
@@ -4840,7 +4840,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-cli"
-version = "0.18.7"
+version = "0.18.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4891,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-desktop"
-version = "0.18.7"
+version = "0.18.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4935,7 +4935,7 @@ dependencies = [
 
 [[package]]
 name = "mobius-gateway"
-version = "0.18.7"
+version = "0.18.8"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

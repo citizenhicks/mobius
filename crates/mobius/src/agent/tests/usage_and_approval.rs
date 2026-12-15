@@ -878,3 +878,332 @@ async fn seed_compaction_history(store: &SqliteCheckpoint, session: &str) {
         .await
         .expect("seed checkpoint");
 }
+
+struct CountingApprovalTool(Arc<AtomicUsize>);
+
+impl Tool for CountingApprovalTool {
+    fn definition(&self) -> &std::sync::Arc<ToolDefinition> {
+        crate::backend::model::test_support::static_tool_definition!(
+            "book_courier",
+            "Book a courier shipment",
+            serde_json::json!({"type": "object"})
+        )
+    }
+
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Direct
+    }
+
+    fn approval(&self) -> ApprovalRequirement {
+        ApprovalRequirement::Always
+    }
+
+    fn call(
+        &self,
+        _context: ToolContext,
+        _arguments: serde_json::Value,
+    ) -> BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
+        Box::pin(async {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("booked".into())
+        })
+    }
+}
+
+fn scripted_book_courier(call_id: &str) -> ModelOutput {
+    ModelOutput::from_output(
+        vec![serde_json::json!({
+            "type": "function_call",
+            "call_id": call_id,
+            "name": "book_courier",
+            "arguments": "{}"
+        })],
+        false,
+        scripted_usage(),
+    )
+    .expect("tool output")
+}
+
+async fn seed_stale_pending_approval(
+    checkpoints: &SqliteCheckpoint,
+    session_id: &str,
+    age_seconds: i64,
+) {
+    let session_id: crate::SessionId = session_id.parse().expect("session ID");
+    let now_ms = crate::agent::unix_timestamp_ms().expect("unix timestamp");
+    let stale_ms = now_ms - age_seconds * 1_000;
+    let call = crate::protocol::ToolCall {
+        call_id: "stale-call".into(),
+        name: "book_courier".into(),
+        arguments: serde_json::json!({}),
+    };
+    let mut checkpoint = Checkpoint::empty(session_id);
+    checkpoint.model_route = Some("main".into());
+    checkpoint.session_context = test_session_context().into();
+    checkpoint.context = Arc::new(vec![
+        Arc::new(crate::backend::model::user_message("book a courier")),
+        Arc::new(serde_json::json!({
+            "type": "function_call",
+            "call_id": "stale-call",
+            "name": "book_courier",
+            "arguments": "{}"
+        })),
+    ]);
+    checkpoint.active_execution = Some(crate::backend::checkpoint::ActiveExecution {
+        submission_id: "sub-stale".into(),
+        author: Arc::new(MessageAuthor::User),
+        turn_id: "turn-stale".into(),
+        started_at_ms: stale_ms,
+        model_calls: 1,
+        tool_calls: 0,
+        failed_tool_calls: 0,
+        usage: TokenUsage::default(),
+        tool_step_id: None,
+        retry_of: None,
+        next_model_step: 1,
+        stop_hook_active: false,
+        phase: crate::backend::checkpoint::ExecutionPhase::Model,
+        idle: false,
+    });
+    checkpoint.pending_tools = vec![call.clone()];
+    checkpoint.pending_approval = Some(Arc::new(crate::backend::checkpoint::PendingApproval {
+        submission_id: "sub-stale".into(),
+        turn_id: "turn-stale".into(),
+        request_id: "req-stale".into(),
+        approval_call_ids: vec!["stale-call".into()],
+        authorized_call_ids: Vec::new(),
+        calls: vec![call].into(),
+        reason: "one or more tools require approval".into(),
+        sandbox_mode: crate::backend::sandbox::SandboxMode::WorkspaceWrite,
+        network_access: crate::backend::sandbox::NetworkAccess::Allowed,
+        decision_received: false,
+        requested_at_ms: Some(stale_ms),
+    }));
+    let context = checkpoint.context.to_vec();
+    checkpoints
+        .save(checkpoint, context, None)
+        .await
+        .expect("save stale pending approval");
+}
+
+#[tokio::test]
+async fn expired_approval_returns_control_without_executing_or_granting_session_approval() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let checkpoints = test_checkpoints(workspace.path());
+        seed_stale_pending_approval(&checkpoints, "expired-approval", 14 * 60).await;
+
+        let executions = Arc::new(AtomicUsize::new(0));
+        let model = Arc::new(ScriptedModel::new([
+            scripted_book_courier("fresh-call"),
+            scripted_message("Booked after recheck."),
+        ]));
+        let clock = crate::middleware::clock::Clock::from_settings(|_| None).expect("clock");
+        let mut agent = create_agent(runtime_config(
+            Arc::new(ModelRouter::new(
+                "main",
+                Arc::<ScriptedModel>::clone(&model),
+            )),
+            test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+            Arc::<SqliteCheckpoint>::clone(&checkpoints),
+            test_middleware(vec![
+                Arc::new(clock),
+                Arc::new(Tools::new(vec![Arc::new(CountingApprovalTool(Arc::clone(
+                    &executions,
+                )))])),
+            ]),
+            "expired-approval",
+        ))
+        .await
+        .expect("create agent");
+
+        let stale_request = loop {
+            if let EventMsg::ExecApprovalRequest(request) =
+                agent.next_event().await.expect("event").msg
+            {
+                break request;
+            }
+        };
+        assert_eq!(&*stale_request.id, "req-stale");
+
+        agent
+            .sender()
+            .submit(Op::ExecApproval {
+                id: stale_request.id,
+                decision: crate::protocol::ReviewDecision::ApprovedForSession,
+            })
+            .expect("submit expired approval");
+
+        let mut saw_expired_render = false;
+        let mut expired_tool_output = None;
+        let fresh_request = loop {
+            match agent.next_event().await.expect("event").msg {
+                EventMsg::ToolCallBegin(begin) => {
+                    panic!(
+                        "expired approval must not begin tool execution: {}",
+                        begin.call_id
+                    );
+                }
+                EventMsg::Frontend(FrontendEvent::Render { capability, block })
+                    if capability == "sandbox" && block.title == "Expired" =>
+                {
+                    assert_eq!(block.id.as_deref(), Some("turn-stale/approval:req-stale"));
+                    assert_eq!(block.tone, crate::protocol::FrontendTone::Warning);
+                    assert_eq!(block.symbol, Some(crate::protocol::FrontendSymbol::Clock));
+                    assert_eq!(
+                        block.content,
+                        crate::protocol::ToolContent::from(
+                            "Approved 14 minutes after request — not executed"
+                        )
+                    );
+                    saw_expired_render = true;
+                }
+                EventMsg::ToolCallEnd(end) if &*end.call_id == "stale-call" => {
+                    assert!(end.is_error);
+                    expired_tool_output = Some(end.output);
+                }
+                EventMsg::ExecApprovalRequest(request) => break request,
+                EventMsg::TurnComplete(_) => {
+                    panic!("expired ApprovedForSession must not auto-approve subsequent calls")
+                }
+                _ => {}
+            }
+        };
+        assert!(saw_expired_render);
+        assert_eq!(
+            expired_tool_output,
+            Some(crate::protocol::ToolContent::from(
+                "The user approved this action 14 minutes after it was requested. The action has expired and was not executed. Recheck the relevant information before proceeding. Request fresh approval if the action is still appropriate."
+            ))
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+
+        {
+            let inputs = model.inputs.lock().expect("inputs");
+            let count = inputs.len();
+            let has_clock = inputs
+                .first()
+                .is_some_and(|step| step.iter().any(|item| crate::protocol::internal_message_kind(item) == Some("clock")));
+            drop(inputs);
+            assert_eq!(count, 1);
+            assert!(
+                has_clock,
+                "clock middleware must refresh current time after an expired approval"
+            );
+        }
+
+        // Approving the fresh request within the 120s window executes normally.
+        agent
+            .sender()
+            .submit(Op::ExecApproval {
+                id: fresh_request.id,
+                decision: crate::protocol::ReviewDecision::Approved,
+            })
+            .expect("submit fresh approval");
+        let mut fresh_succeeded = false;
+        loop {
+            match agent.next_event().await.expect("event").msg {
+                EventMsg::ToolCallEnd(end) if &*end.call_id == "fresh-call" => {
+                    assert!(!end.is_error);
+                    assert_eq!(end.output, crate::protocol::ToolContent::from("booked"));
+                    fresh_succeeded = true;
+                }
+                EventMsg::TurnComplete(_) => break,
+                EventMsg::TurnAborted(turn) => panic!("turn aborted: {}", turn.reason),
+                _ => {}
+            }
+        }
+        assert!(fresh_succeeded);
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .expect("expired approval flow finishes");
+}
+
+#[tokio::test]
+async fn expired_pending_approval_still_honors_denial_and_abort() {
+    for (session, decision) in [
+        (
+            "expired-deny",
+            crate::protocol::ReviewDecision::Denied {
+                rejection: "cancelled".into(),
+            },
+        ),
+        ("expired-abort", crate::protocol::ReviewDecision::Abort),
+    ] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let workspace = tempfile::tempdir().expect("workspace");
+            let checkpoints = test_checkpoints(workspace.path());
+            seed_stale_pending_approval(&checkpoints, session, 14 * 60).await;
+
+            let executions = Arc::new(AtomicUsize::new(0));
+            let model = Arc::new(ScriptedModel::new([scripted_message("Stopped.")]));
+            let mut agent = create_agent(runtime_config(
+                Arc::new(ModelRouter::new("main", model)),
+                test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+                Arc::<SqliteCheckpoint>::clone(&checkpoints),
+                test_middleware(vec![Arc::new(Tools::new(vec![Arc::new(
+                    CountingApprovalTool(Arc::clone(&executions)),
+                )]))]),
+                session,
+            ))
+            .await
+            .expect("create agent");
+
+            let request_id = loop {
+                if let EventMsg::ExecApprovalRequest(request) =
+                    agent.next_event().await.expect("event").msg
+                {
+                    break request.id;
+                }
+            };
+            agent
+                .sender()
+                .submit(Op::ExecApproval {
+                    id: request_id,
+                    decision: decision.clone(),
+                })
+                .expect("submit decision");
+
+            let mut saw_denied_output = false;
+            let mut saw_aborted = false;
+            loop {
+                match agent.next_event().await.expect("event").msg {
+                    EventMsg::Frontend(FrontendEvent::Render { capability, block })
+                        if capability == "sandbox" && block.title == "Expired" =>
+                    {
+                        panic!("denial or abort must not render an expired approval block");
+                    }
+                    EventMsg::ToolCallEnd(end) if &*end.call_id == "stale-call" => {
+                        assert!(end.is_error);
+                        if !matches!(decision, crate::protocol::ReviewDecision::Abort) {
+                            assert_eq!(
+                                end.output,
+                                crate::protocol::ToolContent::from("tool denied: cancelled")
+                            );
+                            saw_denied_output = true;
+                        }
+                    }
+                    EventMsg::TurnComplete(_) => break,
+                    EventMsg::TurnAborted(turn) => {
+                        assert_eq!(
+                            turn.end_reason,
+                            Some(crate::backend::checkpoint::TurnEndReason::ApprovalAborted)
+                        );
+                        saw_aborted = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(executions.load(Ordering::SeqCst), 0);
+            if matches!(decision, crate::protocol::ReviewDecision::Abort) {
+                assert!(saw_aborted);
+            } else {
+                assert!(saw_denied_output);
+            }
+        })
+        .await
+        .expect("expired deny/abort finishes");
+    }
+}

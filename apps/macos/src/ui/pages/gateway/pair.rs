@@ -8,11 +8,16 @@ use std::rc::Rc;
 impl Workspace {
     /// Asks for another gateway's address and one-time code, then pairs and connects.
     pub(in crate::ui) fn pair_gateway_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pair_at("", window, cx);
+    }
+
+    pub(super) fn pair_at(&self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (endpoint, code) = (
             Entity::clone(&self.endpoint),
             Entity::clone(&self.pairing_code),
         );
         endpoint.update(cx, |input, cx| {
+            input.set_value(address.to_owned(), window, cx);
             input.set_placeholder("wss://gateway.example", window, cx);
         });
         code.update(cx, |input, cx| {

@@ -20,6 +20,6 @@ pub(in crate::ui) use disclosure::BlockLine;
 pub(in crate::ui) use issue::{IssueAction, ProviderIssue};
 pub(in crate::ui) use links::StreamingMarkdown;
 pub(super) use scroll::TranscriptScroll;
-pub(in crate::ui) use scroll::{GlideTarget, HISTORY, TurnMotion, rests};
+pub(in crate::ui) use scroll::{GlideTarget, HISTORY, TurnMotion, chat_scope, rests};
 
 pub(in crate::ui) use rows::{row_motion_id, streaming_row, tail_slack_id};

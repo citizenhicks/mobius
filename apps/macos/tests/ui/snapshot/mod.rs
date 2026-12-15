@@ -8,6 +8,8 @@
 //! Native QuickLook and terminal panels are not part of the GPUI scene and render blank.
 //! `live-attachment-carousel` reads `MOBIUS_SNAPSHOT_ATTACHMENT_FILES`, a JSON array of three
 //! session file references (two images and a document) stored in the selected isolated test chat.
+//! `live-history` expects an isolated three-turn question/answer chat and the last
+//! TurnStarted journal sequence in `MOBIUS_SNAPSHOT_HISTORY_BEFORE`.
 //! Explicitly selecting `live-command-stop` clicks Stop in the isolated command test chat.
 #![expect(
     clippy::print_stderr,

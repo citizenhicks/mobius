@@ -93,7 +93,8 @@ pub(super) fn selected(name: &str, only: Option<&str>) -> bool {
     only.map_or(
         !matches!(
             name,
-            "live-attachment-carousel"
+            "live-history"
+                | "live-attachment-carousel"
                 | "live-command-stop"
                 | "live-composer-dictation"
                 | "live-group-endpoint"
@@ -424,6 +425,33 @@ async fn watch_live(
     eprintln!("watch done {frame} frames");
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "it inspects the window on GPUI's foreground executor"
+)]
+async fn wait_until_settled(name: &str, this: &WeakEntity<Workspace>, cx: &AsyncWindowContext) {
+    for _ in 0..100 {
+        wait(cx.background_executor(), 100).await;
+        if !super::selection::PENDING.get()
+            && this
+                .read_with(cx, |this, cx| {
+                    settled(this, cx) && (name != "live-history" || !this.history_pending())
+                })
+                .unwrap_or(true)
+        {
+            break;
+        }
+    }
+    let history_settled = name != "live-history"
+        || this
+            .read_with(cx, |this, _| !this.history_pending())
+            .unwrap_or(true);
+    assert!(
+        !super::selection::PENDING.get() && !sidebar::title_scroll_pending() && history_settled,
+        "snapshot {name} timed out"
+    );
+}
+
 impl Workspace {
     pub(in crate::ui) fn start_snapshots(window: &Window, cx: &Context<Self>) {
         let Some(dir) = std::env::var_os("MOBIUS_SNAPSHOT").map(PathBuf::from) else {
@@ -477,13 +505,7 @@ impl Workspace {
                     step(this, window, cx);
                 });
                 report(name, stepped);
-                for _ in 0..100 {
-                    wait(cx.background_executor(), 100).await;
-                    if !super::selection::PENDING.get() && this.read_with(cx, settled).unwrap_or(true) {
-                        break;
-                    }
-                }
-                assert!(!super::selection::PENDING.get() && !sidebar::title_scroll_pending(), "snapshot {name} timed out");
+                wait_until_settled(name, &this, cx).await;
                 wait(cx.background_executor(), 800).await;
                 // Draw explicitly: a locked or sleeping display delivers no frames.
                 report("draw", cx.update(|window, cx| window.draw(cx).clear(cx)));

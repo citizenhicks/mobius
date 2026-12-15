@@ -392,6 +392,7 @@ impl Render for Workspace {
             crate::host::platform::wake();
         }
         self.chat_ui.visible = window.is_window_active();
+        self.sync_history(window, cx);
         self.ensure_session_ticker(cx);
         let viewer = self
             .active_content()

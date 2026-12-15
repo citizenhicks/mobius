@@ -76,7 +76,7 @@ detail = "ops"
 
 [patch_memory.tool]
 name = "patch_memory"
-description = "Create, rewrite or delete memory pages in one call. A batch changes each page once. Any version conflict rejects the whole batch before writing; replacements are saved before deletions. Each op names a page; `set` ops give the whole new description and body (Markdown; link pages with [[page-name]]), `delete: true` removes it. Pass `base_updated_at` from the index to apply only if the page is unchanged, or 0 to create only. Pages are visible only to this Bot in this project unless `global` is true. Never store secrets, credentials, private reasoning or transient progress."
+description = "Create, rewrite or delete memory pages in one call. A batch changes each page once. Any version conflict rejects the whole batch before writing; replacements are saved before deletions. Each op names a page and requires `base_updated_at` (the page's exact `updated_at` from reading it, or 0 exclusively to create a new page); `set` ops give the whole new description and body (Markdown; link pages with [[page-name]]), `delete: true` removes it. Pages are visible only to this Bot in this project unless `global` is true. Never store secrets, credentials, private reasoning or transient progress."
 
 [patch_memory.tool.parameters]
 type = "object"
@@ -89,7 +89,7 @@ minItems = 1
 
 [patch_memory.tool.parameters.properties.ops.items]
 type = "object"
-required = ["page"]
+required = ["page", "base_updated_at"]
 additionalProperties = false
 
 [patch_memory.tool.parameters.properties.ops.items.properties.page]
@@ -115,4 +115,4 @@ description = "Delete the page. Give no description or body."
 [patch_memory.tool.parameters.properties.ops.items.properties.base_updated_at]
 type = "integer"
 minimum = 0
-description = "Apply only while the page's updated_at is still this value; 0 means create only."
+description = "Required. The page's exact updated_at when modifying or deleting, or 0 exclusively to create a new page."

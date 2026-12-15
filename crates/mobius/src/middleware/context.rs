@@ -690,6 +690,15 @@ impl StagedInput {
     }
 }
 
+/// Wait duration observed across a paused human approval before the next model step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalPause {
+    /// Elapsed wall-clock time between requesting approval and receiving the decision.
+    pub waited: std::time::Duration,
+    /// Whether the approval exceeded the expiry window and was not executed.
+    pub expired: bool,
+}
+
 /// Mutable state exposed immediately before a model request.
 pub struct ModelContext<'a> {
     /// Trusted provenance of the message that initiated the active turn.
@@ -737,6 +746,7 @@ pub struct ModelContext<'a> {
     pub usage: &'a mut Vec<(String, TokenUsage)>,
     /// Set when this hook changes durable checkpoint state.
     pub(crate) checkpoint_changed: &'a mut bool,
+    pub(crate) approval_pause: Option<ApprovalPause>,
     pub(crate) runtime: &'a RuntimeContext,
     pub(crate) hooks: &'a MiddlewareStack,
     pub(crate) preparation_notices: &'a mut Vec<PreparationNotice>,
@@ -782,6 +792,12 @@ impl ToolExposureContext<'_> {
 }
 
 impl ModelContext<'_> {
+    /// Returns the human approval wait that immediately preceded this model step, if any.
+    #[must_use]
+    pub const fn approval_pause(&self) -> Option<ApprovalPause> {
+        self.approval_pause
+    }
+
     /// Accounts for a preparation call on its actual model route.
     pub fn record_usage(&mut self, route: &str, usage: TokenUsage) {
         self.usage.push((route.into(), usage));

@@ -169,6 +169,7 @@ fn set_all_collapsed(state: &mut DiffState, collapsed: bool, cx: &mut Context<Di
 fn diff_view(state: &Entity<DiffState>, p: &Palette) -> Diff {
     Diff::new(state)
         .line_number(true)
+        .soft_wrap(true)
         .hunk_separator(DiffHunkSeparator::Metadata)
         .bg(p.card)
         .border_0()
