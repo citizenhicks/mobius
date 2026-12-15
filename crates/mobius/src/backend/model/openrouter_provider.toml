@@ -25,4 +25,5 @@ X-OpenRouter-Title = "möbius"
 X-OpenRouter-Categories = "personal-agent"
 
 [dictation]
+auto_detect_language = true
 recording = "audio/transcriptions"

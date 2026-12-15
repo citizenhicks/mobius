@@ -27,6 +27,8 @@ pub(in crate::backend::model) struct DictationApi {
     pub(in crate::backend::model) realtime: Option<String>,
     #[serde(default)]
     live_models: Vec<String>,
+    #[serde(default)]
+    auto_detect_language: bool,
 }
 
 /// When the endpoint can start returning words.
@@ -157,7 +159,9 @@ impl DictationProvider {
         audio: DictationAudio,
         updates: mpsc::Sender<String>,
     ) -> Result<String> {
-        let language = language.map(DictationLanguage::as_str);
+        let language = language
+            .filter(|_| !self.api.is_some_and(|api| api.auto_detect_language))
+            .map(DictationLanguage::as_str);
         match self.mode(model) {
             DictationMode::Live => self.live(model, language, audio, updates).await,
             DictationMode::AfterStop => self.recording(model, language, audio).await,
