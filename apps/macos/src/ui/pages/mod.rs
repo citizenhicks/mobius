@@ -15,7 +15,6 @@ mod widgets;
 
 use super::*;
 use crate::gateway::Connection;
-use gpui_component::menu::DropdownMenu as _;
 use gpui_component::{Disableable, WindowExt as _};
 use mobius_gateway::wire::ClientMessage;
 use std::rc::Rc;
@@ -224,11 +223,19 @@ impl Workspace {
             })
             .collect();
         if !more.is_empty() {
+            let actions = more
+                .into_iter()
+                .map(|action| {
+                    bots::MenuAction::from_run(action.label, action.glyph, action.run)
+                        .disabled(action.disabled)
+                        .destructive(action.tone == ActionTone::Destructive)
+                })
+                .collect();
             buttons.push(Self::action_menu(
                 "page-more",
                 "More",
                 "hi.dotsThree",
-                more,
+                actions,
                 cx,
             ));
         }
@@ -239,33 +246,13 @@ impl Workspace {
         id: &'static str,
         label: &'static str,
         glyph: &'static str,
-        more: Vec<PageAction>,
+        actions: Vec<bots::MenuAction>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let view = cx.entity().downgrade();
         let button = toolbar_button(id, label, glyph, cx);
         #[cfg(feature = "snapshot")]
         let button = button.child(crate::ui::snapshot::probe(id.to_owned()));
-        button
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
-                let p = palette(cx);
-                for action in &more {
-                    let run = Rc::clone(&action.run);
-                    menu = menu.item(
-                        workspace_item(
-                            action.label,
-                            action.glyph,
-                            &view,
-                            move |this, window, cx| run(this, window, cx),
-                            &p,
-                        )
-                        .disabled(action.disabled),
-                    );
-                }
-                menu
-            })
-            .on_open_change(cx.listener(|this, open, _, cx| this.overlay_changed(*open, cx)))
-            .into_any_element()
+        bots::more_menu(button, actions, cx)
     }
 
     /// A grid's card for `page`: recorded for the zoom into it, and opening it on a click.

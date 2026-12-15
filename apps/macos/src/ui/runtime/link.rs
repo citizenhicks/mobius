@@ -219,6 +219,7 @@ impl Workspace {
                 self.select_section(navigation::Section::Bots, window, cx);
             }
             PageTab::Providers => self.open_providers(window, cx),
+            PageTab::Extensions => self.open_extensions(window, cx),
             _ => {}
         }
     }

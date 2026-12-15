@@ -28,8 +28,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Page {
-        let first = self.preferred_bot_id();
-        if let Some(id) = first {
+        if let Some(id) = self.preferred_bot_id() {
             return self.render_bot(&id, window, cx);
         }
         if self.catalog_loading() {

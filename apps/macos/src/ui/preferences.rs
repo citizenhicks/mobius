@@ -4,8 +4,16 @@ use super::theme::{Accent, Appearance, Colors, Palette, TintPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Which per-gateway catalog detail slot a remembered route updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DetailKind {
+    Bot,
+    Provider,
+    Extension,
+}
+
 /// Only catalog identifiers survive a gateway switch, never editor contents.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct GatewayDetails {
     pub bot: Option<String>,
@@ -14,13 +22,21 @@ pub(super) struct GatewayDetails {
 }
 
 impl GatewayDetails {
-    pub fn remember(&mut self, page: &super::PageTab) -> bool {
+    pub fn selection(page: &super::PageTab) -> Option<(DetailKind, &str)> {
         use super::PageTab;
-        let (slot, id) = match page {
-            PageTab::Bot(id) => (&mut self.bot, id.as_ref()),
-            PageTab::Provider(id) => (&mut self.provider, id.as_str()),
-            PageTab::Extension(id) => (&mut self.extension, id.as_str()),
-            _ => return false,
+        match page {
+            PageTab::Bot(id) => Some((DetailKind::Bot, id.as_ref())),
+            PageTab::Provider(id) => Some((DetailKind::Provider, id.as_str())),
+            PageTab::Extension(id) => Some((DetailKind::Extension, id.as_str())),
+            _ => None,
+        }
+    }
+
+    pub fn remember(&mut self, kind: DetailKind, id: &str) -> bool {
+        let slot = match kind {
+            DetailKind::Bot => &mut self.bot,
+            DetailKind::Provider => &mut self.provider,
+            DetailKind::Extension => &mut self.extension,
         };
         if slot.as_deref() == Some(id) {
             return false;
@@ -140,18 +156,18 @@ mod tests {
     #[test]
     fn selections_are_per_gateway_and_exclude_unsaved_setups() {
         use crate::ui::PageTab;
+        let remember = |details: &mut GatewayDetails, page: &PageTab| {
+            GatewayDetails::selection(page).is_some_and(|(kind, id)| details.remember(kind, id))
+        };
         let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
         let last = prefs.last_details.entry("local".into()).or_default();
-        assert!(last.remember(&PageTab::Bot("bot-b".into())));
-        assert!(last.remember(&PageTab::Provider("provider-b".into())));
-        assert!(last.remember(&PageTab::Extension("ext-b".into())));
-        assert!(!last.remember(&PageTab::ProviderDraft("draft".into())));
-        assert!(!last.remember(&PageTab::Bot("bot-b".into())));
-        prefs
-            .last_details
-            .entry("remote".into())
-            .or_default()
-            .remember(&PageTab::Bot("bot-c".into()));
+        assert!(remember(last, &PageTab::Bot("bot-b".into())));
+        assert!(remember(last, &PageTab::Provider("provider-b".into())));
+        assert!(remember(last, &PageTab::Extension("ext-b".into())));
+        assert!(!remember(last, &PageTab::ProviderDraft("draft".into())));
+        assert!(!remember(last, &PageTab::Bot("bot-b".into())));
+        let remote = prefs.last_details.entry("remote".into()).or_default();
+        assert!(remember(remote, &PageTab::Bot("bot-c".into())));
         let prefs: Preferences =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         let local = &prefs.last_details["local"];

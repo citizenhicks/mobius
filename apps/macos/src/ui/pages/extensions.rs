@@ -21,8 +21,7 @@ fn mono_field(label: &'static str, value: impl Into<SharedString>, muted: Hsla) 
 impl Workspace {
     /// The Extensions landing: the preferred extension, or the empty state.
     pub(in crate::ui) fn render_extensions(&self, cx: &Context<Self>) -> Page {
-        let first = self.preferred_extension_id();
-        if let Some(id) = first {
+        if let Some(id) = self.preferred_extension_id() {
             return self.render_extension(&id);
         }
         let install = button("install-first-extension", "Install extension")

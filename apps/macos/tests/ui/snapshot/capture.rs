@@ -442,8 +442,12 @@ async fn wait_until_settled(name: &str, this: &WeakEntity<Workspace>, cx: &Async
             break;
         }
     }
+    let history_settled = name != "live-history"
+        || this
+            .read_with(cx, |this, _| !this.history_pending())
+            .unwrap_or(true);
     assert!(
-        !super::selection::PENDING.get() && !sidebar::title_scroll_pending(),
+        !super::selection::PENDING.get() && !sidebar::title_scroll_pending() && history_settled,
         "snapshot {name} timed out"
     );
 }

@@ -107,26 +107,30 @@ impl Workspace {
 
     pub(super) fn remember_detail(&mut self, page: &PageTab, cx: &Context<Self>) {
         let endpoint = self.client.endpoint.as_str();
-        if endpoint.is_empty()
-            || !matches!(
-                page,
-                PageTab::Bot(_) | PageTab::Provider(_) | PageTab::Extension(_)
-            )
-        {
+        let Some((kind, id)) = (!endpoint.is_empty())
+            .then(|| preferences::GatewayDetails::selection(page))
+            .flatten()
+        else {
             return;
-        }
-        let last = self
-            .shell
-            .last_details
-            .entry(endpoint.to_owned())
-            .or_default();
-        if last.remember(page) {
-            let saved = last.clone(); // rules-allow: the preference writer owns a snapshot of just this gateway's three IDs
-            let endpoint = endpoint.to_owned();
+        };
+        let changed = if let Some(last) = self.shell.last_details.get_mut(endpoint) {
+            last.remember(kind, id)
+        } else {
+            let mut last = preferences::GatewayDetails::default();
+            last.remember(kind, id);
+            self.shell.last_details.insert(endpoint.to_owned(), last);
+            true
+        };
+        if changed {
+            let (endpoint, id) = (endpoint.to_owned(), id.to_owned());
             self.save_preferences(
                 "last selection",
                 move |prefs| {
-                    prefs.last_details.insert(endpoint, saved);
+                    prefs
+                        .last_details
+                        .entry(endpoint)
+                        .or_default()
+                        .remember(kind, &id);
                 },
                 cx,
             );

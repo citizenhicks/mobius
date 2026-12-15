@@ -17,18 +17,26 @@ pub(super) enum Placeholder {
 }
 
 impl Workspace {
+    fn has_chat_content(&self) -> bool {
+        self.active_session_loaded()
+            && (!self.client.state.transcript.is_empty()
+                || self.has_pending_messages()
+                || self.history_pending())
+    }
+
+    fn active_chat_failure(&self) -> Option<&Arc<str>> {
+        let page = self.primary_page();
+        self.chat_ui.open_failure.as_ref().filter(|_| {
+            matches!(page, Some(PageTab::Chat(id)) if self.chat_ui.failed_session.as_ref() == Some(id))
+        })
+    }
+
     /// The placeholder for the current chat pane, or `None` when a transcript shows.
     pub(super) fn chat_placeholder_kind(&self) -> Option<Placeholder> {
-        let ready = self.active_session_ready();
-        if self.active_session_loaded()
-            && (!(self.client.state.transcript.is_empty() && self.pending_messages().is_empty())
-                || self.history_pending())
-        {
+        if self.has_chat_content() {
             return None;
         }
-        if matches!(self.primary_page(), Some(PageTab::Chat(_)))
-            && (self.client.link.is_loading() || (ready && self.client.state.replaying))
-        {
+        if self.loading_chat() {
             return Some(Placeholder::Loading);
         }
         match &self.client.link {
@@ -43,21 +51,27 @@ impl Workspace {
         if self.draft_selected() {
             return Some(Placeholder::Draft);
         }
-        if !ready {
-            let page = self.primary_page();
-            let failed = self.chat_ui.open_failure.as_ref().filter(|_| {
-                matches!(page, Some(PageTab::Chat(id)) if self.chat_ui.failed_session.as_ref() == Some(id))
-            });
-            return Some(failed.map_or(Placeholder::Loading, |message| {
-                Placeholder::Failed(Arc::clone(message))
-            }));
+        if !self.active_session_ready() {
+            return Some(
+                self.active_chat_failure()
+                    .map_or(Placeholder::Loading, |message| {
+                        Placeholder::Failed(Arc::clone(message))
+                    }),
+            );
         }
         Some(Placeholder::Empty)
     }
 
+    /// Whether the active chat tab is still loading without any transcript rows to display.
     pub(in crate::ui) fn loading_chat(&self) -> bool {
-        matches!(self.primary_page(), Some(PageTab::Chat(_)))
-            && matches!(self.chat_placeholder_kind(), Some(Placeholder::Loading))
+        if !matches!(self.primary_page(), Some(PageTab::Chat(_))) || self.has_chat_content() {
+            return false;
+        }
+        let ready = self.active_session_ready();
+        if self.client.link.is_loading() || (ready && self.client.state.replaying) {
+            return true;
+        }
+        self.client.link.is_ready() && !ready && self.active_chat_failure().is_none()
     }
 
     /// `chat_placeholder(kind)`: the hero face and, per state, a line and actions.
@@ -67,50 +81,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mood = match kind {
-            Placeholder::Loading => {
-                let header = if self.active_conversation_bot().is_some() {
-                    height::BOT_CHAT_HEADER
-                } else {
-                    px(0.)
-                };
-                return div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .px(space::L)
-                    .pt(space::L + header)
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(width::TRANSCRIPT)
-                            .mx_auto()
-                            .flex()
-                            .flex_col()
-                            .gap(space::L)
-                            .child(
-                                Skeleton::new()
-                                    .ml_auto()
-                                    .w(relative(0.38))
-                                    .h(height::LARGE)
-                                    .tile_corners()
-                                    .bg(self.palette.accent),
-                            )
-                            .child(loading_rows(4)),
-                    )
-                    .into_any_element();
+        let (mood, body) = match kind {
+            Placeholder::Loading => return self.loading_hero(),
+            Placeholder::Draft => (None, Some(self.draft_hero(cx))),
+            Placeholder::Empty => (None, None),
+            Placeholder::Failed(reason) => {
+                (Some(BotMood::Sleepy), Some(self.failed_hero(reason, cx)))
             }
-            Placeholder::Failed(_) | Placeholder::Offline(_) => Some(BotMood::Sleepy),
-            _ => None,
+            Placeholder::Connecting(label) => (None, Some(self.connecting_hero(label))),
+            Placeholder::Offline(message) => {
+                (Some(BotMood::Sleepy), Some(self.offline_hero(message, cx)))
+            }
         };
         let face = self.chat_face_with(face::HERO, mood, window, cx);
-        let body = match kind {
-            Placeholder::Draft => Some(self.draft_hero(cx)),
-            Placeholder::Loading | Placeholder::Empty => None,
-            Placeholder::Failed(reason) => Some(self.failed_hero(reason, cx)),
-            Placeholder::Connecting(label) => Some(self.connecting_hero(label)),
-            Placeholder::Offline(message) => Some(self.offline_hero(message, cx)),
-        };
         div()
             .id("chat-placeholder")
             .flex_1()
@@ -125,6 +108,35 @@ impl Workspace {
                 view.child(face)
             })
             .children(body)
+            .into_any_element()
+    }
+
+    fn loading_hero(&self) -> AnyElement {
+        let header = self.bot_chat_header_height();
+        div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .px(space::L)
+            .pt(space::L + header)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(width::TRANSCRIPT)
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(space::L)
+                    .child(
+                        Skeleton::new()
+                            .ml_auto()
+                            .w(relative(0.38))
+                            .h(height::LARGE)
+                            .tile_corners()
+                            .bg(self.palette.accent),
+                    )
+                    .child(loading_rows(4)),
+            )
             .into_any_element()
     }
 

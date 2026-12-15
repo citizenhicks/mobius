@@ -187,6 +187,11 @@ impl Workspace {
         self.open_page(self.group_page(MobiusGroup::Providers), window, cx);
     }
 
+    /// Opens the preferred installed extension, or the empty Extensions landing.
+    pub(in crate::ui) fn open_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_page(self.group_page(MobiusGroup::Extensions), window, cx);
+    }
+
     /// Reopen the last selection only while it is still in this gateway's catalog.
     fn group_page(&self, group: MobiusGroup) -> PageTab {
         match group {

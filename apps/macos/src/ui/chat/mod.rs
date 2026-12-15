@@ -249,6 +249,15 @@ impl Workspace {
         self.chat_ui.composer_inset
     }
 
+    /// The height of the bot conversation header, or zero for ordinary chats.
+    pub(in crate::ui) fn bot_chat_header_height(&self) -> Pixels {
+        if self.active_conversation_bot().is_some() {
+            height::BOT_CHAT_HEADER
+        } else {
+            px(0.)
+        }
+    }
+
     /// The turn changes the chat's Changes tab can show again.
     pub(in crate::ui) fn turn_changes(&self, session: &str) -> Option<std::sync::Arc<str>> {
         self.chat_ui
@@ -301,8 +310,12 @@ impl Workspace {
     ) {
         if self.restore_rejected(request_id, message, window, cx) {
             // The composer now holds the refused message.
-        } else if self.chat_ui.history.reject(request_id) {
-            // Keep the cursor so a failed page can be retried.
+        } else if let Some(manual) = self.chat_ui.history.reject(request_id) {
+            // Keep the cursor so a failed page can be retried; explicit retry clicks keep their
+            // error toast while background backfill stays quiet.
+            if manual {
+                return;
+            }
         } else if let Some(session) = self.client.selection_for(request_id) {
             self.chat_ui.failed_session = session;
         } else if self
@@ -316,9 +329,10 @@ impl Workspace {
         } else {
             return;
         }
+        let friendly = crate::gateway::friendly(message);
         self.shell
             .notices
-            .retain(|(_, queued, _)| queued != message);
+            .retain(|(_, queued, _)| queued != message && *queued != friendly);
     }
 
     /// Puts the caret in the composer unless a dialog holds focus.
@@ -580,7 +594,7 @@ impl Workspace {
         self.refresh_decisions(cx);
         let state = &self.client.state;
         let selected = state.selected_session_id.as_ref();
-        let scope = format!("chat:{}", selected.map_or("", |id| id.as_str()));
+        let scope = transcript::chat_scope(selected);
         let revision = state.transcript.structure_revision();
         let projection_changed =
             !self
@@ -683,16 +697,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let gliding = self.turn_motion == transcript::TurnMotion::Glide;
-        if !gliding && !self.opening_turn(scope) && self.glide_room(scope) > px(0.) {
+        if !gliding && self.glide_turn(scope).is_some() {
             // A change to Follow replaces the row glide and releases its room.
             self.glide_to(scope.into(), transcript::GlideTarget::Latest, window, cx);
         }
-        let header = if self.active_conversation_bot().is_some() {
-            height::BOT_CHAT_HEADER
-        } else {
-            px(0.)
-        };
-        let rest = space::L + header;
+        let rest = space::L + self.bot_chat_header_height();
         // A recorded message's item is named after its submission. Found by that name, not
         // as the newest message: one from another device may already stand below it.
         let arrived = self
@@ -711,14 +720,13 @@ impl Workspace {
                     window,
                     cx,
                 );
-            } else if self.release_glide_room(scope) || !list.is_following_tail() {
+            } else if self.release_turn_room(scope) || !list.is_following_tail() {
                 self.glide_to(scope.into(), transcript::GlideTarget::Latest, window, cx);
             }
         }
         // The answer reached the foot of the screen: the room below it has been used up,
         // so the end is followed from exactly where it stands.
-        if !self.opening_turn(scope)
-            && let Some((item, room)) = self.glide_turn(scope)
+        if let Some((item, room)) = self.glide_turn(scope)
             && let Some(last) = list.item_count().checked_sub(1)
             && let Some(end) = list.bounds_for_item(last)
         {
@@ -727,7 +735,7 @@ impl Workspace {
             let foot = view.bottom() - space::L - self.composer_inset();
             if end.bottom() - room >= foot {
                 let resting = transcript::rests(list, item, rest);
-                self.release_glide_room(scope);
+                self.release_turn_room(scope);
                 if resting {
                     list.set_follow_mode(gpui::FollowMode::Tail);
                 }
@@ -810,7 +818,7 @@ impl Workspace {
     /// One item of the chat list, spaced from the next as the old column's gap was.
     fn chat_item(&self, index: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let session_id = self.client.state.selected_session_id.as_ref();
-        let scope = format!("chat:{}", session_id.map_or("", SessionId::as_str));
+        let scope = transcript::chat_scope(session_id);
         let last = index + 1 == self.chat_ui.items.len();
         let mut parts = Vec::new();
         let mut streaming = false;

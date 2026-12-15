@@ -20,27 +20,25 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let active = self.is_current(gateway);
-        let mut actions = Vec::new();
-        let rename = Rc::new(gateway.clone()); // rules-allow: the 'static listeners share one copy of the page's gateway
-        let target = Rc::clone(&rename);
-        actions.push(PageAction::new(
-            "rename-gateway",
+        let gateway_ref = Rc::new(gateway.clone()); // rules-allow: the 'static listeners share one copy of the page's gateway
+        let rename = Rc::clone(&gateway_ref);
+        let mut actions = vec![bots::MenuAction::new(
             "Rename gateway…",
             "hi.pencilSimple",
             move |this, window, cx| this.rename_gateway_dialog(Rc::clone(&rename), window, cx),
-        ));
-        let connect = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            this.connect(Self::connection(&target), cx);
-        };
+        )];
         if !active || !self.client.link.is_ready() {
-            actions.push(if active {
-                PageAction::new("reconnect-gateway", "Reconnect", "hi.refresh03", connect)
+            let target = Rc::clone(&gateway_ref);
+            let (label, glyph) = if active {
+                ("Reconnect", "hi.refresh03")
             } else {
-                PageAction::new("connect-gateway", "Connect", "hi.plugsConnected", connect)
-            });
+                ("Connect", "hi.plugsConnected")
+            };
+            actions.push(bots::MenuAction::new(label, glyph, move |this, _, cx| {
+                this.connect(Self::connection(&target), cx);
+            }));
         } else if !self.pairing_code_valid() {
-            actions.push(PageAction::new(
-                "create-pairing-code",
+            actions.push(bots::MenuAction::new(
                 "Create one-time code",
                 "hi.key",
                 |this, _, cx| this.create_pairing_code(cx),
@@ -49,53 +47,46 @@ impl Workspace {
         if let GatewayRef::Saved(endpoint) = gateway {
             let forget = SharedString::from(endpoint);
             let repair = SharedString::clone(&forget);
-            actions.push(PageAction::new(
-                "repair-gateway",
+            actions.push(bots::MenuAction::new(
                 "Re-pair…",
                 "hi.link",
                 move |this, window, cx| this.pair_at(&repair, window, cx),
             ));
-            actions.push(PageAction::new(
-                "forget-gateway",
-                "Forget gateway…",
-                "hi.trash",
-                move |_, window, cx| Self::forget_gateway_dialog(&forget, window, cx),
-            ));
+            actions.push(
+                bots::MenuAction::new("Forget gateway…", "hi.trash", move |_, window, cx| {
+                    Self::forget_gateway_dialog(&forget, window, cx);
+                })
+                .destructive(true),
+            );
         }
         let more = Self::action_menu("page-more", "Gateway actions", "hi.dotsThree", actions, cx);
-        let add = if crate::host::platform::cloud_config().is_some() {
-            let pair = PageAction::new(
-                "pair-gateway",
-                "Pair with a code…",
-                "hi.link",
-                |this, window, cx| {
-                    this.pair_gateway_dialog(window, cx);
-                },
-            );
-            let cloud = PageAction::new(
-                "add-cloud",
-                "möbius Cloud…",
-                "hi.cloudServer",
-                |this, window, cx| {
+        vec![more, Self::add_gateway_action(cx)]
+    }
+
+    fn add_gateway_action(cx: &Context<Self>) -> AnyElement {
+        if crate::host::platform::cloud_config().is_some() {
+            let cloud =
+                bots::MenuAction::new("möbius Cloud…", "hi.cloudServer", |this, window, cx| {
                     this.open_page(PageTab::Settings(SettingsPage::Account), window, cx);
-                },
-            );
-            Self::action_menu(
+                });
+            let pair =
+                bots::MenuAction::new("Pair with a code…", "hi.link", |this, window, cx| {
+                    this.pair_gateway_dialog(window, cx);
+                });
+            return Self::action_menu(
                 "add-gateway",
                 "Add gateway",
                 "hi.plus",
                 vec![cloud, pair],
                 cx,
-            )
-        } else {
-            let button = toolbar_button("add-gateway", "Add gateway", "hi.plus", cx);
-            #[cfg(feature = "snapshot")]
-            let button = button.child(crate::ui::snapshot::probe("add-gateway".into()));
-            button
-                .on_click(cx.listener(|this, _, window, cx| this.pair_gateway_dialog(window, cx)))
-                .into_any_element()
-        };
-        vec![more, add]
+            );
+        }
+        let button = toolbar_button("add-gateway", "Add gateway", "hi.plus", cx);
+        #[cfg(feature = "snapshot")]
+        let button = button.child(crate::ui::snapshot::probe("add-gateway".into()));
+        button
+            .on_click(cx.listener(|this, _, window, cx| this.pair_gateway_dialog(window, cx)))
+            .into_any_element()
     }
 
     pub(super) fn create_pairing_code(&mut self, cx: &mut Context<Self>) {

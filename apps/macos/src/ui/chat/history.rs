@@ -11,7 +11,7 @@ pub(in crate::ui) struct History {
     page: Page,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 enum Page {
     #[default]
     First,
@@ -38,8 +38,17 @@ impl History {
         true
     }
 
-    pub(super) fn reject(&mut self, request: &str) -> bool {
-        self.accept(request, false)
+    /// Transitions a matching in-flight request to retry, returning whether it was manual.
+    pub(super) fn reject(&mut self, request: &str) -> Option<bool> {
+        let Page::Loading { id, manual } = &self.page else {
+            return None;
+        };
+        if **id != *request {
+            return None;
+        }
+        let manual = *manual;
+        self.page = Page::Retry;
+        Some(manual)
     }
 }
 
@@ -56,18 +65,21 @@ impl Workspace {
             && (self.active_content().is_none() || self.pane_split(window, cx).is_some())
     }
 
-    fn history_scrolling(&self) -> bool {
-        let Some(id) = self.client.state.selected_session_id.as_ref() else {
-            return false;
-        };
-        self.chat_ui
+    /// Remaining wait while the user is scrolling or a transcript glide is active.
+    fn history_scroll_wait(&self) -> Option<Duration> {
+        let remaining = self
+            .chat_ui
             .history
             .last_scroll
-            .is_some_and(|t| t.elapsed() < IDLE)
-            || self
-                .transcript_scrolls
-                .get(&format!("chat:{id}"))
-                .is_some_and(transcript::TranscriptScroll::gliding)
+            .and_then(|t| IDLE.checked_sub(t.elapsed()))
+            .filter(|delay| !delay.is_zero());
+        if remaining.is_some() {
+            return remaining;
+        }
+        let id = self.client.state.selected_session_id.as_ref()?;
+        self.chat_scroll(id)
+            .is_some_and(transcript::TranscriptScroll::gliding)
+            .then_some(BETWEEN_PAGES)
     }
 
     pub(in crate::ui) fn sync_history(&mut self, window: &Window, cx: &Context<Self>) {
@@ -75,24 +87,30 @@ impl Workspace {
             self.chat_ui.history.timer = None;
             return;
         }
-        let history = &mut self.chat_ui.history;
-        if history.timer.is_some() {
+        if self.chat_ui.history.timer.is_some() {
             return;
         }
-        let delay = match history.page {
+        let delay = match self.chat_ui.history.page {
             Page::First => IDLE,
             Page::Next => BETWEEN_PAGES,
-            _ => return,
+            Page::Loading { .. } | Page::Retry => return,
         };
-        history.timer = Some(cx.spawn_in(window, async move |this, cx| {
+        let delay = self
+            .history_scroll_wait()
+            .map_or(delay, |wait| delay.max(wait));
+        self.schedule_history(delay, window, cx);
+    }
+
+    fn schedule_history(&mut self, delay: Duration, window: &Window, cx: &Context<Self>) {
+        self.chat_ui.history.timer = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             if let Err(error) = this.update_in(cx, |this, window, cx| {
                 this.chat_ui.history.timer = None;
                 if !this.backfill_visible(window, cx) {
                     return;
                 }
-                if this.history_scrolling() {
-                    this.sync_history(window, cx);
+                if let Some(wait) = this.history_scroll_wait() {
+                    this.schedule_history(wait, window, cx);
                 } else {
                     this.request_history(false, cx);
                 }
@@ -116,13 +134,18 @@ impl Workspace {
         let message = mobius_gateway::wire::ClientMessage::GetSessionHistory {
             request_id: Arc::clone(&id),
             session_id: session.session.session_id.share(),
-            before: Some(before.clone()), // rules-allow: the state keeps the cursor until the page arrives
+            before: Some(mobius_gateway::wire::HistoryCursor {
+                session_id: before.session_id.share(),
+                before_sequence: before.before_sequence,
+            }),
         };
         self.chat_ui.history.page = match self.enqueue(message) {
             Ok(()) => Page::Loading { id, manual },
             Err(error) => {
                 if manual {
                     self.report(error);
+                } else {
+                    tracing::debug!(%error, "background chat history request failed to send");
                 }
                 Page::Retry
             }
@@ -132,7 +155,7 @@ impl Workspace {
         }
     }
 
-    /// Only a manual retry occupies space at the head of the transcript.
+    /// Only a manual retry floats a control at the head of the transcript.
     pub(super) fn earlier_history(
         &self,
         scope: &str,
@@ -146,7 +169,7 @@ impl Workspace {
         let loading = match self.chat_ui.history.page {
             Page::Loading { manual: true, .. } => true,
             Page::Retry => false,
-            _ => return None,
+            Page::First | Page::Next | Page::Loading { manual: false, .. } => return None,
         };
         let at_head = if list.is_following_tail() {
             // A transcript shorter than its view cannot be scrolled to ask.
@@ -174,11 +197,7 @@ impl Workspace {
                 .child("Earlier messages")
                 .into_any_element()
         };
-        let header = if self.active_conversation_bot().is_some() {
-            height::BOT_CHAT_HEADER
-        } else {
-            px(0.)
-        };
+        let header = self.bot_chat_header_height();
         let pill = div()
             .id("earlier-history")
             .px(space::L)
@@ -191,7 +210,9 @@ impl Workspace {
             .text_color(p.muted)
             .child(label)
             .when(!loading, |pill| {
-                pill.cursor_pointer()
+                pill.role(gpui::accesskit::Role::Button)
+                    .aria_label("Load earlier messages")
+                    .cursor_pointer()
                     .hover(|style| style.text_color(p.text))
                     .on_click(cx.listener(|this, _, _, cx| this.request_history(true, cx)))
             });
@@ -222,20 +243,27 @@ mod tests {
     fn late_pages_cannot_advance_a_reopened_chat_and_failures_wait_for_retry() {
         let mut history = History::default();
         assert!(!history.accept("old", true));
+        assert_eq!(history.reject("old"), None);
         history.page = Page::Loading {
             id: "new".into(),
             manual: false,
         };
         assert!(!history.accept("old", true));
-        assert!(!history.reject("other"));
-        assert!(history.accept("new", false));
+        assert_eq!(history.reject("other"), None);
+        assert_eq!(history.reject("new"), Some(false));
         assert!(matches!(history.page, Page::Retry));
         history.page = Page::Loading {
             id: "retry".into(),
             manual: true,
         };
-        assert!(history.accept("retry", true));
-        assert!(!history.accept("retry", true));
+        assert_eq!(history.reject("retry"), Some(true));
+        assert!(matches!(history.page, Page::Retry));
+        history.page = Page::Loading {
+            id: "retry-2".into(),
+            manual: true,
+        };
+        assert!(history.accept("retry-2", true));
+        assert!(!history.accept("retry-2", true));
         assert!(matches!(history.page, Page::Next));
     }
 }

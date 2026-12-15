@@ -42,10 +42,12 @@ impl RuntimeState {
 }
 
 impl Workspace {
+    /// Whether the active chat is loaded and no open or create selection is in flight.
     pub(in crate::ui) fn active_session_ready(&self) -> bool {
         !self.client.selecting() && self.active_session_loaded()
     }
 
+    /// Whether the active chat tab already has its session payload in memory, including through reconnects.
     pub(in crate::ui) fn active_session_loaded(&self) -> bool {
         let tab = self.page_tabs.get(self.active_page);
         let tab = if matches!(tab, Some(PageTab::Content(_))) {

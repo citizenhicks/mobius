@@ -279,7 +279,11 @@ fn loading_title(title: Option<SharedString>) -> Div {
         .flex_col()
         .justify_center()
         .child(match title {
-            Some(title) => div().truncate().typography(Type::BodyMedium).child(title),
+            Some(title) => div()
+                .min_w_0()
+                .truncate()
+                .typography(Type::BodyMedium)
+                .child(title),
             None => line(Type::BodyMedium, 0.75),
         })
         .child(line(Type::Caption, 0.5))
