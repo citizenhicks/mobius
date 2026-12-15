@@ -88,7 +88,7 @@ async fn dream(memory: &Memory, context: &mut ModelContext<'_>) -> Result<()> {
         .into_iter()
         .filter(|call| &*call.name == "patch_memory")
     {
-        let ops = parse_ops(call.arguments)?;
+        let ops = parse_ops(&call.arguments)?;
         let access = store.access.write().await;
         let results = store
             .apply_locked(

@@ -35,8 +35,8 @@ struct OpArgs {
 }
 
 /// Validates `patch_memory` arguments; one bad op rejects the whole call before any write.
-pub(super) fn parse_ops(arguments: Value) -> Result<Vec<Op>> {
-    let PatchArgs { ops } = serde_json::from_value(arguments)?;
+pub(super) fn parse_ops(arguments: &Value) -> Result<Vec<Op>> {
+    let PatchArgs { ops } = PatchArgs::deserialize(arguments)?;
     if ops.is_empty() || ops.len() > MAX_OPS {
         return Err(Error::Tool(format!("ops holds 1–{MAX_OPS} changes")));
     }
@@ -55,11 +55,21 @@ pub(super) fn parse_ops(arguments: Value) -> Result<Vec<Op>> {
                     )));
                 }
             };
+            let Some(base_updated_at) = op.base_updated_at else {
+                return Err(Error::Tool(format!(
+                    "{page}: `base_updated_at` is required; read the page with `read_memory` and pass its `updated_at`, or pass 0 to create a new page"
+                )));
+            };
+            if matches!(change, Change::Delete) && base_updated_at == 0 {
+                return Err(Error::Tool(format!(
+                    "{page}: `base_updated_at` 0 is only for creating a new page; read the page with `read_memory` and pass its `updated_at` to delete it"
+                )));
+            }
             Ok(Op {
                 page,
                 global: op.global,
                 change,
-                base_updated_at: op.base_updated_at,
+                base_updated_at,
             })
         })
         .collect()
@@ -87,7 +97,7 @@ impl Tool for PatchMemory {
         arguments: Value,
     ) -> BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
         Box::pin(async move {
-            let ops = parse_ops(arguments)?;
+            let ops = parse_ops(&arguments)?;
             let access = self.store.access.write().await;
             let results = self
                 .store
