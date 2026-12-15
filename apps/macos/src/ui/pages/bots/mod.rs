@@ -26,6 +26,7 @@ mod watch_setup;
 pub(in crate::ui) use capabilities::extension_metadata;
 pub(super) use capability_rows::input_row;
 pub(in crate::ui) use create::dialog_heading;
+pub(super) use menu::{MenuAction, more_menu};
 pub(in crate::ui) use settings::AgentScope;
 pub(super) use settings::{SettingInputs, input_value, setting_inputs};
 

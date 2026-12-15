@@ -6,6 +6,7 @@ manifest_description = "Tell the model the current date and time, sparingly"
 # `{time}` is the gateway's local time, written with `time_format` (chrono strftime).
 prompt_time = "Current time: {time}"
 time_format = "%Y-%m-%d %H:%M %:z (%A)"
+resume_after_seconds = 120
 
 [[settings]]
 default = 30

@@ -333,6 +333,9 @@ pub struct PendingApproval {
     pub network_access: NetworkAccess,
     /// The decision received.
     pub decision_received: bool,
+    /// When approval was requested, in Unix milliseconds; absent on checkpoints written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_at_ms: Option<i64>,
 }
 
 impl PendingApproval {

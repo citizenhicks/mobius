@@ -4,6 +4,48 @@ use super::theme::{Accent, Appearance, Colors, Palette, TintPalette};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Which per-gateway catalog detail slot a remembered route updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DetailKind {
+    Bot,
+    Provider,
+    Extension,
+}
+
+/// Only catalog identifiers survive a gateway switch, never editor contents.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct GatewayDetails {
+    pub bot: Option<String>,
+    pub provider: Option<String>,
+    pub extension: Option<String>,
+}
+
+impl GatewayDetails {
+    pub fn selection(page: &super::PageTab) -> Option<(DetailKind, &str)> {
+        use super::PageTab;
+        match page {
+            PageTab::Bot(id) => Some((DetailKind::Bot, id.as_ref())),
+            PageTab::Provider(id) => Some((DetailKind::Provider, id.as_str())),
+            PageTab::Extension(id) => Some((DetailKind::Extension, id.as_str())),
+            _ => None,
+        }
+    }
+
+    pub fn remember(&mut self, kind: DetailKind, id: &str) -> bool {
+        let slot = match kind {
+            DetailKind::Bot => &mut self.bot,
+            DetailKind::Provider => &mut self.provider,
+            DetailKind::Extension => &mut self.extension,
+        };
+        if slot.as_deref() == Some(id) {
+            return false;
+        }
+        *slot = Some(id.to_owned());
+        true
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
@@ -21,6 +63,7 @@ pub(super) struct Preferences {
     pub light_background: Background,
     pub sidebar_visible: bool,
     pub sidebar_width: Option<f32>,
+    pub last_details: BTreeMap<String, GatewayDetails>,
     /// The chat last open on each gateway endpoint.
     pub last_sessions: BTreeMap<String, String>,
     /// Unsent composer text by draft key.
@@ -61,6 +104,7 @@ impl Default for Preferences {
             light_background: Background::default(),
             sidebar_visible: true,
             sidebar_width: None,
+            last_details: BTreeMap::new(),
             last_sessions: BTreeMap::new(),
             drafts: BTreeMap::new(),
             gateway_names: BTreeMap::new(),
@@ -108,6 +152,30 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selections_are_per_gateway_and_exclude_unsaved_setups() {
+        use crate::ui::PageTab;
+        let remember = |details: &mut GatewayDetails, page: &PageTab| {
+            GatewayDetails::selection(page).is_some_and(|(kind, id)| details.remember(kind, id))
+        };
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        let last = prefs.last_details.entry("local".into()).or_default();
+        assert!(remember(last, &PageTab::Bot("bot-b".into())));
+        assert!(remember(last, &PageTab::Provider("provider-b".into())));
+        assert!(remember(last, &PageTab::Extension("ext-b".into())));
+        assert!(!remember(last, &PageTab::ProviderDraft("draft".into())));
+        assert!(!remember(last, &PageTab::Bot("bot-b".into())));
+        let remote = prefs.last_details.entry("remote".into()).or_default();
+        assert!(remember(remote, &PageTab::Bot("bot-c".into())));
+        let prefs: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        let local = &prefs.last_details["local"];
+        assert_eq!(local.bot.as_deref(), Some("bot-b"));
+        assert_eq!(local.provider.as_deref(), Some("provider-b"));
+        assert_eq!(local.extension.as_deref(), Some("ext-b"));
+        assert_eq!(prefs.last_details["remote"].bot.as_deref(), Some("bot-c"));
+    }
 
     #[test]
     fn selected_font_pair_persists_without_changing_the_colour_profiles() {

@@ -101,6 +101,42 @@ impl Workspace {
         self.announce(Tone::Warning, reminder);
     }
 
+    pub(in crate::ui) fn last_details(&self) -> Option<&preferences::GatewayDetails> {
+        self.shell.last_details.get(&self.client.endpoint)
+    }
+
+    pub(super) fn remember_detail(&mut self, page: &PageTab, cx: &Context<Self>) {
+        let endpoint = self.client.endpoint.as_str();
+        let Some((kind, id)) = (!endpoint.is_empty())
+            .then(|| preferences::GatewayDetails::selection(page))
+            .flatten()
+        else {
+            return;
+        };
+        let changed = if let Some(last) = self.shell.last_details.get_mut(endpoint) {
+            last.remember(kind, id)
+        } else {
+            let mut last = preferences::GatewayDetails::default();
+            last.remember(kind, id);
+            self.shell.last_details.insert(endpoint.to_owned(), last);
+            true
+        };
+        if changed {
+            let (endpoint, id) = (endpoint.to_owned(), id.to_owned());
+            self.save_preferences(
+                "last selection",
+                move |prefs| {
+                    prefs
+                        .last_details
+                        .entry(endpoint)
+                        .or_default()
+                        .remember(kind, &id);
+                },
+                cx,
+            );
+        }
+    }
+
     /// Saves the sidebar, drafts and last chat; errors surface as a toast.
     pub(in crate::ui) fn persist_shell(&mut self, cx: &Context<Self>) {
         let edit = self.shell_edit(cx);

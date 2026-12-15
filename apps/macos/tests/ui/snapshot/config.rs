@@ -387,6 +387,14 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         strip_after_capture(|this, window, cx| this.navigate_history(false, window, cx));
     }),
     ("gateway-machine", gateway),
+    ("gateway-actions", |this, window, cx| {
+        gateway(this, window, cx);
+        click_probe("page-more".into(), px(15.), MouseButton::Left, window, cx);
+    }),
+    ("gateway-add", |this, window, cx| {
+        gateway(this, window, cx);
+        click_probe("add-gateway".into(), px(15.), MouseButton::Left, window, cx);
+    }),
     ("gateway-devices", |this, window, cx| {
         this.open_page(PageTab::Gateway(GatewayPage::Devices), window, cx);
     }),

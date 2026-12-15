@@ -94,6 +94,7 @@ impl Workspace {
         }
         self.cancel_session_selection();
         self.preserve_previews();
+        self.chat_ui.history = Default::default();
         self.client.state.reset_session();
         self.activate_tab(PageTab::Draft);
         self.load_draft("", window, cx);
@@ -294,6 +295,7 @@ impl Workspace {
         if !follows {
             self.cancel_session_selection();
         }
+        self.remember_detail(&page, cx);
         self.load_page_data(&page, cx);
         if matches!(page, PageTab::Draft) {
             self.load_draft("", window, cx);
@@ -472,6 +474,14 @@ impl Workspace {
             return Vec::new();
         };
         self.client.pending_messages(owner).collect()
+    }
+
+    /// Whether the current chat has any sent message waiting for gateway confirmation.
+    pub(in crate::ui) fn has_pending_messages(&self) -> bool {
+        self.runtime
+            .draft_owner
+            .as_deref()
+            .is_some_and(|owner| self.client.pending_messages(owner).next().is_some())
     }
 
     /// Shows `text` as sent from the selected chat and not yet taken up, until the next

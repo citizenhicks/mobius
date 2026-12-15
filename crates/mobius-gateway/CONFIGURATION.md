@@ -32,6 +32,7 @@ Example overrides (these are not the defaults, which follow the block):
 ```toml
 [execution]
 command_timeout_seconds = 900
+approval_expiry_seconds = 300
 shell_executable = "/usr/bin/bash"
 procfs_mode = "private"
 bytes_per_token = 3.0
@@ -52,7 +53,7 @@ paired_clients = 64
 pairing_lifetime_seconds = 1200
 ```
 
-Execution defaults are a 120-second command deadline, the framework's Bash-compatible
+Execution defaults are a 120-second command deadline, a 120-second pending approval expiry, the framework's Bash-compatible
 shell, 4 bytes/token and subagent ceilings 16/64/256. A configured shell must accept
 `-c` scripts; isolated execution does not require Bash-specific startup flags. `bubblewrap_executable` accepts a
 trusted absolute executable on Linux. Isolation flags, credential removal and private

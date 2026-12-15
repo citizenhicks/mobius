@@ -51,11 +51,11 @@ pub mod tools;
 pub mod voice;
 
 pub use context::{
-    ActiveCommandContext, CompactContext, FrontendEventSink, MessageQueue, MessageRouteContext,
-    MessageSubmitContext, MiddlewareCommandContext, ModelContext, PermissionRequestContext,
-    PostToolUseContext, PreToolUseContext, QueuedMessageSnapshot, QueuedMessageView,
-    RuntimeContext, SessionStartContext, SessionStartSource, StopContext, SubmissionResult,
-    ToolExposureContext, TurnEndContext, TurnIdentity,
+    ActiveCommandContext, ApprovalPause, CompactContext, FrontendEventSink, MessageQueue,
+    MessageRouteContext, MessageSubmitContext, MiddlewareCommandContext, ModelContext,
+    PermissionRequestContext, PostToolUseContext, PreToolUseContext, QueuedMessageSnapshot,
+    QueuedMessageView, RuntimeContext, SessionStartContext, SessionStartSource, StopContext,
+    SubmissionResult, ToolExposureContext, TurnEndContext, TurnIdentity,
 };
 pub(crate) use context::{MessageSubmitResult, PreparationNotices, PreparedMessage, StagedInput};
 pub(crate) use idle::IdleSchedule;

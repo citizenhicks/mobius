@@ -101,6 +101,22 @@ fn changes_header_action(
 }
 
 pub(super) fn verify_content_action(name: &str, this: &Workspace, cx: &App) {
+    if name == "live-history" {
+        let state = &this.client.state;
+        let top = state
+            .selected_session_id
+            .as_ref()
+            .and_then(|id| this.scope_list(&format!("chat:{id}")))
+            .map(gpui::ListState::logical_scroll_top);
+        assert!(state.history.is_none(), "gateway still has earlier pages");
+        assert_eq!(state.transcript.rows().count(), 6);
+        assert!(
+            top.is_some_and(|at| at.item_ix == 4 && at.offset_in_item == px(0.)),
+            "latest question moved during backfill"
+        );
+        eprintln!("history check: two pages loaded, last question anchored");
+        return;
+    }
     if name == "chat-fixture-turn-changes" {
         assert!(
             PROBES.with(|probes| probes.borrow().contains_key("changes:open:0")),
@@ -579,6 +595,19 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     ("content-markdown-source", |this, window, cx| {
         beside_chat(this, window, cx);
         this.open_local_now(repo("README.md"), true, cx);
+    }),
+    ("content-wrapped-diff", |this, window, cx| {
+        documents::open_demo(
+            this,
+            window,
+            cx,
+            "fixture-diff",
+            "Review changes",
+            crate::gateway::TranscriptStore::default(),
+        );
+        this.split_content = true;
+        let long = "A long line of text should wrap inside the changes pane. ".repeat(8);
+        this.open_diff_text(&format!("diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-short\n+{long}END OF LINE\n"), true, cx);
     }),
     ("content-diff", |this, window, cx| {
         beside_chat(this, window, cx);

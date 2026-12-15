@@ -41,6 +41,7 @@ pub(super) struct Runner {
     pub(super) transcript_delta: Vec<Arc<Value>>,
     pub(super) pending_session_start_stop: Option<String>,
     pub(super) turn_end_turn_id: Option<Arc<str>>,
+    pub(super) approval_pause: Option<crate::middleware::ApprovalPause>,
     pub(super) idle: crate::middleware::IdleSchedule,
     pub(super) events: EventRecorder,
 }

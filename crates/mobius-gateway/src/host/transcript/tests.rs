@@ -295,6 +295,89 @@ fn approval_history_keeps_request_details_with_or_without_a_decision() {
     }
 }
 
+#[test]
+fn expired_approval_updates_block_to_warning_without_duplicating_item() {
+    let mut chat = Chat::new(0);
+    chat.send(None, started("turn"), Vec::new());
+    let id = "turn/approval:request";
+    let render = |block| RenderedBlock {
+        capability: "sandbox".into(),
+        block,
+    };
+    chat.send(
+        None,
+        EventMsg::ExecApprovalRequest(mobius::protocol::ExecApprovalRequestEvent {
+            id: "request".into(),
+            turn_id: "turn".into(),
+            calls: Vec::new(),
+            reason: "Book courier".into(),
+        }),
+        vec![render(FrontendBlock {
+            id: Some(id.into()),
+            role: FrontendBlockRole::Approval,
+            state: FrontendBlockState::Pending,
+            title: "Approval required".into(),
+            text: "Book courier".into(),
+            tone: FrontendTone::Warning,
+            ..Default::default()
+        })],
+    );
+    let decided = serde_json::from_value(serde_json::json!({
+        "type": "exec_approval_decided",
+        "id": "request",
+        "turn_id": "turn",
+        "decision": "approved"
+    }))
+    .unwrap();
+    chat.send(
+        None,
+        decided,
+        vec![render(FrontendBlock {
+            id: Some(id.into()),
+            role: FrontendBlockRole::Approval,
+            update: FrontendBlockUpdate::Append,
+            state: FrontendBlockState::Complete,
+            title: "Allowed once".into(),
+            tone: FrontendTone::Success,
+            ..Default::default()
+        })],
+    );
+    let expired_block = FrontendBlock {
+        id: Some(id.into()),
+        role: FrontendBlockRole::Approval,
+        update: FrontendBlockUpdate::Append,
+        state: FrontendBlockState::Complete,
+        title: "Expired".into(),
+        symbol: Some(mobius::protocol::FrontendSymbol::Clock),
+        content: ToolContent::from("Approved 14 minutes after request — not executed"),
+        tone: FrontendTone::Warning,
+        ..Default::default()
+    };
+    chat.send(
+        None,
+        EventMsg::Frontend(mobius::protocol::FrontendEvent::Render {
+            capability: "sandbox".into(),
+            block: expired_block.clone(),
+        }),
+        vec![render(expired_block)],
+    );
+
+    let entry = chat.client.item("block:sandbox:turn/approval:request");
+    let TranscriptItemContent::Block { block, .. } = &entry.content else {
+        panic!("expected an approval block");
+    };
+    assert_eq!(entry.state, TranscriptItemState::Complete);
+    assert_eq!(block.state, FrontendBlockState::Complete);
+    assert_eq!(block.title, "Expired");
+    assert_eq!(block.tone, FrontendTone::Warning);
+    assert_eq!(block.symbol, Some(mobius::protocol::FrontendSymbol::Clock));
+    assert_eq!(block.text, "Book courier");
+    assert_eq!(
+        block.content,
+        ToolContent::from("Approved 14 minutes after request — not executed")
+    );
+}
+
 fn user(text: &str, target: Option<u64>) -> EventMsg {
     EventMsg::Message(MessageEvent {
         author: MessageAuthor::User,

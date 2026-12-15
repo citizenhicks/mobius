@@ -46,6 +46,10 @@ pub(super) struct Definition {
     pub(super) defaults_tool_output_bytes: usize,
     pub(super) defaults_background_commands: usize,
     pub(super) defaults_command_timeout_seconds: u64,
+    pub(super) defaults_approval_expiry_seconds: u64,
+    pub(super) approval_expired_message: String,
+    pub(super) approval_expired_title: String,
+    pub(super) approval_expired_detail: String,
     pub(super) defaults_procfs_mode: super::ProcfsMode,
     pub(super) defaults_shell: String,
     pub(super) defaults_environment: Vec<String>,
@@ -59,6 +63,10 @@ pub(super) static DEFINITION: std::sync::LazyLock<Definition> = std::sync::LazyL
     assert!((1..=MAX_TOOL_OUTPUT_BYTES).contains(&definition.defaults_tool_output_bytes));
     assert!((1..=MAX_BACKGROUND_COMMANDS).contains(&definition.defaults_background_commands));
     assert!(definition.defaults_command_timeout_seconds > 0);
+    assert!(definition.defaults_approval_expiry_seconds > 0);
+    assert!(definition.approval_expired_message.contains("{elapsed}"));
+    assert!(!definition.approval_expired_title.trim().is_empty());
+    assert!(definition.approval_expired_detail.contains("{elapsed}"));
     assert!(definition.setting_tool_output_bytes_step > 0);
     assert!(definition.setting_background_commands_step > 0);
     assert!(std::path::Path::new(&definition.defaults_shell).is_absolute());

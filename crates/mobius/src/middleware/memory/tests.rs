@@ -41,7 +41,7 @@ fn chat(memory: &Memory) -> Memory {
         .expect("chat memory")
 }
 
-fn set(page: &str, global: bool, body: &str, base: Option<u64>) -> Op {
+fn set(page: &str, global: bool, body: &str, base: u64) -> Op {
     Op {
         page: page.into(),
         global,
@@ -81,13 +81,8 @@ async fn pages_stay_with_their_bot_and_project_unless_global() {
         &memory,
         &alpha,
         vec![
-            set(
-                "uses-pnpm",
-                false,
-                "Install with pnpm; see [[office]].",
-                None,
-            ),
-            set("office", true, "The office is in Tallinn.", None),
+            set("uses-pnpm", false, "Install with pnpm; see [[office]].", 0),
+            set("office", true, "The office is in Tallinn.", 0),
         ],
         Writer::Chat,
     )
@@ -136,7 +131,7 @@ async fn patches_apply_only_against_the_version_they_read() {
     let created = apply(
         &memory,
         &alpha,
-        vec![set("deploy", false, "make ship", Some(0))],
+        vec![set("deploy", false, "make ship", 0)],
         Writer::Chat,
     )
     .await;
@@ -149,30 +144,40 @@ async fn patches_apply_only_against_the_version_they_read() {
         .expect("load")
         .pages[0]
         .updated_at;
-    for op in [
-        set("deploy", false, "again", Some(0)),
-        set("deploy", false, "stale", Some(version - 1)),
-        set("deploy", false, "unversioned", None),
-    ] {
-        let access = memory.store.access.write().await;
-        assert!(
-            memory
+    for writer in [Writer::Chat, Writer::Dream(&session)] {
+        for op in [
+            set("deploy", false, "again", 0),
+            set("deploy", false, "stale", version - 1),
+            Op {
+                page: "deploy".into(),
+                global: false,
+                change: Change::Delete,
+                base_updated_at: 0,
+            },
+            Op {
+                page: "deploy".into(),
+                global: false,
+                change: Change::Delete,
+                base_updated_at: version - 1,
+            },
+        ] {
+            let access = memory.store.access.write().await;
+            let error = memory
                 .store
-                .apply_locked(
-                    &alpha,
-                    vec![op],
-                    Basis::AgentObservation,
-                    Writer::Dream(&session),
-                    &access
-                )
+                .apply_locked(&alpha, vec![op], Basis::AgentObservation, writer, &access)
                 .await
-                .is_err()
-        );
+                .expect_err("stale or invalid version must be rejected");
+            drop(access);
+            assert!(
+                error.to_string().contains("read_memory"),
+                "conflict must instruct rereading: {error}"
+            );
+        }
     }
     apply(
         &memory,
         &alpha,
-        vec![set("deploy", false, "make ship --prod", Some(version))],
+        vec![set("deploy", false, "make ship --prod", version)],
         Writer::Dream(&session),
     )
     .await;
@@ -192,7 +197,7 @@ async fn patches_apply_only_against_the_version_they_read() {
         page: "deploy".into(),
         global: false,
         change: Change::Delete,
-        base_updated_at: None,
+        base_updated_at: page.updated_at,
     };
     apply(&memory, &alpha, vec![delete], Writer::Chat).await;
     assert!(
@@ -237,7 +242,7 @@ async fn failed_replacement_preserves_the_live_page_and_delete_creates_trash() {
     apply(
         &memory,
         &alpha,
-        vec![set("fact", true, "original", None)],
+        vec![set("fact", true, "original", 0)],
         Writer::Chat,
     )
     .await;
@@ -274,8 +279,8 @@ async fn a_merge_keeps_its_source_until_every_replacement_succeeds() {
         &memory,
         &alpha,
         vec![
-            set("keep", true, "old", None),
-            set("source", true, "unique", None),
+            set("keep", true, "old", 0),
+            set("source", true, "unique", 0),
         ],
         Writer::Chat,
     )
@@ -297,9 +302,9 @@ async fn a_merge_keeps_its_source_until_every_replacement_succeeds() {
                 page: "source".into(),
                 global: true,
                 change: Change::Delete,
-                base_updated_at: Some(source_version),
+                base_updated_at: source_version,
             },
-            set("keep", true, "old and unique", Some(base)),
+            set("keep", true, "old and unique", base),
         ]
     };
     let session: SessionId = "dream".parse().unwrap();
@@ -358,10 +363,10 @@ async fn links_and_backlinks_share_scope_resolution_and_keep_dangling_names() {
         &memory,
         &alpha,
         vec![
-            set("deploy", true, "global", None),
-            set("deploy", false, "project", None),
-            set("guide", false, "[[deploy]] [[deploy]] [[missing]]", None),
-            set("guide", true, "[[deploy]]", None),
+            set("deploy", true, "global", 0),
+            set("deploy", false, "project", 0),
+            set("guide", false, "[[deploy]] [[deploy]] [[missing]]", 0),
+            set("guide", true, "[[deploy]]", 0),
         ],
         Writer::Chat,
     )
@@ -414,7 +419,7 @@ async fn concurrent_batches_cannot_overfill_a_scope_but_merges_can_reuse_a_slot(
                 .store
                 .apply_locked(
                     alpha,
-                    vec![set(name, true, "new", Some(0))],
+                    vec![set(name, true, "new", 0)],
                     Basis::AgentObservation,
                     Writer::Chat,
                     &access,
@@ -429,12 +434,12 @@ async fn concurrent_batches_cannot_overfill_a_scope_but_merges_can_reuse_a_slot(
         &memory,
         &alpha,
         vec![
-            set("merged", true, "body and new", Some(0)),
+            set("merged", true, "body and new", 0),
             Op {
                 page: "page-0".into(),
                 global: true,
                 change: Change::Delete,
-                base_updated_at: Some(1),
+                base_updated_at: 1,
             },
         ],
         Writer::Chat,
@@ -447,24 +452,61 @@ async fn concurrent_batches_cannot_overfill_a_scope_but_merges_can_reuse_a_slot(
 }
 
 #[test]
-fn patch_ops_must_set_both_fields_or_delete_alone() {
+fn patch_ops_must_carry_base_updated_at_and_set_both_fields_or_delete_alone() {
+    let required = text::DEFINITION
+        .patch_memory
+        .tool
+        .parameters
+        .pointer("/properties/ops/items/required")
+        .and_then(serde_json::Value::as_array)
+        .expect("required fields");
+    assert!(required.contains(&serde_json::json!("page")));
+    assert!(required.contains(&serde_json::json!("base_updated_at")));
     for invalid in [
         serde_json::json!({"ops": []}),
-        serde_json::json!({"ops": [{"page": "Bad Name", "description": "d", "body": "b"}]}),
-        serde_json::json!({"ops": [{"page": "a", "description": "d"}]}),
-        serde_json::json!({"ops": [{"page": "a", "delete": true, "body": "b"}]}),
-        serde_json::json!({"ops": [{"page": "a", "description": "two\nlines", "body": "b"}]}),
+        serde_json::json!({"ops": [{"page": "Bad Name", "description": "d", "body": "b", "base_updated_at": 0}]}),
+        serde_json::json!({"ops": [{"page": "a", "description": "d", "base_updated_at": 0}]}),
+        serde_json::json!({"ops": [{"page": "a", "delete": true, "body": "b", "base_updated_at": 1}]}),
+        serde_json::json!({"ops": [{"page": "a", "description": "two\nlines", "body": "b", "base_updated_at": 0}]}),
+        serde_json::json!({"ops": [{"page": "a", "description": "d", "body": "b"}]}),
+        serde_json::json!({"ops": [{"page": "a", "description": "d", "body": "b", "base_updated_at": null}]}),
+        serde_json::json!({"ops": [{"page": "a", "description": "d", "body": "b", "base_updated_at": -1}]}),
+        serde_json::json!({"ops": [{"page": "a-1", "delete": true}]}),
+        serde_json::json!({"ops": [{"page": "a-1", "delete": true, "base_updated_at": null}]}),
+        serde_json::json!({"ops": [{"page": "a-1", "delete": true, "base_updated_at": 0}]}),
+        serde_json::json!({"ops": [
+            {"page": "ok", "description": "d", "body": "b", "base_updated_at": 0},
+            {"page": "missing-version", "description": "d", "body": "b"}
+        ]}),
     ] {
-        assert!(tools::parse_ops(invalid).is_err());
+        assert!(
+            tools::parse_ops(&invalid).is_err(),
+            "invalid patch must fail: {invalid}"
+        );
     }
     assert_eq!(
-        tools::parse_ops(serde_json::json!({"ops": [{"page": "a-1", "delete": true}]}))
-            .expect("ops"),
+        tools::parse_ops(
+            &serde_json::json!({"ops": [{"page": "a-1", "delete": true, "base_updated_at": 7}]})
+        )
+        .expect("ops"),
         [Op {
             page: "a-1".into(),
             global: false,
             change: Change::Delete,
-            base_updated_at: None
+            base_updated_at: 7
+        }]
+    );
+    assert_eq!(
+        tools::parse_ops(&serde_json::json!({"ops": [{"page": "new-page", "description": "d", "body": "b", "base_updated_at": 0}]}))
+            .expect("create"),
+        [Op {
+            page: "new-page".into(),
+            global: false,
+            change: Change::Set {
+                description: "d".into(),
+                body: "b".into(),
+            },
+            base_updated_at: 0
         }]
     );
 }
@@ -703,4 +745,452 @@ async fn an_idle_chat_dreams_its_new_transcript_into_pages_once() {
     assert_eq!(pages[1].pages[0].body, "Run `make ship`.");
     assert_eq!(model.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(earlier.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn approved_patch_rejects_stale_edit_and_delete_after_concurrent_update() {
+    struct ScriptedPatch {
+        step: std::sync::atomic::AtomicUsize,
+        arguments: serde_json::Value,
+    }
+    impl Model for ScriptedPatch {
+        fn respond<'a>(
+            &'a self,
+            _request: ModelRequest<'a>,
+            _events: ModelEventSink,
+        ) -> BoxFuture<'a, Result<ModelOutput>> {
+            Box::pin(async move {
+                let (output, end_turn) =
+                    match self.step.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                        0 => (
+                            vec![serde_json::json!({
+                                "type": "function_call",
+                                "call_id": "search",
+                                "name": "tools_search",
+                                "arguments": "{\"query\":\"patch_memory\"}"
+                            })],
+                            false,
+                        ),
+                        1 => (
+                            vec![serde_json::json!({
+                                "type": "function_call",
+                                "call_id": "patch",
+                                "name": "patch_memory",
+                                "arguments": self.arguments.to_string()
+                            })],
+                            false,
+                        ),
+                        _ => (
+                            vec![serde_json::json!({
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "done"}]
+                            })],
+                            true,
+                        ),
+                    };
+                ModelOutput::from_output(output, end_turn, Default::default())
+            })
+        }
+    }
+
+    for (index, delete) in [false, true].into_iter().enumerate() {
+        let (temporary, store) = store();
+        let owner = owner("test-bot", None);
+        apply(
+            &store,
+            &owner,
+            vec![set(
+                "customer",
+                false,
+                "Address: Old Street 1\nPhone: 111",
+                0,
+            )],
+            Writer::Chat,
+        )
+        .await;
+        let initial_version =
+            store.store.visible(&owner).await.expect("visible")[1].pages[0].updated_at;
+        let arguments = if delete {
+            serde_json::json!({"ops": [{
+                "page": "customer",
+                "delete": true,
+                "base_updated_at": initial_version
+            }]})
+        } else {
+            serde_json::json!({"ops": [{
+                "page": "customer",
+                "description": "about customer",
+                "body": "Address: Old Street 1\nPhone: 222",
+                "base_updated_at": initial_version
+            }]})
+        };
+        let middleware = MiddlewareStack::new(vec![
+            Arc::new(Messages::default()),
+            Arc::new(Tools::new(Vec::new())),
+            Arc::new(chat(&store)),
+        ])
+        .expect("middleware");
+        let mut agent = create_agent(
+            AgentConfig::new(
+                Arc::new(ModelRouter::new(
+                    "model",
+                    Arc::new(ScriptedPatch {
+                        step: std::sync::atomic::AtomicUsize::new(0),
+                        arguments,
+                    }),
+                )),
+                Arc::new(Sandbox::new(
+                    Arc::new(LocalSandbox::new(temporary.path()).expect("sandbox")),
+                    ApprovalPolicy::Ask,
+                )),
+                Arc::clone(&store.store.checkpoints),
+                middleware,
+                "test",
+            )
+            .session_id(format!("race-{index}").parse().expect("session ID"))
+            .session_context(session_context()),
+        )
+        .await
+        .expect("agent");
+        agent
+            .sender()
+            .submit(message("update customer phone"))
+            .expect("submit");
+        let approval_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let EventMsg::ExecApprovalRequest(request) =
+                    agent.next_event().await.expect("event").msg
+                {
+                    break request.id;
+                }
+            }
+        })
+        .await
+        .expect("approval request");
+
+        // Meanwhile, Chat B updates the delivery address.
+        apply(
+            &store,
+            &owner,
+            vec![set(
+                "customer",
+                false,
+                "Address: New Avenue 9\nPhone: 111",
+                initial_version,
+            )],
+            Writer::Chat,
+        )
+        .await;
+
+        agent
+            .sender()
+            .submit(ClientOp::ExecApproval {
+                id: approval_id,
+                decision: crate::protocol::ReviewDecision::Approved,
+            })
+            .expect("approve");
+        let patch_end = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut patch_end = None;
+            loop {
+                match agent.next_event().await.expect("event").msg {
+                    EventMsg::ToolCallEnd(end) if end.name.as_ref() == "patch_memory" => {
+                        patch_end = Some(end);
+                    }
+                    EventMsg::TurnComplete(_) => break patch_end,
+                    EventMsg::TurnAborted(aborted) => panic!("turn aborted: {}", aborted.reason),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("turn complete")
+        .expect("patch_memory result");
+        assert!(patch_end.is_error, "stale approved patch must fail");
+        let text = patch_end.output.text();
+        assert!(text.contains("read_memory"), "{text}");
+        assert!(text.contains("reconsider"), "{text}");
+        let pages = store.store.visible(&owner).await.expect("visible");
+        assert_eq!(pages[1].pages.len(), 1);
+        assert_eq!(pages[1].pages[0].body, "Address: New Avenue 9\nPhone: 111");
+    }
+}
+
+#[tokio::test]
+async fn unversioned_patch_is_rejected_before_approval_and_on_resumed_pending_approval() {
+    struct UnversionedModel(std::sync::atomic::AtomicUsize);
+    impl Model for UnversionedModel {
+        fn respond<'a>(
+            &'a self,
+            _request: ModelRequest<'a>,
+            _events: ModelEventSink,
+        ) -> BoxFuture<'a, Result<ModelOutput>> {
+            Box::pin(async move {
+                let (output, end_turn) = match self
+                    .0
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                {
+                    0 => (
+                        vec![serde_json::json!({
+                            "type": "function_call",
+                            "call_id": "search",
+                            "name": "tools_search",
+                            "arguments": "{\"query\":\"patch_memory\"}"
+                        })],
+                        false,
+                    ),
+                    1 => (
+                        vec![serde_json::json!({
+                            "type": "function_call",
+                            "call_id": "patch",
+                            "name": "patch_memory",
+                            "arguments": "{\"ops\":[{\"page\":\"customer\",\"description\":\"about customer\",\"body\":\"stale overwrite\"}]}"
+                        })],
+                        false,
+                    ),
+                    _ => (
+                        vec![serde_json::json!({
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "done"}]
+                        })],
+                        true,
+                    ),
+                };
+                ModelOutput::from_output(output, end_turn, Default::default())
+            })
+        }
+    }
+
+    struct FinishTurn;
+    impl Model for FinishTurn {
+        fn respond<'a>(
+            &'a self,
+            _request: ModelRequest<'a>,
+            _events: ModelEventSink,
+        ) -> BoxFuture<'a, Result<ModelOutput>> {
+            Box::pin(async {
+                ModelOutput::from_output(
+                    vec![serde_json::json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "done"}]
+                    })],
+                    true,
+                    Default::default(),
+                )
+            })
+        }
+    }
+
+    let (temporary, store) = store();
+    let owner = owner("test-bot", None);
+    apply(
+        &store,
+        &owner,
+        vec![set("customer", false, "Address: New Avenue 9", 0)],
+        Writer::Chat,
+    )
+    .await;
+    let middleware = MiddlewareStack::new(vec![
+        Arc::new(Messages::default()),
+        Arc::new(Tools::new(Vec::new())),
+        Arc::new(chat(&store)),
+    ])
+    .expect("middleware");
+    let mut agent = create_agent(
+        AgentConfig::new(
+            Arc::new(ModelRouter::new(
+                "model",
+                Arc::new(UnversionedModel(std::sync::atomic::AtomicUsize::new(0))),
+            )),
+            Arc::new(Sandbox::new(
+                Arc::new(LocalSandbox::new(temporary.path()).expect("sandbox")),
+                ApprovalPolicy::Ask,
+            )),
+            Arc::clone(&store.store.checkpoints),
+            middleware,
+            "test",
+        )
+        .session_id("unversioned".parse().expect("session ID"))
+        .session_context(session_context()),
+    )
+    .await
+    .expect("agent");
+    agent.sender().submit(message("overwrite")).expect("submit");
+    let patch_end = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut patch_end = None;
+        loop {
+            match agent.next_event().await.expect("event").msg {
+                EventMsg::ExecApprovalRequest(_) => {
+                    panic!("unversioned patch_memory must not prompt for approval")
+                }
+                EventMsg::ToolCallEnd(end) if end.name.as_ref() == "patch_memory" => {
+                    patch_end = Some(end);
+                }
+                EventMsg::TurnComplete(_) => break patch_end,
+                EventMsg::TurnAborted(aborted) => panic!("turn aborted: {}", aborted.reason),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("turn complete")
+    .expect("patch result");
+    assert!(patch_end.is_error);
+    assert!(patch_end.output.text().contains("base_updated_at"));
+    assert_eq!(
+        store.store.visible(&owner).await.expect("visible")[1].pages[0].body,
+        "Address: New Avenue 9"
+    );
+
+    // An older checkpoint whose pending approval omitted base_updated_at must also fail clearly
+    // on resume without overwriting the page.
+    let session_id: SessionId = "legacy-pending".parse().expect("session ID");
+    let catalog = MiddlewareStack::new(vec![
+        Arc::new(Messages::default()),
+        Arc::new(Tools::new(Vec::new())),
+        Arc::new(chat(&store)),
+    ])
+    .expect("middleware")
+    .catalog(&RuntimeContext {
+        sender: agent.sender().downgrade(),
+        checkpoints: Arc::clone(&store.store.checkpoints),
+        session_id: session_id.share(),
+        model_route: "model".into(),
+        model: "model".into(),
+        approval_policy: ApprovalPolicy::Ask,
+        session_context: Arc::new(session_context()),
+        metadata: Default::default(),
+        role: crate::agent::AgentRole::Main,
+        children: Default::default(),
+        frontend: Arc::new(|_| Ok(())),
+    })
+    .expect("catalog");
+    let legacy_call = crate::protocol::ToolCall {
+        call_id: "legacy-call".into(),
+        name: "patch_memory".into(),
+        arguments: serde_json::json!({
+            "ops": [{"page": "customer", "description": "about customer", "body": "legacy overwrite"}]
+        }),
+    };
+    let mut checkpoint = crate::backend::checkpoint::Checkpoint::empty(session_id.share());
+    checkpoint.sequence = 1;
+    checkpoint.model_route = Some("model".into());
+    checkpoint.session_context = Arc::new(session_context());
+    checkpoint.context = Arc::new(vec![
+        Arc::new(
+            crate::protocol::ToolLoad {
+                catalog_revision: catalog.revision().expect("revision").into(),
+                tools: vec!["patch_memory".into()],
+            }
+            .to_input(),
+        ),
+        Arc::new(serde_json::json!({
+            "type": "function_call",
+            "call_id": "legacy-call",
+            "name": "patch_memory",
+            "arguments": legacy_call.arguments.to_string(),
+        })),
+    ]);
+    checkpoint.active_execution = Some(crate::backend::checkpoint::ActiveExecution {
+        submission_id: "sub".into(),
+        author: Arc::new(crate::protocol::MessageAuthor::User),
+        turn_id: "turn".into(),
+        started_at_ms: 1,
+        model_calls: 1,
+        tool_calls: 0,
+        failed_tool_calls: 0,
+        usage: Default::default(),
+        tool_step_id: Some("step".into()),
+        retry_of: None,
+        next_model_step: 1,
+        stop_hook_active: false,
+        phase: crate::backend::checkpoint::ExecutionPhase::Model,
+        idle: false,
+    });
+    checkpoint.pending_tools = vec![legacy_call.clone()];
+    checkpoint.pending_approval = Some(Arc::new(crate::backend::checkpoint::PendingApproval {
+        submission_id: "sub".into(),
+        turn_id: "turn".into(),
+        request_id: "req".into(),
+        approval_call_ids: vec!["legacy-call".into()],
+        authorized_call_ids: Vec::new(),
+        calls: vec![legacy_call].into(),
+        reason: "one or more tools require approval".into(),
+        sandbox_mode: crate::backend::sandbox::SandboxMode::WorkspaceWrite,
+        network_access: crate::backend::sandbox::NetworkAccess::Allowed,
+        decision_received: false,
+        requested_at_ms: None,
+    }));
+    let context = checkpoint.context.to_vec();
+    store
+        .store
+        .checkpoints
+        .save(checkpoint, context, None)
+        .await
+        .expect("save legacy checkpoint");
+
+    let middleware = MiddlewareStack::new(vec![
+        Arc::new(Messages::default()),
+        Arc::new(Tools::new(Vec::new())),
+        Arc::new(chat(&store)),
+    ])
+    .expect("middleware");
+    let mut resumed = create_agent(
+        AgentConfig::new(
+            Arc::new(ModelRouter::new("model", Arc::new(FinishTurn))),
+            Arc::new(Sandbox::new(
+                Arc::new(LocalSandbox::new(temporary.path()).expect("sandbox")),
+                ApprovalPolicy::Ask,
+            )),
+            Arc::clone(&store.store.checkpoints),
+            middleware,
+            "test",
+        )
+        .session_id(session_id)
+        .session_context(session_context()),
+    )
+    .await
+    .expect("resumed agent");
+    let approval_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let EventMsg::ExecApprovalRequest(request) =
+                resumed.next_event().await.expect("event").msg
+            {
+                break request.id;
+            }
+        }
+    })
+    .await
+    .expect("reasserted approval");
+    resumed
+        .sender()
+        .submit(ClientOp::ExecApproval {
+            id: approval_id,
+            decision: crate::protocol::ReviewDecision::Approved,
+        })
+        .expect("approve legacy");
+    let legacy_end = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut patch_end = None;
+        loop {
+            match resumed.next_event().await.expect("event").msg {
+                EventMsg::ToolCallEnd(end) if end.name.as_ref() == "patch_memory" => {
+                    patch_end = Some(end);
+                }
+                EventMsg::TurnComplete(_) => break patch_end,
+                EventMsg::TurnAborted(aborted) => panic!("turn aborted: {}", aborted.reason),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("legacy turn complete")
+    .expect("legacy patch result");
+    assert!(legacy_end.is_error);
+    assert!(legacy_end.output.text().contains("base_updated_at"));
+    assert_eq!(
+        store.store.visible(&owner).await.expect("visible")[1].pages[0].body,
+        "Address: New Avenue 9"
+    );
 }

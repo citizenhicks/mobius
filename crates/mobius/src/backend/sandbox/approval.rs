@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -27,6 +28,7 @@ use crate::protocol::FrontendBlockUpdate;
 use crate::protocol::FrontendContribution;
 use crate::protocol::FrontendEvent;
 use crate::protocol::FrontendSlot;
+use crate::protocol::FrontendSymbol;
 use crate::protocol::FrontendTone;
 use crate::protocol::FrontendWidget;
 use crate::protocol::ReviewDecision;
@@ -345,6 +347,72 @@ fn approval_block_id(turn_id: &str, request_id: &str) -> String {
     format!("{turn_id}/approval:{request_id}")
 }
 
+pub(super) fn expired_message(elapsed: Duration) -> String {
+    super::text::DEFINITION
+        .approval_expired_message
+        .replace("{elapsed}", &format_elapsed(elapsed))
+}
+
+pub(super) fn expired_event(turn_id: &str, request_id: &str, elapsed: Duration) -> EventMsg {
+    let detail = super::text::DEFINITION
+        .approval_expired_detail
+        .replace("{elapsed}", &format_elapsed(elapsed));
+    EventMsg::Frontend(FrontendEvent::Render {
+        capability: CAPABILITY.into(),
+        block: FrontendBlock {
+            id: Some(approval_block_id(turn_id, request_id)),
+            update: FrontendBlockUpdate::Append,
+            state: FrontendBlockState::Complete,
+            role: FrontendBlockRole::Approval,
+            title: super::text::DEFINITION
+                .approval_expired_title
+                .as_str()
+                .into(),
+            symbol: Some(FrontendSymbol::Clock),
+            content: ToolContent::from(detail),
+            tone: FrontendTone::Warning,
+            ..Default::default()
+        },
+    })
+}
+
+fn format_elapsed(elapsed: Duration) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+
+    let seconds = elapsed.as_secs();
+    if seconds < MINUTE {
+        return unit(seconds, "second", "seconds");
+    }
+    if seconds < HOUR {
+        return unit(seconds / MINUTE, "minute", "minutes");
+    }
+    if seconds < DAY {
+        let hours = seconds / HOUR;
+        let minutes = (seconds % HOUR) / MINUTE;
+        let hours = unit(hours, "hour", "hours");
+        return if minutes == 0 {
+            hours
+        } else {
+            format!("{hours} {}", unit(minutes, "minute", "minutes"))
+        };
+    }
+    let days = seconds / DAY;
+    let hours = (seconds % DAY) / HOUR;
+    let days = unit(days, "day", "days");
+    if hours == 0 {
+        days
+    } else {
+        format!("{days} {}", unit(hours, "hour", "hours"))
+    }
+}
+
+fn unit(count: u64, singular: &str, plural: &str) -> String {
+    let label = if count == 1 { singular } else { plural };
+    format!("{count} {label}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +452,46 @@ mod tests {
         assert_eq!(
             decided(ReviewDecision::ApprovedForSession).title,
             "Allowed for this chat"
+        );
+    }
+
+    #[test]
+    fn expired_approval_formats_elapsed_and_renders_warning_block() {
+        assert_eq!(format_elapsed(Duration::from_secs(1)), "1 second");
+        assert_eq!(format_elapsed(Duration::from_secs(45)), "45 seconds");
+        assert_eq!(format_elapsed(Duration::from_secs(60)), "1 minute");
+        assert_eq!(format_elapsed(Duration::from_secs(120)), "2 minutes");
+        assert_eq!(
+            format_elapsed(Duration::from_secs(14 * 60 + 23)),
+            "14 minutes"
+        );
+        assert_eq!(format_elapsed(Duration::from_secs(3_600)), "1 hour");
+        assert_eq!(
+            format_elapsed(Duration::from_secs(5_400)),
+            "1 hour 30 minutes"
+        );
+        assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1 day");
+        assert_eq!(format_elapsed(Duration::from_secs(93_600)), "1 day 2 hours");
+        assert_eq!(
+            expired_message(Duration::from_secs(14 * 60)),
+            "The user approved this action 14 minutes after it was requested. The action has expired and was not executed. Recheck the relevant information before proceeding. Request fresh approval if the action is still appropriate."
+        );
+        let EventMsg::Frontend(FrontendEvent::Render { capability, block }) =
+            expired_event("turn", "request", Duration::from_secs(14 * 60))
+        else {
+            panic!("expected frontend render event");
+        };
+        assert_eq!(capability, CAPABILITY);
+        assert_eq!(block.id.as_deref(), Some("turn/approval:request"));
+        assert_eq!(block.update, FrontendBlockUpdate::Append);
+        assert_eq!(block.state, FrontendBlockState::Complete);
+        assert_eq!(block.role, FrontendBlockRole::Approval);
+        assert_eq!(block.title, "Expired");
+        assert_eq!(block.symbol, Some(FrontendSymbol::Clock));
+        assert_eq!(block.tone, FrontendTone::Warning);
+        assert_eq!(
+            block.content,
+            ToolContent::from("Approved 14 minutes after request — not executed")
         );
     }
 

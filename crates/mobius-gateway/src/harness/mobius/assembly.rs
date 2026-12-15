@@ -2,7 +2,6 @@ use mobius::SessionId;
 use mobius::backend::checkpoint::SessionKind;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-#[cfg(test)]
 use std::time::Duration;
 
 use mobius::Error as MobiusError;
@@ -447,6 +446,7 @@ pub(crate) async fn assemble(
         );
         let backend: Arc<dyn SandboxBackend> = Arc::<GatewaySandbox>::clone(&gateway_sandbox); // rules-allow: the sandbox and the returned agent share the backend
         let sandbox = Sandbox::new(Arc::clone(&backend), approval_policy)
+            .approval_expiry(Duration::from_secs(execution.approval_expiry_seconds))?
             .tool_output_limit(output_bytes)
             .background_command_limit(resources.settings.background_commands);
         let middleware = build_middleware(

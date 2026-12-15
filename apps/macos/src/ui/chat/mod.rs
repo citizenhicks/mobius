@@ -9,6 +9,7 @@ mod detail;
 #[path = "../../../tests/ui/fixtures/chat.rs"] // rules-allow: snapshot fixture in tests/ui/
 mod fixtures;
 mod fork;
+mod history;
 mod mention;
 mod model;
 mod page;
@@ -86,8 +87,7 @@ pub(in crate::ui) struct ChatUi {
     /// The latest message submitted from this window, by its gateway row id: the transcript
     /// moves when the row the gateway records for it appears.
     pub(in crate::ui) sent_row: Option<String>,
-    /// The history page on its way, so each earlier turn is asked for once.
-    history_request: Option<Arc<str>>,
+    pub(in crate::ui) history: history::History,
     /// The message tick under the pointer on the rail.
     rail_hover: Option<SharedString>,
     /// The scoped entry to reveal after its containing row has expanded.
@@ -171,13 +171,6 @@ impl Workspace {
         }
         self.workspace_changes_on_message(message);
         self.fork_on_message(message, window, cx);
-        // Older pages are requested by scrolling or the history row.
-        if let ServerMessage::SessionReplayComplete { session_id, .. }
-        | ServerMessage::SessionHistory { session_id, .. } = message
-            && self.client.state.selected_session_id.as_deref() == Some(session_id.as_str())
-        {
-            self.chat_ui.history_request = None;
-        }
         // The chat's folder and files for `@` and the New tab, once the chat is open.
         if let ServerMessage::SessionReplayComplete { session_id, .. } = message
             && self.client.state.selected_session_id.as_deref() == Some(session_id.as_str())
@@ -256,6 +249,15 @@ impl Workspace {
         self.chat_ui.composer_inset
     }
 
+    /// The height of the bot conversation header, or zero for ordinary chats.
+    pub(in crate::ui) fn bot_chat_header_height(&self) -> Pixels {
+        if self.active_conversation_bot().is_some() {
+            height::BOT_CHAT_HEADER
+        } else {
+            px(0.)
+        }
+    }
+
     /// The turn changes the chat's Changes tab can show again.
     pub(in crate::ui) fn turn_changes(&self, session: &str) -> Option<std::sync::Arc<str>> {
         self.chat_ui
@@ -308,9 +310,12 @@ impl Workspace {
     ) {
         if self.restore_rejected(request_id, message, window, cx) {
             // The composer now holds the refused message.
-        } else if self.chat_ui.history_request.as_deref() == Some(request_id) {
-            // Keep the cursor so a failed page can be retried.
-            self.chat_ui.history_request = None;
+        } else if let Some(manual) = self.chat_ui.history.reject(request_id) {
+            // Keep the cursor so a failed page can be retried; explicit retry clicks keep their
+            // error toast while background backfill stays quiet.
+            if manual {
+                return;
+            }
         } else if let Some(session) = self.client.selection_for(request_id) {
             self.chat_ui.failed_session = session;
         } else if self
@@ -324,9 +329,10 @@ impl Workspace {
         } else {
             return;
         }
+        let friendly = crate::gateway::friendly(message);
         self.shell
             .notices
-            .retain(|(_, queued, _)| queued != message);
+            .retain(|(_, queued, _)| queued != message && *queued != friendly);
     }
 
     /// Puts the caret in the composer unless a dialog holds focus.
@@ -588,7 +594,7 @@ impl Workspace {
         self.refresh_decisions(cx);
         let state = &self.client.state;
         let selected = state.selected_session_id.as_ref();
-        let scope = format!("chat:{}", selected.map_or("", |id| id.as_str()));
+        let scope = transcript::chat_scope(selected);
         let revision = state.transcript.structure_revision();
         let projection_changed =
             !self
@@ -691,16 +697,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let gliding = self.turn_motion == transcript::TurnMotion::Glide;
-        if !gliding && self.glide_room(scope) > px(0.) {
+        if !gliding && self.glide_turn(scope).is_some() {
             // A change to Follow replaces the row glide and releases its room.
             self.glide_to(scope.into(), transcript::GlideTarget::Latest, window, cx);
         }
-        let header = if self.active_conversation_bot().is_some() {
-            height::BOT_CHAT_HEADER
-        } else {
-            px(0.)
-        };
-        let rest = space::L + header;
+        let rest = space::L + self.bot_chat_header_height();
         // A recorded message's item is named after its submission. Found by that name, not
         // as the newest message: one from another device may already stand below it.
         let arrived = self
@@ -719,7 +720,7 @@ impl Workspace {
                     window,
                     cx,
                 );
-            } else if !list.is_following_tail() {
+            } else if self.release_turn_room(scope) || !list.is_following_tail() {
                 self.glide_to(scope.into(), transcript::GlideTarget::Latest, window, cx);
             }
         }
@@ -734,7 +735,7 @@ impl Workspace {
             let foot = view.bottom() - space::L - self.composer_inset();
             if end.bottom() - room >= foot {
                 let resting = transcript::rests(list, item, rest);
-                self.release_glide_room(scope);
+                self.release_turn_room(scope);
                 if resting {
                     list.set_follow_mode(gpui::FollowMode::Tail);
                 }
@@ -817,7 +818,7 @@ impl Workspace {
     /// One item of the chat list, spaced from the next as the old column's gap was.
     fn chat_item(&self, index: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let session_id = self.client.state.selected_session_id.as_ref();
-        let scope = format!("chat:{}", session_id.map_or("", SessionId::as_str));
+        let scope = transcript::chat_scope(session_id);
         let last = index + 1 == self.chat_ui.items.len();
         let mut parts = Vec::new();
         let mut streaming = false;
@@ -876,109 +877,6 @@ impl Workspace {
             .child(super::snapshot::probe(format!("item:{id}")))
             .into_any_element();
         view
-    }
-
-    /// Earlier turns page in above the reader, who stays on the row they were reading: the
-    /// loader floats over the transcript's head instead of standing in the list, where a
-    /// page landing under it would push everything down. It shows at the oldest loaded
-    /// turn, and asks for the next one when pressed; scrolling there asks too.
-    fn earlier_history(
-        &self,
-        scope: &str,
-        list: &gpui::ListState,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.history_pending() {
-            return None;
-        }
-        let p = self.palette;
-        let loading = self.chat_ui.history_request.is_some();
-        let at_head = if list.is_following_tail() {
-            // A transcript shorter than its view cannot be scrolled to ask.
-            list.max_offset_for_scrollbar().y <= px(0.)
-        } else {
-            list.logical_scroll_top().item_ix == 0
-        };
-        if !loading && !at_head {
-            return None;
-        }
-        let label = if loading {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S)
-                .child(Spinner::new(glyph::MARK).color(p.muted))
-                .child(composer::shimmer_text("Loading earlier messages…"))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .child(chevron(true, &p))
-                .child("Earlier messages")
-                .into_any_element()
-        };
-        let header = if self.active_conversation_bot().is_some() {
-            height::BOT_CHAT_HEADER
-        } else {
-            px(0.)
-        };
-        let pill = div()
-            .id("earlier-history")
-            .px(space::L)
-            .py(space::XS)
-            .pill_corners()
-            .bg(p.card)
-            .border_1()
-            .border_color(p.separator)
-            .typography(Type::Caption)
-            .text_color(p.muted)
-            .child(label)
-            .when(!loading, |pill| {
-                pill.cursor_pointer()
-                    .hover(|style| style.text_color(p.text))
-                    .on_click(cx.listener(|this, _, _, cx| this.continue_history(cx)))
-            });
-        Some(
-            div()
-                .absolute()
-                .top(space::S + header)
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(motion::fade_in(
-                    pill,
-                    SharedString::from(format!("{scope}:earlier")),
-                    motion::APPEAR,
-                    cx,
-                ))
-                .into_any_element(),
-        )
-    }
-
-    pub(in crate::ui) fn continue_history(&mut self, cx: &mut Context<Self>) {
-        if self.client.state.replaying
-            || self.chat_ui.history_request.is_some()
-            || !self.active_session_ready()
-        {
-            return;
-        }
-        let (Some(session), Some(before)) = (
-            self.client.state.session.as_ref(),
-            &self.client.state.history,
-        ) else {
-            return;
-        };
-        let request_id = crate::gateway::request_id();
-        self.chat_ui.history_request = Some(Arc::clone(&request_id));
-        let message = mobius_gateway::wire::ClientMessage::GetSessionHistory {
-            request_id,
-            session_id: session.session.session_id.share(),
-            before: Some(before.clone()), // rules-allow: the state keeps the cursor until the page arrives
-        };
-        self.send(message, cx);
     }
 
     /// Earlier turns, of this chat or the one it was forked from, can be requested.

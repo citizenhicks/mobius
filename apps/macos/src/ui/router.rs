@@ -325,7 +325,7 @@ impl Workspace {
                     return bot.name.to_string().into();
                 }
                 self.client.state.session_record(id).map_or_else(
-                    || "New chat".into(),
+                    || "Chat".into(),
                     |session| navigation::session_title(session).into(),
                 )
             }
