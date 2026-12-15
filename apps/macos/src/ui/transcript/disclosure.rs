@@ -739,7 +739,11 @@ fn event_glyph(block: &FrontendBlock) -> &'static str {
     let fallback = match block.role {
         FrontendBlockRole::WebSearch => "hi.globe02",
         FrontendBlockRole::Artifact => "hi.fileMagnifyingGlass",
-        FrontendBlockRole::Approval => "hi.checkCircle",
+        FrontendBlockRole::Approval => match block.tone {
+            FrontendTone::Success => "hi.checkCircle",
+            FrontendTone::Warning => "hi.warning",
+            _ => "hi.xCircle",
+        },
         _ => "hi.typeCursor",
     };
     symbol_icon_or(block.symbol.as_ref(), fallback)

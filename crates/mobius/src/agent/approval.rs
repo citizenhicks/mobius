@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::Runner;
 use super::SubmissionInbox;
@@ -12,8 +13,10 @@ use crate::Error;
 use crate::Result;
 use crate::backend::checkpoint::PendingApproval;
 use crate::backend::checkpoint::TurnEndReason;
+use crate::backend::sandbox::Sandbox;
 use crate::backend::sandbox::SandboxApprovalRequest;
 use crate::backend::sandbox::SandboxPermissions;
+use crate::middleware::ApprovalPause;
 use crate::middleware::PermissionRequestContext;
 use crate::middleware::tools::ToolResult;
 use crate::protocol::Event;
@@ -25,6 +28,12 @@ use crate::protocol::ToolCall;
 struct ApprovalResponse {
     submission_id: Arc<str>,
     decision: ReviewDecision,
+}
+
+struct ApprovalResolution<'a> {
+    submission_id: &'a Arc<str>,
+    decision: ReviewDecision,
+    pause: Option<ApprovalPause>,
 }
 
 impl Runner {
@@ -76,10 +85,20 @@ impl Runner {
             sandbox_mode: permissions.sandbox_mode(),
             network_access: permissions.network_access(),
             decision_received: false,
+            requested_at_ms: Some(super::unix_timestamp_ms()?),
         };
         if let Some(decision) = hook_decision {
-            self.apply_approval(inbox, &pending, decision, permissions, submission_id)
-                .await
+            self.apply_approval(
+                inbox,
+                &pending,
+                ApprovalResolution {
+                    submission_id,
+                    decision,
+                    pause: None,
+                },
+                permissions,
+            )
+            .await
         } else {
             let pending = Arc::new(pending);
             self.state.make_mut().pending_approval = Some(Arc::clone(&pending));
@@ -117,6 +136,15 @@ impl Runner {
             return Ok(None);
         };
         let decision = approval.decision;
+        let decided_at_ms = super::unix_timestamp_ms()?;
+        let pause =
+            approval_elapsed(pending.requested_at_ms, decided_at_ms).map(|waited| ApprovalPause {
+                waited,
+                expired: matches!(
+                    decision,
+                    ReviewDecision::Approved | ReviewDecision::ApprovedForSession
+                ) && waited >= self.config.sandbox.approval_expiry_duration(),
+            });
         let current = self
             .state
             .make_mut()
@@ -126,15 +154,25 @@ impl Runner {
             .ok_or_else(|| Error::Checkpoint("approval request is no longer pending".into()))?;
         let previous = Arc::clone(current);
         Arc::make_mut(current).decision_received = true;
-        let event = Event {
+        let mut events = vec![Event {
             submission_id: Some(Arc::clone(&approval.submission_id)),
             msg: EventMsg::ExecApprovalDecided(ExecApprovalDecidedEvent {
                 id: Arc::clone(&pending.request_id),
                 turn_id: Arc::clone(&pending.turn_id),
                 decision: decision.clone(), // rules-allow: the recorder and the tool execution each own the decision
             }),
-        };
-        if let Err(error) = self.persist_with_events(vec![event], None).await {
+        }];
+        if let Some(pause) = pause.filter(|pause| pause.expired) {
+            events.push(Event {
+                submission_id: Some(Arc::clone(&approval.submission_id)),
+                msg: Sandbox::approval_expired_event(
+                    &pending.turn_id,
+                    &pending.request_id,
+                    pause.waited,
+                ),
+            });
+        }
+        if let Err(error) = self.persist_with_events(events, None).await {
             self.state.make_mut().pending_approval = Some(previous);
             return Err(error);
         }
@@ -147,9 +185,12 @@ impl Runner {
         self.apply_approval(
             inbox,
             pending,
-            decision,
+            ApprovalResolution {
+                submission_id: &approval.submission_id,
+                decision,
+                pause,
+            },
             permissions,
-            &approval.submission_id,
         )
         .await
     }
@@ -158,10 +199,25 @@ impl Runner {
         &mut self,
         inbox: &mut SubmissionInbox,
         pending: &PendingApproval,
-        decision: ReviewDecision,
+        resolution: ApprovalResolution<'_>,
         permissions: SandboxPermissions,
-        abort_submission_id: &Arc<str>,
     ) -> Result<Option<ToolCompletion>> {
+        let ApprovalResolution {
+            submission_id: abort_submission_id,
+            decision,
+            pause,
+        } = resolution;
+        self.approval_pause = pause;
+        if let Some(pause) = pause.filter(|pause| pause.expired) {
+            let message = Sandbox::approval_expired_message(pause.waited);
+            let output_limit = self.config.sandbox.output_limit();
+            let results = pending
+                .calls
+                .iter()
+                .map(|call| ToolResult::error(call, &message, output_limit))
+                .collect::<Vec<_>>();
+            return Ok(Some(results.into()));
+        }
         let permissions = self.config.sandbox.resolve_approval(
             &self.runtime.session_id,
             &pending.calls,
@@ -270,6 +326,11 @@ impl Runner {
             "frontend disconnected during approval".into(),
         ))
     }
+}
+
+fn approval_elapsed(requested_at_ms: Option<i64>, decided_at_ms: i64) -> Option<Duration> {
+    let delta_ms = decided_at_ms.checked_sub(requested_at_ms?)?;
+    u64::try_from(delta_ms).ok().map(Duration::from_millis)
 }
 
 fn approval_event(pending: &PendingApproval) -> Event {

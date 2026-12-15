@@ -424,6 +424,7 @@ impl Runner {
                     events: &mut middleware_events,
                     usage: &mut middleware_usage,
                     checkpoint_changed: &mut checkpoint_changed,
+                    approval_pause: self.approval_pause,
                     runtime: &runtime,
                     hooks: &middleware,
                     preparation_notices: &mut preparation_notices.notices,
@@ -534,6 +535,7 @@ impl Runner {
         .await?;
         preparation_notices.settle();
         let request_input = request_input?;
+        self.approval_pause = None;
         if messages_ready {
             return Ok(PreparedModel::Repeat(rewrite_reasons));
         }

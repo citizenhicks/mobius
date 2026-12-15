@@ -121,6 +121,7 @@ struct DecisionCard {
     tint: Option<Hsla>,
     detail: Vec<AnyElement>,
     outcome: Option<SharedString>,
+    outcome_tone: FrontendTone,
     choices: Vec<Choice>,
     enabled: bool,
 }
@@ -583,6 +584,7 @@ impl Workspace {
             tint: None,
             detail: Vec::new(),
             outcome,
+            outcome_tone: FrontendTone::Success,
             choices,
             enabled: self.client.link.is_ready()
                 && !item
@@ -618,6 +620,7 @@ impl Workspace {
             tint: Some(self.palette.warning),
             detail,
             outcome: None,
+            outcome_tone: FrontendTone::Success,
             choices: vec![
                 Choice::approval("once", "Allow once", None),
                 Choice::approval("session", "Allow for this chat", None),
@@ -644,6 +647,7 @@ impl Workspace {
             tint: None,
             detail: self.decision_detail(&block.text),
             outcome: Some(outcome),
+            outcome_tone: block.tone,
             choices: Vec::new(),
             enabled: false,
         }
@@ -670,6 +674,37 @@ impl Workspace {
         })
     }
 
+    fn decision_outcome(
+        &self,
+        id: &str,
+        outcome: SharedString,
+        tone: FrontendTone,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let (outcome_glyph, outcome_color) = match tone {
+            FrontendTone::Success => ("hi.check", p.signal),
+            _ => ("hi.x", p.tone(tone)),
+        };
+        motion::fade_in(
+            div()
+                .flex()
+                .items_start()
+                .gap(space::S)
+                .typography(Type::Body)
+                .text_color(p.muted)
+                .child(
+                    icon(outcome_glyph, &p)
+                        .size(glyph::INLINE)
+                        .text_color(outcome_color),
+                )
+                .child(div().flex_1().whitespace_normal().child(outcome)),
+            SharedString::from(format!("{id}:outcome")),
+            motion::CROSSFADE,
+            cx,
+        )
+    }
+
     fn decision_card(
         &self,
         card: DecisionCard,
@@ -684,6 +719,7 @@ impl Workspace {
             tint,
             detail,
             outcome,
+            outcome_tone,
             choices,
             enabled,
         } = card;
@@ -691,23 +727,7 @@ impl Workspace {
         let title = heading(title).whitespace_normal().into_any_element();
         let mut body = detail;
         if let Some(outcome) = outcome {
-            body.push(motion::fade_in(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(space::S)
-                    .typography(Type::Body)
-                    .text_color(p.muted)
-                    .child(
-                        icon("hi.check", &p)
-                            .size(glyph::INLINE)
-                            .text_color(p.signal),
-                    )
-                    .child(div().flex_1().whitespace_normal().child(outcome)),
-                SharedString::from(format!("{id}:outcome")),
-                motion::CROSSFADE,
-                cx,
-            ));
+            body.push(self.decision_outcome(id, outcome, outcome_tone, cx));
             return inline_card(Some(title), body, glyph_name, None, None, &p).into_any_element();
         }
         let Some(key) = key else {

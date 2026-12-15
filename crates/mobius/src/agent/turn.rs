@@ -533,6 +533,7 @@ impl Runner {
         )?;
         events.extend(self.turn_end_events(submission_id, turn_id).await?);
         events.push(turn_event(submission_id, terminal));
+        self.approval_pause = None;
         self.finish_and_persist_execution(end_reason, events)
             .await?;
         Ok(())
