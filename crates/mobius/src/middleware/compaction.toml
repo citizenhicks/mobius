@@ -60,7 +60,7 @@ step = 1
 type = "integer"
 
 [[settings]]
-default = 20
+default = 10
 description = "Target checkpoint size as a percent of the model's context window"
 id = "checkpoint_percent"
 label = "Checkpoint size %"

@@ -85,14 +85,15 @@ and `sandbox.background_commands` (12; maximum 256). Command capture and final t
 rendering share the output budget. Tools expose `repeat_warning_calls` (12) and
 `repeat_stop_calls` (21): identical calls with identical results in one turn first warn
 the model, then stop the turn with a warning. Polling tools are not counted. Compaction exposes `at_tokens` (250000),
-`reserve_tokens` (16384), `checkpoint_percent` (20; maximum 50), `model_route` (unset uses
+`reserve_tokens` (16384), `checkpoint_percent` (10 by default, maximum 50), `model_route` (unset uses
 the chat's model), and `allow_model_compaction` (`off` or `on`, default `off`). Idle
 compaction is on by default: `idle_compaction` (`on`), `idle_minutes` (4; maximum 1440),
 and `idle_min_tokens` (100000) compact a large chat while it sits idle.
 Automatic compaction saves a plaintext checkpoint and resets context when the
 token threshold or destination model budget requires it. Enabling
-`allow_model_compaction` also lets the model request an early reset. Original
-messages and tool results remain available in searchable history. The host's
+`allow_model_compaction` also lets the model request an early reset. The checkpoint percentage is a
+target relative to the summarizing model's context window. Original messages and
+tool results remain available in searchable history. The host's
 byte/token estimate guides compaction; measured provider usage remains authoritative.
 Advertised subagent controls and absent-setting defaults respect the host ceilings,
 which a paired client cannot raise. Explicit saved values above a lowered ceiling
