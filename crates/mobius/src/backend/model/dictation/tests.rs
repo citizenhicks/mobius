@@ -37,7 +37,7 @@ fn adapter(id: &str, address: std::net::SocketAddr) -> DictationProvider {
 }
 
 #[tokio::test]
-async fn submits_recording_with_model_attribution_and_language() {
+async fn openrouter_keeps_model_attribution_and_auto_detects_language() {
     let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
         let (mut conn, _) = listener.accept().await.unwrap();
@@ -72,8 +72,8 @@ async fn submits_recording_with_model_attribution_and_language() {
                 .to_ascii_lowercase()
                 .contains("http-referer: https://mobius.thinkingsand.dev\r\n")
         );
+        assert!(!request.contains("name=\"language\""));
         for field in [
-            "name=\"language\"\r\n\r\nfr",
             "name=\"model\"\r\n\r\nnvidia/nemotron-3.5-transcribe",
             "filename=\"dictation.wav\"",
         ] {

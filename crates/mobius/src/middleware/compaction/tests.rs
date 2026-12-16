@@ -19,13 +19,14 @@ fn idle_policy_rejects_invalid_thresholds_and_clock_overflow() {
 
 #[test]
 fn checkpoint_target_is_a_share_of_the_window() {
-    let policy = Compaction::default();
-    assert_eq!(policy.checkpoint_tokens(400_000), 80_000);
-    let small = Compaction::from_settings(|id| {
-        (id == "checkpoint_percent").then_some(&FrontendSettingValue::Integer(10))
+    let unset = Compaction::from_settings(|_| None).expect("default settings");
+    assert_eq!(Compaction::default().checkpoint_tokens(65_536), 6_553);
+    assert_eq!(unset.checkpoint_tokens(65_536), 6_553);
+    let configured = Compaction::from_settings(|id| {
+        (id == "checkpoint_percent").then_some(&FrontendSettingValue::Integer(20))
     })
     .expect("valid settings");
-    assert_eq!(small.checkpoint_tokens(128_000), 12_800);
+    assert_eq!(configured.checkpoint_tokens(65_536), 13_107);
 }
 
 #[tokio::test]
