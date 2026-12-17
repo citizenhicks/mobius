@@ -118,8 +118,18 @@ fn render(
     focus: usize,
     message: Option<&'static str>,
 ) {
+    use crate::frontend::layout::{self, VerticalBudget};
+    const HEADER: usize = 0;
+    const SPACER: usize = 1;
+    const BODY: usize = 2;
+    const FOOTER: usize = 3;
+
     let area = page_canvas(frame, PAGE_WIDTH_COMPACT);
-    let mut lines = vec![brand_header(&group.label), Line::from("")];
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let header_lines = vec![brand_header(&group.label)];
+    let mut lines = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let selected = focus == i;
         match row {
@@ -142,19 +152,39 @@ fn render(
             Row::Add => choice(&mut lines, "Add model", "", selected, "+"),
         }
     }
+    let mut footer_lines = Vec::new();
     if let Some(message) = message {
-        lines.push(Line::from(message));
+        footer_lines.push(Line::from(message));
     }
-    lines.push(Line::from(""));
-    lines.push(key_legend_indented(&[
+    footer_lines.push(key_legend_indented(&[
         ("↑↓", "move"),
         ("enter", "edit"),
         ("←→", "select"),
         ("delete", "remove model"),
         ("esc", "done"),
     ]));
-    let scroll = selection_scroll(&lines, area);
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+    let header_len = layout::line_count(&header_lines);
+    let body_len = layout::line_count(&lines);
+    let footer_len = layout::line_count(&footer_lines);
+
+    let mut budget = VerticalBudget::<4>::new(area.height);
+    budget.grant(BODY, 1);
+    budget.grant(HEADER, header_len);
+    budget.grant(FOOTER, footer_len);
+    budget.grant(BODY, body_len.saturating_sub(1));
+    budget.grant(SPACER, 1);
+    budget.fill(BODY);
+    let [header_area, _, body_area, footer_area] = budget.split(area);
+    if !header_area.is_empty() {
+        frame.render_widget(Paragraph::new(header_lines), header_area);
+    }
+    if !body_area.is_empty() {
+        let scroll = selection_scroll(&lines, body_area);
+        frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body_area);
+    }
+    if !footer_area.is_empty() {
+        frame.render_widget(Paragraph::new(footer_lines), footer_area);
+    }
 }
 
 async fn edit_value(

@@ -15,10 +15,12 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, ListState, Paragraph, Wrap};
 
+use super::layout::{self, VerticalBudget};
 use super::terminal::{MAX_ENDPOINT_BYTES, Screen, append_text, next_input_batch, open_screen};
 use super::terminal_text;
 use super::theme::{
-    PAGE_WIDTH_WIDE, Role, brand_header, current, key_legend_compact, panel, selectable_list,
+    PAGE_WIDTH_WIDE, Role, adaptive_panel, brand_header, current, key_legend_compact,
+    selectable_list,
 };
 use crate::frontend::response::ScreenEvents;
 use crate::gateway_error;
@@ -466,36 +468,76 @@ fn request_action(
 }
 
 fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &ReadyPayload) {
+    const HEADER: usize = 0;
+    const BODY: usize = 1;
+    const PROMPT: usize = 2;
+    const FOOTER: usize = 3;
+
     let theme = current();
     let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_WIDE);
-    let prompt_height = match &state.mode {
-        Mode::Install(_) => 3,
-        Mode::Confirm(_) => 2,
-        Mode::Browse => 1,
-    };
-    let [header, catalog, details, prompt, footer] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Percentage(30),
-        Constraint::Min(5),
-        Constraint::Length(prompt_height),
-        Constraint::Length(1),
-    ])
-    .areas(area);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let header_lines = vec![
+        brand_header("extensions"), // rules-allow: the screen title, not a middleware branch
+        Line::styled(
+            format!("  {}", terminal_text(&gateway.machine_name)),
+            theme.style(Role::Muted),
+        ),
+    ];
+    let prompt_content = prompt_content(state);
+    let prompt_len = prompt_content.as_ref().map_or(0, |(text, _)| {
+        let count = Paragraph::new(text.as_str())
+            .wrap(Wrap { trim: false })
+            .line_count(area.width.max(1));
+        u16::try_from(count).unwrap_or(u16::MAX)
+    });
+    let header_len = layout::line_count(&header_lines);
+    let browsing = matches!(state.mode, Mode::Browse);
+    let footer_len = u16::from(browsing);
 
-    frame.render_widget(
-        Paragraph::new(vec![
-            brand_header("extensions"), // rules-allow: the screen title, not a middleware branch
-            Line::styled(
-                format!("  {}", terminal_text(&gateway.machine_name)),
-                theme.style(Role::Muted),
-            ),
-        ]),
-        header,
-    );
-    render_catalog(frame, catalog, state, gateway);
-    render_details(frame, details, state, gateway);
-    render_prompt(frame, prompt, state);
-    if matches!(state.mode, Mode::Browse) {
+    let mut budget = VerticalBudget::<4>::new(area.height);
+    if !browsing {
+        budget.grant(PROMPT, prompt_len);
+    }
+    budget.grant(BODY, 1);
+    budget.grant(HEADER, header_len.min(1));
+    if browsing {
+        budget.grant(PROMPT, prompt_len);
+    }
+    budget.grant(FOOTER, footer_len);
+    budget.grant(BODY, layout::panel_min_height().saturating_sub(1));
+    budget.grant(HEADER, header_len.saturating_sub(1));
+    budget.fill(BODY);
+    let [header, body, prompt, footer] = budget.split(area);
+
+    if !header.is_empty() {
+        frame.render_widget(Paragraph::new(header_lines), header);
+    }
+    if !body.is_empty() {
+        let [catalog, details] =
+            Layout::vertical([Constraint::Percentage(35), Constraint::Min(0)]).areas(body);
+        let frame_block = Block::bordered();
+        let split_fits =
+            frame_block.inner(catalog).height >= 1 && frame_block.inner(details).height >= 1;
+        if split_fits {
+            render_catalog(frame, catalog, state, gateway);
+            render_details(frame, details, state, gateway);
+        } else {
+            render_catalog(frame, body, state, gateway);
+        }
+    }
+    if !prompt.is_empty()
+        && let Some((text, role)) = prompt_content
+    {
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(theme.style(role))
+                .wrap(Wrap { trim: false }),
+            prompt,
+        );
+    }
+    if !footer.is_empty() && browsing {
         frame.render_widget(
             Paragraph::new(key_legend_compact(&[
                 ("↑↓", "select"),
@@ -517,9 +559,10 @@ fn render_catalog(
     gateway: &ReadyPayload,
 ) {
     let theme = current();
-    let block = panel(
+    let block = adaptive_panel(
         format!("Installed ({})", gateway.agent_catalog.extensions.len()),
         matches!(state.mode, Mode::Browse),
+        area,
     );
     if gateway.agent_catalog.extensions.is_empty() {
         frame.render_widget(
@@ -693,40 +736,37 @@ fn manifest_text(value: &str) -> String {
     terminal_text(&value.escape_debug().to_string())
 }
 
-fn render_prompt(frame: &mut ratatui::Frame<'_>, area: Rect, state: &ExtensionsState) {
-    let theme = current();
-    let (text, role) = if let Some(pending) = &state.pending {
-        (format!("◉ {} in progress…", pending.label), Role::Info)
-    } else {
-        match &state.mode {
-            Mode::Install(source) => (
-                format!(
-                    "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {}▏ · Enter install · Esc cancel",
-                    terminal_text(source)
-                ),
-                Role::Text,
+fn prompt_content(state: &ExtensionsState) -> Option<(String, Role)> {
+    if let Some(pending) = &state.pending {
+        return Some((format!("◉ {} in progress…", pending.label), Role::Info));
+    }
+    match &state.mode {
+        Mode::Install(source) => Some((
+            format!(
+                "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {}▏ · Enter install · Esc cancel",
+                terminal_text(source)
             ),
-            Mode::Confirm(Confirmation::Uninstall { name, .. }) => (
-                format!(
-                    "Uninstall {}?\nWorkspace .mobius/extensions data is retained. y/N",
-                    terminal_text(name)
-                ),
-                Role::Warning,
+            Role::Text,
+        )),
+        Mode::Confirm(Confirmation::Uninstall { name, .. }) => Some((
+            format!(
+                "Uninstall {}?\nWorkspace .mobius/extensions data is retained. y/N",
+                terminal_text(name)
             ),
-            Mode::Confirm(Confirmation::Trust { name, .. }) => (
-                format!(
-                    "Trust the hooks shown above for {}? y/N\n↑↓/PgUp/PgDn review all commands",
-                    terminal_text(name)
-                ),
-                Role::Warning,
+            Role::Warning,
+        )),
+        Mode::Confirm(Confirmation::Trust { name, .. }) => Some((
+            format!(
+                "Trust the hooks shown above for {}? y/N\n↑↓/PgUp/PgDn review all commands",
+                terminal_text(name)
             ),
-            Mode::Browse => state.notice.as_ref().map_or_else(
-                || (String::new(), Role::Muted),
-                |notice| (terminal_text(&notice.text), notice.role),
-            ),
-        }
-    };
-    frame.render_widget(Paragraph::new(text).style(theme.style(role)), area);
+            Role::Warning,
+        )),
+        Mode::Browse => state
+            .notice
+            .as_ref()
+            .map(|notice| (terminal_text(&notice.text), notice.role)),
+    }
 }
 
 #[cfg(test)]

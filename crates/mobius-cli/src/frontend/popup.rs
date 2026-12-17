@@ -7,6 +7,9 @@ use ratatui::widgets::{Block, Clear};
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, border: Block<'_>) -> Rect {
     frame.render_widget(Clear, area);
     let inner = border.inner(area);
+    if inner.is_empty() {
+        return area;
+    }
     frame.render_widget(border, area);
     inner
 }

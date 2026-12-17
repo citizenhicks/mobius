@@ -13,11 +13,15 @@ use ratatui::widgets::{Block, HighlightSpacing, List, ListState, Paragraph, Wrap
 use super::state::{
     ActionInput, CapabilityOverlay, DashboardFocus, DashboardState, ordered_sessions,
 };
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal::terminal_text;
 use crate::frontend::theme::{
-    CHEVRON_PREFIX, LOGO_LINE, POPUP_WIDTH_PCT, Role, STATUS_ACTIVE, STATUS_IDLE, current,
-    key_legend_compact, panel, selectable_list, selectable_list_focused,
+    CHEVRON_PREFIX, LOGO_LINE, POPUP_WIDTH_PCT, Role, STATUS_ACTIVE, STATUS_IDLE, adaptive_panel,
+    current, key_legend_compact, panel, selectable_list, selectable_list_focused,
 };
+
+const DEVICES_EMPTY_LABEL: &str = "No paired devices";
+const USAGE_SAMPLE_ROW: &str = " Today      0 tokens";
 
 pub(super) struct DashboardAreas {
     pub(super) header: Rect,
@@ -35,47 +39,61 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &mut DashboardState)
         Block::default().style(theme.style(Role::Canvas)),
         frame.area(),
     );
-    let areas = dashboard_areas(frame.area());
-    render_header(frame, areas.header, state);
-    render_devices(frame, areas.devices, state);
-    render_chats(frame, areas.chats, state);
-    render_providers(frame, areas.providers, state);
-    render_bots(frame, areas.bots, state);
-    render_usage(frame, areas.usage, state.profile.as_ref());
-    if let Some((_, label)) = &state.pending_unpair {
-        frame.render_widget(
-            Paragraph::new(format!(
-                " Unpair {}? · y confirm · n cancel ",
-                terminal_text(label)
-            ))
-            .style(theme.style(Role::Warning)),
-            areas.footer,
-        );
-    } else if let Some(error) = &state.error {
-        frame.render_widget(
-            Paragraph::new(terminal_text(error)).style(theme.style(Role::Error)),
-            areas.footer,
-        );
-    } else if state.pending_open.is_some() {
-        frame.render_widget(
-            Paragraph::new(" opening chat capabilities… ").style(theme.style(Role::Muted)),
-            areas.footer,
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(key_legend_compact(&[
-                ("tab", "devices/chats/Bots"),
-                ("↑↓", "scroll"),
-                ("enter", "open"),
-                ("u", "unpair"),
-                ("p", "provider"),
-                ("n", "new chats"),
-                ("i", "dictation"),
-                ("r", "refresh"),
-                ("q", "quit"),
-            ])),
-            areas.footer,
-        );
+    let areas = dashboard_areas(frame.area(), state.focus);
+    if !areas.header.is_empty() {
+        render_header(frame, areas.header, state);
+    }
+    if !areas.devices.is_empty() {
+        render_devices(frame, areas.devices, state);
+    }
+    if !areas.chats.is_empty() {
+        render_chats(frame, areas.chats, state);
+    }
+    if !areas.providers.is_empty() {
+        render_providers(frame, areas.providers, state);
+    }
+    if !areas.bots.is_empty() {
+        render_bots(frame, areas.bots, state);
+    }
+    if !areas.usage.is_empty() {
+        render_usage(frame, areas.usage, state.profile.as_ref());
+    }
+    if !areas.footer.is_empty() {
+        if let Some((_, label)) = &state.pending_unpair {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    " Unpair {}? · y confirm · n cancel ",
+                    terminal_text(label)
+                ))
+                .style(theme.style(Role::Warning)),
+                areas.footer,
+            );
+        } else if let Some(error) = &state.error {
+            frame.render_widget(
+                Paragraph::new(terminal_text(error)).style(theme.style(Role::Error)),
+                areas.footer,
+            );
+        } else if state.pending_open.is_some() {
+            frame.render_widget(
+                Paragraph::new(" opening chat capabilities… ").style(theme.style(Role::Muted)),
+                areas.footer,
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(key_legend_compact(&[
+                    ("tab", "devices/chats/Bots"),
+                    ("↑↓", "scroll"),
+                    ("enter", "open"),
+                    ("u", "unpair"),
+                    ("p", "provider"),
+                    ("n", "new chats"),
+                    ("i", "dictation"),
+                    ("r", "refresh"),
+                    ("q", "quit"),
+                ])),
+                areas.footer,
+            );
+        }
     }
     if let Some(overlay) = state.overlay.as_mut() {
         render_capability_overlay(frame, overlay);
@@ -304,13 +322,29 @@ const fn tone_role(tone: FrontendTone) -> Role {
     }
 }
 
-pub(super) fn dashboard_areas(area: Rect) -> DashboardAreas {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(12),
-        Constraint::Length(2),
-    ])
-    .areas(area);
+pub(super) fn dashboard_areas(area: Rect, focus: DashboardFocus) -> DashboardAreas {
+    const HEADER: usize = 0;
+    const BODY: usize = 1;
+    const FOOTER: usize = 2;
+
+    let min_panel_h = layout::panel_min_height();
+    let mut budget = VerticalBudget::<3>::new(area.height);
+    // 1. Body always receives at least one row; then primary header title and footer legend.
+    budget.grant(BODY, 1);
+    budget.grant(HEADER, 1);
+    budget.grant(FOOTER, 1);
+    // 2. Frame chrome for a single bordered body panel, then second header summary line.
+    budget.grant(BODY, min_panel_h.saturating_sub(1));
+    budget.grant(HEADER, 1);
+    // 3. Reserve minimum vertical room for the 3-stacked right-column panels before spending rows
+    //    on breathing padding under the header and footer.
+    let grid_min_h = min_panel_h.saturating_mul(3);
+    budget.grant(BODY, grid_min_h.saturating_sub(budget.granted(BODY)));
+    budget.grant(HEADER, 1);
+    budget.grant(FOOTER, 1);
+    budget.fill(BODY);
+    let [header, body, footer] = budget.split(area);
+
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
     let [devices, chats] =
@@ -321,6 +355,35 @@ pub(super) fn dashboard_areas(area: Rect) -> DashboardAreas {
         Constraint::Percentage(28),
     ])
     .areas(right);
+    let devices_empty_width = layout::line_width(&Line::from(CHEVRON_PREFIX))
+        .saturating_add(1)
+        .saturating_add(layout::line_width(&Line::from(DEVICES_EMPTY_LABEL)));
+    let min_pane_inner_width =
+        devices_empty_width.max(layout::line_width(&Line::from(USAGE_SAMPLE_ROW)));
+    let panel_frame = Block::bordered();
+    let grid_fits = [devices, chats, providers, bots, usage]
+        .into_iter()
+        .all(|rect| {
+            let inner = panel_frame.inner(rect);
+            inner.height >= 1 && inner.width >= min_pane_inner_width
+        });
+    if !grid_fits {
+        let mut areas = DashboardAreas {
+            header,
+            devices: Rect::default(),
+            chats: Rect::default(),
+            providers: Rect::default(),
+            bots: Rect::default(),
+            usage: Rect::default(),
+            footer,
+        };
+        match focus {
+            DashboardFocus::Devices => areas.devices = body,
+            DashboardFocus::Chats => areas.chats = body,
+            DashboardFocus::Bots => areas.bots = body,
+        }
+        return areas;
+    }
     DashboardAreas {
         header,
         devices,
@@ -378,7 +441,7 @@ pub(super) fn render_devices(
 ) {
     let theme = current();
     let lines = if state.clients.is_empty() {
-        empty("No paired devices")
+        empty(DEVICES_EMPTY_LABEL)
     } else {
         state
             .clients
@@ -412,7 +475,7 @@ pub(super) fn render_devices(
     let focused = state.focus == DashboardFocus::Devices;
     frame.render_stateful_widget(
         selectable_list_focused(lines, focused)
-            .block(panel("Devices", focused))
+            .block(adaptive_panel("Devices", focused, area))
             .scroll_padding(1),
         area,
         &mut state.devices.list,
@@ -458,7 +521,7 @@ pub(super) fn render_chats(frame: &mut ratatui::Frame<'_>, area: Rect, state: &m
     let focused = state.focus == DashboardFocus::Chats;
     frame.render_stateful_widget(
         selectable_list_focused(lines, focused)
-            .block(panel("Chats", focused))
+            .block(adaptive_panel("Chats", focused, area))
             .scroll_padding(1),
         area,
         &mut state.chats.list,
@@ -484,7 +547,7 @@ pub(super) fn render_providers(frame: &mut ratatui::Frame<'_>, area: Rect, state
     };
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel("Providers", false))
+            .block(adaptive_panel("Providers", false, area))
             .wrap(Wrap { trim: true }),
         area,
     );
@@ -511,7 +574,7 @@ pub(super) fn render_bots(frame: &mut ratatui::Frame<'_>, area: Rect, state: &mu
     let focused = state.focus == DashboardFocus::Bots;
     frame.render_stateful_widget(
         selectable_list_focused(lines, focused)
-            .block(panel("Bots", focused))
+            .block(adaptive_panel("Bots", focused, area))
             .scroll_padding(1),
         area,
         &mut state.bots.list,
@@ -562,7 +625,10 @@ pub(super) fn render_usage(
             ]
         },
     );
-    frame.render_widget(Paragraph::new(lines).block(panel("Usage", false)), area);
+    frame.render_widget(
+        Paragraph::new(lines).block(adaptive_panel("Usage", false, area)),
+        area,
+    );
 }
 
 pub(super) fn token_total_for_day(usage: &[DailyUsage], unix_day: u64) -> i64 {

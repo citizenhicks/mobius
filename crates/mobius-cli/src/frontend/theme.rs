@@ -410,6 +410,22 @@ pub(super) fn panel(title: impl Into<String>, focused: bool) -> Block<'static> {
         .style(theme.style(Role::Canvas))
 }
 
+/// Returns [`panel`] when `area` fits at least one interior cell; otherwise drops the border so
+/// the panel's content remains visible on tight viewports.
+pub(super) fn adaptive_panel(
+    title: impl Into<String>,
+    focused: bool,
+    area: Rect,
+) -> Block<'static> {
+    let framed = panel(title, focused);
+    let inner = framed.inner(area);
+    if inner.height >= 1 && inner.width >= 1 {
+        framed
+    } else {
+        Block::default().style(current().style(Role::Canvas))
+    }
+}
+
 /// A list whose selected row wears the canonical Frost highlight bar behind a "› " marker.
 pub(super) fn selectable_list<'a>(
     items: impl IntoIterator<Item = impl Into<ListItem<'a>>>,

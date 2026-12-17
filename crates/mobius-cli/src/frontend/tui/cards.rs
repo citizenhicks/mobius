@@ -13,23 +13,74 @@ use mobius::protocol::{ExecApprovalRequestEvent, FrontendActionListItem};
 const MAX_CARD_WIDTH: u16 = 64;
 const GLOW_COLUMNS: u16 = 10;
 const GLOW_ROWS: u16 = 3;
+/// Top and bottom rim lines emitted by [`push_card`].
+const CARD_RIM_ROWS: usize = 2;
 /// Preview lines an approval card shows for one call before folding the rest.
 const MAX_APPROVAL_PREVIEW_LINES: usize = 8;
 
+const fn take_rows(remaining: &mut usize, cost: usize) -> bool {
+    if *remaining >= cost {
+        *remaining -= cost;
+        true
+    } else {
+        false
+    }
+}
+
+fn can_frame_width(width: u16) -> bool {
+    usize::from(width.min(MAX_CARD_WIDTH))
+        .checked_sub(2)
+        .is_some_and(|inner| inner > usize::from(GLOW_COLUMNS))
+}
+
 /// The front approval request: each call by its tool's own preview, then the choices in a row.
-pub(super) fn push_approval_card(
-    lines: &mut Vec<Line<'static>>,
+/// Allocates rows from `max_height` by priority (call headings & choices first, then reason,
+/// frame rims, hint, previews, and spacer) so headers and numbered choices stay visible on any
+/// viewport height.
+pub(super) fn approval_card_lines(
     state: &TuiState,
     request: &ExecApprovalRequestEvent,
     width: u16,
-) {
+    max_height: u16,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let max_rows = usize::from(max_height);
+    if max_rows == 0 {
+        return lines;
+    }
     let theme = current();
+    let call_count = request.calls.len();
+    let essential_rows = call_count.max(1).saturating_add(1);
+    let mut remaining = max_rows.saturating_sub(essential_rows);
+    let has_reason = !request.reason.is_empty() || state.approvals.len() > 1;
+    let show_reason = has_reason && take_rows(&mut remaining, 1);
+    let framed = can_frame_width(width) && take_rows(&mut remaining, CARD_RIM_ROWS);
+    let show_hint = take_rows(&mut remaining, 1);
+
+    let call_previews: Vec<(String, String)> = request
+        .calls
+        .iter()
+        .map(|call| match call.preview.as_ref() {
+            Some(preview) => (terminal_text(&preview.title), terminal_text(&preview.text)),
+            None => (
+                terminal_text(&call.name),
+                terminal_text(&call.arguments.to_string()),
+            ),
+        })
+        .collect();
+    let per_call_preview = remaining
+        .checked_div(call_count)
+        .unwrap_or(0)
+        .min(MAX_APPROVAL_PREVIEW_LINES);
+    let used_preview: usize = call_previews
+        .iter()
+        .map(|(_, preview)| preview.lines().count().min(per_call_preview))
+        .sum();
+    remaining = remaining.saturating_sub(used_preview);
+    let show_spacer = take_rows(&mut remaining, 1);
+
     let mut body = Vec::new();
-    for (index, call) in request.calls.iter().enumerate() {
-        let (title, preview) = call.preview.as_ref().map_or_else(
-            || (call.name.to_string(), call.arguments.to_string()),
-            |preview| (preview.title.clone(), preview.text.clone()), // rules-allow: the card owns display copies of the preview
-        );
+    for (index, (title, preview)) in call_previews.into_iter().enumerate() {
         let mut heading = Vec::new();
         if index == 0 {
             heading.push(Span::styled(" ALLOW ", theme.chip(Role::Warning)));
@@ -38,29 +89,41 @@ pub(super) fn push_approval_card(
             heading.push(Span::raw("        "));
         }
         heading.push(Span::styled(
-            terminal_text(&title),
+            title,
             theme.style(Role::Text).add_modifier(Modifier::BOLD),
         ));
         body.push(Line::from(heading));
-        let preview = terminal_text(&preview);
-        let mut preview_lines = preview.lines();
-        for line in preview_lines.by_ref().take(MAX_APPROVAL_PREVIEW_LINES) {
-            body.push(Line::styled(line.to_owned(), theme.style(Role::Code)));
-        }
-        let hidden = preview_lines.count();
-        if hidden > 0 {
-            body.push(Line::styled(
-                format!("… +{hidden} lines"),
-                theme.style(Role::Muted),
-            ));
+        if per_call_preview > 0 {
+            let total_lines = preview.lines().count();
+            if total_lines > 0 {
+                let show = if total_lines > per_call_preview {
+                    per_call_preview.saturating_sub(1)
+                } else {
+                    total_lines
+                };
+                for line in preview.lines().take(show) {
+                    body.push(Line::styled(line.to_owned(), theme.style(Role::Code)));
+                }
+                let hidden = total_lines.saturating_sub(show);
+                if hidden > 0 {
+                    body.push(Line::styled(
+                        format!("… +{hidden} lines"),
+                        theme.style(Role::Muted),
+                    ));
+                }
+            }
         }
     }
-    let mut reason = terminal_text(&request.reason);
-    if state.approvals.len() > 1 {
-        reason = format!("{reason} · 1 of {} pending", state.approvals.len());
+    if show_reason {
+        let mut reason = terminal_text(&request.reason);
+        if state.approvals.len() > 1 {
+            reason = format!("{reason} · 1 of {} pending", state.approvals.len());
+        }
+        body.push(Line::styled(reason, theme.style(Role::Muted)));
     }
-    body.push(Line::styled(reason, theme.style(Role::Muted)));
-    body.push(Line::default());
+    if show_spacer {
+        body.push(Line::default());
+    }
     let mut choices = Vec::new();
     for (index, label) in super::input::APPROVAL_CHOICES.iter().enumerate() {
         if index > 0 {
@@ -85,21 +148,56 @@ pub(super) fn push_approval_card(
         }
     }
     body.push(Line::from(choices));
-    push_card(lines, body, Role::Warning, width);
-    lines.push(Line::styled(
-        "  ←→ choose · Enter confirm · 1-4 pick · or type why not",
-        theme.style(Role::Muted),
-    ));
+    let body_budget = max_rows
+        .saturating_sub(if framed { CARD_RIM_ROWS } else { 0 })
+        .saturating_sub(usize::from(show_hint));
+    if body.len() > body_budget {
+        let last = body.pop();
+        if body_budget >= 2 {
+            body.truncate(body_budget - 1);
+        } else {
+            body.clear();
+        }
+        if let Some(choices_line) = last {
+            body.push(choices_line);
+        }
+    }
+    if framed {
+        push_card(&mut lines, body, Role::Warning, width);
+    } else {
+        let fit_width = usize::from(width.min(MAX_CARD_WIDTH));
+        lines.extend(body.into_iter().map(|line| fit(line, fit_width)));
+    }
+    if show_hint && lines.len() < max_rows {
+        lines.push(fit(
+            Line::styled(
+                "  ←→ choose · Enter confirm · 1-4 pick · or type why not",
+                theme.style(Role::Muted),
+            ),
+            usize::from(width),
+        ));
+    }
+    lines.truncate(max_rows);
+    lines
 }
 
 /// An open capability question with its choices numbered for a single key press.
-pub(super) fn push_question_card(
-    lines: &mut Vec<Line<'static>>,
+pub(super) fn question_card_lines(
     state: &TuiState,
     question: &FrontendActionListItem,
     width: u16,
-) {
+    max_height: u16,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let max_rows = usize::from(max_height);
+    if max_rows == 0 {
+        return lines;
+    }
     let theme = current();
+    let essential_rows = max_rows.min(2);
+    let mut remaining = max_rows.saturating_sub(essential_rows);
+    let framed = can_frame_width(width) && take_rows(&mut remaining, CARD_RIM_ROWS);
+    let show_hint = take_rows(&mut remaining, 1);
     let mut body = vec![Line::from(vec![
         Span::styled(" ASK ", theme.chip(Role::Accent)),
         Span::raw(" "),
@@ -122,19 +220,33 @@ pub(super) fn push_question_card(
             theme.style(Role::Text),
         ));
     }
-    body.push(Line::from(choices));
-    push_card(lines, body, Role::Accent, width);
-    lines.push(if state.question_answer.is_some() {
-        Line::styled(
-            "  type your answer and press Enter · Esc cancels",
-            theme.style(Role::Warning),
-        )
+    if max_rows == 1 {
+        body = vec![Line::from(choices)];
     } else {
-        Line::styled(
-            "  press a number to answer, or keep chatting",
-            theme.style(Role::Muted),
-        )
-    });
+        body.push(Line::from(choices));
+    }
+    if framed {
+        push_card(&mut lines, body, Role::Accent, width);
+    } else {
+        let fit_width = usize::from(width.min(MAX_CARD_WIDTH));
+        lines.extend(body.into_iter().map(|line| fit(line, fit_width)));
+    }
+    if show_hint && lines.len() < max_rows {
+        let hint = if state.question_answer.is_some() {
+            Line::styled(
+                "  type your answer and press Enter · Esc cancels",
+                theme.style(Role::Warning),
+            )
+        } else {
+            Line::styled(
+                "  press a number to answer, or keep chatting",
+                theme.style(Role::Muted),
+            )
+        };
+        lines.push(fit(hint, usize::from(width)));
+    }
+    lines.truncate(max_rows);
+    lines
 }
 
 /// Frames `body` on a dotted rail of `role` colour, between top and bottom rims that fade out to
@@ -149,7 +261,7 @@ fn push_card(lines: &mut Vec<Line<'static>>, body: Vec<Line<'static>>, role: Rol
         .checked_sub(2)
         .filter(|inner| *inner > usize::from(GLOW_COLUMNS))
     else {
-        lines.extend(body);
+        lines.extend(body.into_iter().map(|line| fit(line, usize::from(width))));
         return;
     };
     let glow_width = usize::from(GLOW_COLUMNS);

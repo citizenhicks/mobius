@@ -497,3 +497,32 @@ fn bot_model_enter_activates_selected_row_and_space_guards_escape() {
     assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Continue);
     assert_eq!(state.handle_key(key(KeyCode::Esc)), Flow::Cancel);
 }
+
+#[test]
+fn setup_pins_header_and_footer_when_scrolling_on_short_terminals() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut state = state(SetupMode::Bot, "kimi", true);
+    state.page = Page::Agent;
+    for _ in 0..8 {
+        state.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("terminal");
+    terminal
+        .draw(|frame| super::view::render(frame, &state))
+        .expect("draw short setup");
+    let buffer = terminal.backend().buffer();
+    let top_row: String = (0..60).map(|x| buffer[(x, 0)].symbol()).collect();
+    let bottom_row: String = (0..60).map(|x| buffer[(x, 9)].symbol()).collect();
+    let screen = terminal.backend().to_string();
+    assert!(
+        top_row.contains("Bot setup"),
+        "setup header scrolled off top:\n{screen}"
+    );
+    assert!(
+        bottom_row.contains("↑↓ move") && bottom_row.contains("enter open/apply"),
+        "setup footer pushed off bottom:\n{screen}"
+    );
+}

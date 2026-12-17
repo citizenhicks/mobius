@@ -13,7 +13,7 @@ mod highlight;
 mod input;
 mod links;
 pub(in crate::frontend) mod markdown;
-mod motion;
+pub(super) mod motion;
 mod reader;
 mod references;
 pub(super) mod runtime;
@@ -418,6 +418,12 @@ fn is_transient_tail(item: &FrontendWidget) -> bool {
     item.slot == FrontendSlot::TranscriptTail && item.action.is_none()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastTurnOutcome {
+    Done,
+    Interrupted,
+}
+
 #[derive(Default)]
 struct TuiState {
     reader: reader::Reader,
@@ -450,6 +456,7 @@ struct TuiState {
     active_turns: Vec<Arc<str>>,
     active_message_delivery: Option<ActiveMessageDelivery>,
     turn_started_at: Option<Instant>,
+    turn_outcome: Option<LastTurnOutcome>,
     usage: UsageStatus,
     context_limit: Option<i64>,
     cwd: String,
@@ -623,6 +630,45 @@ impl TuiState {
             self.active_turns.push(turn_id);
         }
         self.turn_started_at.get_or_insert_with(Instant::now);
+        self.turn_outcome = None;
+    }
+
+    fn clear_turn_outcome(&mut self) -> bool {
+        self.turn_outcome.take().is_some()
+    }
+
+    fn tab_status(&self) -> crate::frontend::terminal_status::TabStatus<'_> {
+        use crate::frontend::terminal_status::{AttentionKind, TabStatus};
+        if let Some(request) = self.approval() {
+            let message = request
+                .calls
+                .first()
+                .and_then(|call| call.preview.as_ref())
+                .map(|preview| preview.title.as_str())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(request.reason.as_str());
+            return TabStatus::Attention {
+                kind: AttentionKind::Permission,
+                message,
+            };
+        }
+        if let Some(question) = self.inline_question() {
+            return TabStatus::Attention {
+                kind: AttentionKind::Question,
+                message: &question.text,
+            };
+        }
+        if self.disconnected {
+            return TabStatus::Interrupted;
+        }
+        if self.is_working() {
+            return TabStatus::Working;
+        }
+        match self.turn_outcome {
+            Some(LastTurnOutcome::Interrupted) => TabStatus::Interrupted,
+            Some(LastTurnOutcome::Done) => TabStatus::Done,
+            None => TabStatus::Idle,
+        }
     }
 
     fn approval(&self) -> Option<&ExecApprovalRequestEvent> {

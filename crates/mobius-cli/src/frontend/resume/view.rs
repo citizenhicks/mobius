@@ -9,6 +9,7 @@ use super::state::{
     Density, PreviewEntry, PreviewRole, ResumeFocus, ResumeState, ScopeFilter, SortOrder,
     StatusFilter, bot_handle, session_status_summary,
 };
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal::{
     now_unix_secs, relative_time, session_needs_you, session_title, shorten_home, terminal_line,
     truncate_width,
@@ -31,19 +32,53 @@ pub(super) fn render_at(
     gateway: &ReadyPayload,
     now_secs: i64,
 ) {
+    const TITLE: usize = 0;
+    const SPACER_1: usize = 1;
+    const CONTROLS: usize = 2;
+    const SPACER_2: usize = 3;
+    const SEARCH: usize = 4;
+    const SPACER_3: usize = 5;
+    const BODY: usize = 6;
+    const DIVIDER: usize = 7;
+    const FOOTER: usize = 8;
+
     let theme = current();
     let area = frame.area();
     frame.render_widget(Block::default().style(theme.style(Role::Canvas)), area);
-    if area.width < 12 || area.height < 8 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     let filtered = state.filtered_indices(gateway);
-    let inner = Rect::new(
-        area.x.saturating_add(1),
-        area.y,
-        area.width.saturating_sub(2),
-        area.height,
-    );
+    let title_line = page_title("Resume a previous session");
+    let inner = layout::horizontal_inset(area, 1, layout::line_width(&title_line));
+    let footer_lines = footer_lines(state);
+    let footer_len = layout::line_count(&footer_lines);
+    let row_height = u16::try_from(state.density.rows_per_item()).unwrap_or(1);
+
+    let mut budget = VerticalBudget::<9>::new(inner.height);
+    // 1. Core interactive search bar and at least one session row.
+    budget.grant(SEARCH, 1);
+    budget.grant(BODY, 1);
+    // 2. Active delete confirmation lives in the divider row; keep it visible before chrome.
+    if state.confirm_delete.is_some() {
+        budget.grant(DIVIDER, 1);
+    }
+    // 3. Primary chrome rows.
+    budget.grant(TITLE, 1);
+    budget.grant(FOOTER, footer_len.min(1));
+    budget.grant(CONTROLS, 1);
+    if state.confirm_delete.is_none() {
+        budget.grant(DIVIDER, 1);
+    }
+    // 4. Give the list room for multiple session items before expanding secondary footer/spacers.
+    budget.grant(BODY, row_height.saturating_mul(2).saturating_sub(1));
+    budget.grant(FOOTER, footer_len.saturating_sub(1));
+    if budget.remaining() >= 3 {
+        budget.grant(SPACER_1, 1);
+        budget.grant(SPACER_2, 1);
+        budget.grant(SPACER_3, 1);
+    }
+    budget.fill(BODY);
     let [
         title_area,
         _,
@@ -54,49 +89,43 @@ pub(super) fn render_at(
         body_area,
         divider_area,
         footer_area,
-    ] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(2),
-    ])
-    .areas(inner);
+    ] = budget.split(inner);
 
-    render_header(frame, title_area);
-    render_controls(frame, controls_area, state);
-    render_search(frame, search_area, state);
-
-    let show_preview = state.preview_open && body_area.width >= PREVIEW_MIN_SPLIT_WIDTH;
-    if show_preview {
-        let list_width = body_area.width * 54 / 100;
-        let preview_width = body_area.width.saturating_sub(list_width + 1);
-        let [list_area, sep_area, preview_area] = Layout::horizontal([
-            Constraint::Length(list_width),
-            Constraint::Length(1),
-            Constraint::Length(preview_width),
-        ])
-        .areas(body_area);
-        render_list(frame, list_area, state, gateway, &filtered, now_secs);
-        render_vertical_rule(frame, sep_area);
-        render_preview(frame, preview_area, state, gateway, &filtered, now_secs);
-    } else {
-        render_list(frame, body_area, state, gateway, &filtered, now_secs);
+    if !title_area.is_empty() {
+        frame.render_widget(Paragraph::new(title_line), title_area);
+    }
+    if !controls_area.is_empty() {
+        render_controls(frame, controls_area, state);
+    }
+    if !search_area.is_empty() {
+        render_search(frame, search_area, state);
     }
 
-    render_divider(frame, divider_area, state, gateway, &filtered);
-    render_footer(frame, footer_area, state);
-}
+    if !body_area.is_empty() {
+        let show_preview = state.preview_open && body_area.width >= PREVIEW_MIN_SPLIT_WIDTH;
+        if show_preview {
+            let list_width = body_area.width * 54 / 100;
+            let preview_width = body_area.width.saturating_sub(list_width + 1);
+            let [list_area, sep_area, preview_area] = Layout::horizontal([
+                Constraint::Length(list_width),
+                Constraint::Length(1),
+                Constraint::Length(preview_width),
+            ])
+            .areas(body_area);
+            render_list(frame, list_area, state, gateway, &filtered, now_secs);
+            render_vertical_rule(frame, sep_area);
+            render_preview(frame, preview_area, state, gateway, &filtered, now_secs);
+        } else {
+            render_list(frame, body_area, state, gateway, &filtered, now_secs);
+        }
+    }
 
-fn render_header(frame: &mut Frame<'_>, area: Rect) {
-    frame.render_widget(
-        Paragraph::new(page_title("Resume a previous session")),
-        area,
-    );
+    if !divider_area.is_empty() {
+        render_divider(frame, divider_area, state, gateway, &filtered);
+    }
+    if !footer_area.is_empty() {
+        frame.render_widget(Paragraph::new(footer_lines), footer_area);
+    }
 }
 
 fn render_controls(frame: &mut Frame<'_>, area: Rect, state: &ResumeState) {
@@ -543,7 +572,7 @@ fn render_divider(
     );
 }
 
-fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &ResumeState) {
+fn footer_lines(state: &ResumeState) -> Vec<Line<'static>> {
     let density_label = match state.density {
         Density::Compact => "comfy",
         Density::Comfy => "compact",
@@ -568,5 +597,5 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &ResumeState) {
         ("↑/↓", "browse"),
         ("PgUp/PgDn", "page"),
     ]);
-    frame.render_widget(Paragraph::new(vec![row1, row2]), area);
+    vec![row1, row2]
 }

@@ -17,6 +17,7 @@ mod fixtures;
 mod gateway;
 mod gateway_actions;
 mod headless;
+mod layout;
 mod popup;
 mod reinitialize;
 mod response;
@@ -25,6 +26,7 @@ pub(crate) use response::request;
 pub use response::{await_response, wait_ready};
 mod setup;
 mod terminal;
+mod terminal_status;
 mod theme;
 mod tui;
 
