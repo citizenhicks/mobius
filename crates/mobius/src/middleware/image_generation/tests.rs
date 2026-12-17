@@ -197,7 +197,7 @@ async fn generates_one_artifact_and_replaces_its_pending_transcript_block() {
     assert_eq!(
         result
             .usage
-            .as_ref()
+            .first()
             .map(|reported| (&*reported.route, reported.usage.total_tokens)),
         Some(("openai::gpt-image-2.5-sunburst", 1))
     );

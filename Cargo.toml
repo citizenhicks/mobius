@@ -56,6 +56,8 @@ gpui = { package = "gpui-fast", version = "=0.1.22" }
 mobius = { version = "=0.18.9", path = "crates/mobius" }
 mobius-client = { path = "crates/mobius-client" }
 mobius-gateway = { version = "=0.18.9", path = "crates/mobius-gateway" }
+monty = "1.7.0"
+monty-types = "1.7.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }

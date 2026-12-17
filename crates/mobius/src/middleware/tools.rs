@@ -55,11 +55,14 @@ mod text {
     crate::embedded_config! { pub(super) static DEFINITION: Definition = include_str!("tools.toml") => super::limit_search; }
 }
 pub(super) mod arguments;
+mod code_mode;
 mod coding;
 mod commands;
 mod patch;
 pub(crate) mod progress;
 mod repeats;
+use code_mode::CodeModeScope;
+pub use code_mode::EXECUTE_CODE_NAME;
 use repeats::RepeatDecision;
 
 use coding::{ApplyPatch, ReadFile};
@@ -100,6 +103,47 @@ pub enum ApprovalRequirement {
     Never,
     /// Selects the always case.
     Always,
+}
+
+/// How registered workspace tools are exposed to the model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolMode {
+    /// Expose each tool directly as an individual model tool schema.
+    #[default]
+    Direct,
+    /// Expose a single `execute_code` tool running Python in-process with access to available tools.
+    Code,
+}
+
+impl ToolMode {
+    /// Returns the stable configuration value for this tool-calling mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Code => "code",
+        }
+    }
+}
+
+impl std::fmt::Display for ToolMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ToolMode {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "direct" => Ok(Self::Direct),
+            "code" => Ok(Self::Code),
+            other => Err(Error::Invalid(format!(
+                "unsupported tool mode `{other}`; expected `direct` or `code`"
+            ))),
+        }
+    }
 }
 
 /// Whether a tool is initially visible to the model.
@@ -272,6 +316,15 @@ pub trait Tool: Send + Sync {
         ApprovalRequirement::Never
     }
 
+    /// Declares whether a specific call requires sandbox mutation approval.
+    ///
+    /// Tools whose approval depends on arguments should return [`ApprovalRequirement::Always`]
+    /// from [`Self::approval`] as the conservative default and override this method to return
+    /// [`ApprovalRequirement::Never`] for safe calls.
+    fn approval_for(&self, _arguments: &Value) -> ApprovalRequirement {
+        self.approval()
+    }
+
     /// Allows accepted model input to cancel this tool while it is waiting.
     fn cancel_on_input(&self) -> bool {
         false
@@ -280,6 +333,11 @@ pub trait Tool: Send + Sync {
     /// Declares that calls only inspect state and never act on the user's behalf.
     fn read_only(&self) -> bool {
         false
+    }
+
+    /// Declares whether a specific call only inspects state and never acts on the user's behalf.
+    fn read_only_for(&self, _arguments: &Value) -> bool {
+        self.read_only()
     }
 
     /// Declares that calls check on outside work, so identical results are expected.
@@ -361,6 +419,7 @@ impl Ord for RegisteredTool {
 enum RegisteredHandler {
     Tool(Arc<dyn Tool>),
     Search,
+    CodeMode,
 }
 
 /// The validated tool registry built during agent creation.
@@ -374,6 +433,7 @@ pub struct Catalog {
     deferred_search: Option<SearchEngine<usize>>,
     revision: String,
     finalized: bool,
+    tool_mode: ToolMode,
     repeats: Arc<repeats::RepeatGuard>,
     /// Where running tools publish transient progress for this agent's frontends.
     frontend: Option<super::FrontendEventSink>,
@@ -520,9 +580,10 @@ impl Catalog {
         }
         let definition = Arc::clone(tool.definition());
         definition.validate()?;
-        if definition.name == TOOLS_SEARCH_NAME {
+        if definition.name == TOOLS_SEARCH_NAME || definition.name == EXECUTE_CODE_NAME {
             return Err(Error::Internal(format!(
-                "tool name `{TOOLS_SEARCH_NAME}` is reserved"
+                "tool name `{}` is reserved",
+                definition.name
             )));
         }
         let entry = RegisteredTool {
@@ -553,6 +614,25 @@ impl Catalog {
             read_only: true,
             polls: false,
             handler: RegisteredHandler::Search,
+        })
+    }
+
+    fn register_code_mode(&mut self) -> Result<()> {
+        if self.finalized {
+            return Err(Error::Internal("tool catalog is already finalized".into()));
+        }
+        let definition = code_mode::definition();
+        definition.validate()?;
+        self.tool_mode = ToolMode::Code;
+        self.insert(RegisteredTool {
+            definition,
+            exposure: ToolExposure::Direct,
+            execution_mode: ExecutionMode::Exclusive,
+            approval: ApprovalRequirement::Never,
+            cancel_on_input: false,
+            read_only: false,
+            polls: false,
+            handler: RegisteredHandler::CodeMode,
         })
     }
 
@@ -605,7 +685,9 @@ impl Catalog {
         let mut direct = Vec::new();
         let mut deferred = Vec::new();
         for tool in &self.tools {
-            if let Ok(len) = crate::serialized_len(&tool.definition) {
+            if !(self.tool_mode == ToolMode::Code && tool.definition.name == EXECUTE_CODE_NAME)
+                && let Ok(len) = crate::serialized_len(&tool.definition)
+            {
                 schema_bytes.insert(tool.definition.name.clone(), len); // rules-allow: cached schema length map keys by tool name
             }
             registered.push(Arc::clone(&tool.definition));
@@ -699,7 +781,28 @@ impl Catalog {
             available.to_mut().remove(TOOLS_SEARCH_NAME);
         }
         let materialized = loaded_tools(input, self.revision()?, &searchable)?;
-        let direct = available_definitions(&self.direct_definitions, &available);
+        let (direct, deferred) =
+            if self.tool_mode == ToolMode::Code && available.contains(EXECUTE_CODE_NAME) {
+                let callable = self.tools.iter().filter_map(|tool| {
+                    let name = tool.definition.name.as_str();
+                    if name == EXECUTE_CODE_NAME {
+                        return None;
+                    }
+                    let visible = match tool.exposure {
+                        ToolExposure::Direct => available.contains(name),
+                        ToolExposure::Deferred => materialized.contains(name),
+                        ToolExposure::Hidden => false,
+                    };
+                    visible.then_some(tool.definition.as_ref())
+                });
+                let projected = code_mode::project_definition(callable, !searchable.is_empty());
+                (Arc::from([projected]), Arc::from([]))
+            } else {
+                (
+                    available_definitions(&self.direct_definitions, &available),
+                    deferred,
+                )
+            };
         Ok(PreparedToolSet {
             direct,
             deferred,
@@ -718,7 +821,21 @@ impl Catalog {
         tools: &PreparedToolSet<'_>,
     ) -> Result<ToolBinding> {
         tools.require_available(&call.name)?;
-        self.binding(call, &tools.materialized, &tools.searchable)
+        if self.tool_mode == ToolMode::Code
+            && tools.available.contains(EXECUTE_CODE_NAME)
+            && call.name.as_ref() != EXECUTE_CODE_NAME
+        {
+            return Err(Error::Tool(format!(
+                "tool mode is `code`; call `{}` inside `{EXECUTE_CODE_NAME}`",
+                call.name
+            )));
+        }
+        self.binding_with_available(
+            call,
+            &tools.materialized,
+            &tools.searchable,
+            Some(&tools.available),
+        )
     }
 
     /// Binds each call with `bind`, splitting callable calls from rejected results.
@@ -810,24 +927,58 @@ impl Catalog {
         searchable: &BTreeSet<String>,
     ) -> Result<BoundToolCall> {
         Ok(self
-            .binding(&mut call, materialized, searchable)?
+            .binding_with_available(&mut call, materialized, searchable, None)?
             .bind(call))
     }
 
-    fn binding(
+    fn binding_with_available(
         &self,
         call: &mut ToolCall,
         materialized: &BTreeSet<String>,
         searchable: &BTreeSet<String>,
+        available: Option<&BTreeSet<String>>,
     ) -> Result<ToolBinding> {
         let tool = self.validate_call(call, materialized, searchable)?;
         let repaired = arguments::normalize(&mut call.arguments, &tool.definition.parameters)
             .map_err(|error| Error::Tool(format!("tool `{}` arguments: {error}", call.name)))?;
-        Ok(ToolBinding {
-            repaired,
-            search_scope: matches!(&tool.handler, RegisteredHandler::Search)
-                .then(|| searchable.clone()), // rules-allow: the bound search call owns its scope
-        })
+        let scope = match &tool.handler {
+            RegisteredHandler::Tool(_) => BindingScope::None,
+            RegisteredHandler::Search => BindingScope::Search(
+                searchable
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect(),
+            ),
+            RegisteredHandler::CodeMode => {
+                let mut available_names: BTreeSet<String> = match available {
+                    Some(names) => names
+                        .iter()
+                        .filter(|name| name.as_str() != EXECUTE_CODE_NAME)
+                        .map(|name| name.as_str().to_owned())
+                        .collect(),
+                    None => self
+                        .exposed_names()
+                        .into_iter()
+                        .filter(|name| name != EXECUTE_CODE_NAME)
+                        .collect(),
+                };
+                if searchable.is_empty() {
+                    available_names.remove(TOOLS_SEARCH_NAME);
+                }
+                BindingScope::CodeMode(CodeModeScope {
+                    available: available_names,
+                    searchable: searchable
+                        .iter()
+                        .map(|name| name.as_str().to_owned())
+                        .collect(),
+                    materialized: materialized
+                        .iter()
+                        .map(|name| name.as_str().to_owned())
+                        .collect(),
+                })
+            }
+        };
+        Ok(ToolBinding { repaired, scope })
     }
 
     fn validate_call(
@@ -886,10 +1037,38 @@ impl Catalog {
             .is_some_and(|tool| tool.approval == ApprovalRequirement::Always)
     }
 
+    /// Returns whether a specific tool call requires approval.
+    #[must_use]
+    pub fn call_requires_approval(&self, call: &ToolCall) -> bool {
+        let Some(tool) = self.tools.get(call.name.as_ref()) else {
+            return false;
+        };
+        match &tool.handler {
+            RegisteredHandler::Tool(handler) => {
+                handler.approval_for(&call.arguments) == ApprovalRequirement::Always
+            }
+            RegisteredHandler::Search => false,
+            RegisteredHandler::CodeMode => code_mode::requires_approval(self, &call.arguments),
+        }
+    }
+
     /// Returns whether the named tool declares itself read-only.
     #[must_use]
     pub fn is_read_only(&self, name: &str) -> bool {
         self.get(name).is_some_and(|tool| tool.read_only)
+    }
+
+    /// Returns whether a specific tool call only inspects state.
+    #[must_use]
+    pub fn call_is_read_only(&self, call: &ToolCall) -> bool {
+        let Some(tool) = self.tools.get(call.name.as_ref()) else {
+            return false;
+        };
+        match &tool.handler {
+            RegisteredHandler::Tool(handler) => handler.read_only_for(&call.arguments),
+            RegisteredHandler::Search => true,
+            RegisteredHandler::CodeMode => code_mode::is_read_only(self, &call.arguments),
+        }
     }
 
     fn polls(&self, name: &str) -> bool {
@@ -918,7 +1097,7 @@ impl Catalog {
         let registered = self.get(&call.name);
         let handler = registered.and_then(|tool| match &tool.handler {
             RegisteredHandler::Tool(handler) => Some(handler),
-            RegisteredHandler::Search => None,
+            RegisteredHandler::Search | RegisteredHandler::CodeMode => None,
         });
         let identity = handler.and_then(|handler| handler.hook_identity());
         let name = identity.map_or_else(|| call.name.to_string(), |identity| identity.name.into()); // rules-allow: the hook payload owns the tool name
@@ -953,7 +1132,7 @@ impl Catalog {
     pub(crate) fn rewrite_hook_input(&self, name: &str, input: Value) -> Result<Value> {
         match self.get(name).map(|tool| &tool.handler) {
             Some(RegisteredHandler::Tool(handler)) => handler.rewrite_hook_input(input),
-            Some(RegisteredHandler::Search) | None => Ok(input),
+            Some(RegisteredHandler::Search | RegisteredHandler::CodeMode) | None => Ok(input),
         }
     }
 
@@ -1133,11 +1312,18 @@ fn materialization_effects(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BindingScope {
+    None,
+    Search(BTreeSet<String>),
+    CodeMode(CodeModeScope),
+}
+
 /// A tool call proven callable for one model step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundToolCall {
     call: ToolCall,
-    search_scope: Option<BTreeSet<String>>,
+    scope: BindingScope,
 }
 
 impl BoundToolCall {
@@ -1153,14 +1339,14 @@ impl BoundToolCall {
 pub(crate) struct ToolBinding {
     /// Whether normalization changed the call's arguments.
     pub(crate) repaired: bool,
-    search_scope: Option<BTreeSet<String>>,
+    scope: BindingScope,
 }
 
 impl ToolBinding {
     pub(crate) fn bind(self, call: ToolCall) -> BoundToolCall {
         BoundToolCall {
             call,
-            search_scope: self.search_scope,
+            scope: self.scope,
         }
     }
 }
@@ -1226,7 +1412,7 @@ pub struct ToolResult {
     pub output: crate::protocol::ToolContent,
     /// The is error.
     pub is_error: bool,
-    pub(crate) usage: Option<ReportedToolUsage>,
+    pub(crate) usage: Vec<ReportedToolUsage>,
     pub(crate) handler_executed: bool,
     pub(crate) additional_input: Vec<Value>,
     pub(crate) events: Vec<EventMsg>,
@@ -1256,7 +1442,7 @@ impl ToolResult {
             name,
             output: capped(output, output_limit).into(),
             is_error: true,
-            usage: None,
+            usage: Vec::new(),
             handler_executed,
             additional_input: Vec::new(),
             events: Vec::new(),
@@ -1270,7 +1456,8 @@ impl ToolResult {
 
     fn with_usage(mut self, pending_usage: &ToolUsage) -> Self {
         match pending_usage.take() {
-            Ok(usage) => self.usage = usage,
+            Ok(Some(usage)) => self.usage.push(usage),
+            Ok(None) => {}
             Err(error) => {
                 self.replace(error.to_string());
                 self.is_error = true;
@@ -1370,7 +1557,7 @@ async fn run_call(
     step: &ToolStep<'_>,
 ) -> ToolResult {
     let output_limit = sandbox.output_limit();
-    let BoundToolCall { call, search_scope } = call;
+    let BoundToolCall { call, scope } = call;
     let Some(tool) = catalog.get(&call.name) else {
         return ToolResult::error(&call, format!("unknown tool `{}`", call.name), output_limit);
     };
@@ -1378,8 +1565,8 @@ async fn run_call(
         Ok(revision) => revision,
         Err(error) => return ToolResult::error(&call, error.to_string(), output_limit),
     };
-    let permissions = permissions.for_call(&call.call_id);
-    if tool.approval == ApprovalRequirement::Always && !permissions.allows_mutation() {
+    let call_permissions = permissions.for_call(&call.call_id);
+    if catalog.call_requires_approval(&call) && !call_permissions.allows_mutation() {
         return ToolResult::error(
             &call,
             "tool call is not authorized to mutate state",
@@ -1396,7 +1583,7 @@ async fn run_call(
         RegisteredHandler::Tool(handler) => {
             let context = ToolContext {
                 sandbox: Arc::clone(sandbox),
-                permissions,
+                permissions: call_permissions,
                 turn_id: Arc::clone(step.turn_id),
                 model_step_id: step.model_step_id.map(Arc::clone),
                 model_route: Arc::clone(step.model_route),
@@ -1410,9 +1597,49 @@ async fn run_call(
                 .await
                 .map(DispatchOutput::from)
         }
-        RegisteredHandler::Search => search_scope
-            .ok_or_else(|| Error::Tool("tools_search scope is unavailable".into()))
-            .and_then(|search_scope| tools_search(catalog, &arguments, &search_scope)),
+        RegisteredHandler::Search => match scope {
+            BindingScope::Search(search_scope) => tools_search(catalog, &arguments, &search_scope),
+            BindingScope::None | BindingScope::CodeMode(_) => {
+                Err(Error::Tool("tools_search scope is unavailable".into()))
+            }
+        },
+        RegisteredHandler::CodeMode => {
+            let BindingScope::CodeMode(code_scope) = scope else {
+                return ToolResult::failure(
+                    call_id,
+                    name,
+                    "execute_code scope is unavailable",
+                    true,
+                    output_limit,
+                );
+            };
+            return match Box::pin(code_mode::execute(
+                catalog,
+                &call_id,
+                arguments,
+                code_scope,
+                sandbox,
+                permissions,
+                step,
+            ))
+            .await
+            {
+                Ok(output) => ToolResult {
+                    call_id,
+                    name,
+                    output: cap_content(output.content, output_limit),
+                    is_error: output.is_error,
+                    usage: output.usage,
+                    handler_executed: true,
+                    additional_input: output.additional_input,
+                    events: output.events,
+                    output_limit,
+                },
+                Err(error) => {
+                    ToolResult::failure(call_id, name, &error.to_string(), true, output_limit)
+                }
+            };
+        }
     };
     match result {
         Ok(output) => {
@@ -1427,7 +1654,7 @@ async fn run_call(
                 name,
                 output: cap_content(output.content, output_limit),
                 is_error: output.is_error,
-                usage: None,
+                usage: Vec::new(),
                 handler_executed: true,
                 additional_input: effects.input,
                 events: effects.events,
@@ -1636,13 +1863,17 @@ fn compact_output(output: &str) -> String {
 /// Middleware that contributes an explicit list of tools.
 pub struct Tools {
     tools: Vec<Arc<dyn Tool>>,
+    tool_mode: ToolMode,
     repeat_warning_calls: usize,
     repeat_stop_calls: usize,
 }
 
 impl std::fmt::Debug for Tools {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Tools").finish_non_exhaustive()
+        formatter
+            .debug_struct("Tools")
+            .field("tool_mode", &self.tool_mode)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1653,9 +1884,17 @@ impl Tools {
         let (repeat_warning_calls, repeat_stop_calls) = repeats::RepeatGuard::default_limits();
         Self {
             tools,
+            tool_mode: ToolMode::Direct,
             repeat_warning_calls,
             repeat_stop_calls,
         }
+    }
+
+    /// Selects how registered tools are exposed to the model.
+    #[must_use]
+    pub const fn tool_mode(mut self, mode: ToolMode) -> Self {
+        self.tool_mode = mode;
+        self
     }
 
     /// Sets warning and stop thresholds for repeated executions without observable progress.
@@ -1696,6 +1935,9 @@ impl Tools {
             text::DEFINITION.prompt_safety.as_str(),
             text::DEFINITION.prompt_turns.as_str(),
         ];
+        if self.tool_mode == ToolMode::Code {
+            sections.push(code_mode::prompt_section());
+        }
         sections.extend(self.tools.iter().filter_map(|tool| tool.prompt_section()));
         PromptSection::new(sections.join(" "))
     }
@@ -1714,6 +1956,9 @@ impl Middleware for Tools {
             self.repeat_warning_calls,
             self.repeat_stop_calls,
         ));
+        if self.tool_mode == ToolMode::Code {
+            catalog.register_code_mode()?;
+        }
         catalog.register_search()
     }
 
@@ -1735,6 +1980,7 @@ impl Middleware for Tools {
         self.tools
             .iter()
             .find_map(|tool| tool.render(event))
+            .or_else(|| code_mode::render_event(event))
             .or_else(|| {
                 render_tool_event(
                     event,

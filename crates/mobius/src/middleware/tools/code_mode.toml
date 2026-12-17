@@ -1,0 +1,28 @@
+# Tool schema, prompt, and resource defaults owned by Code Mode.
+max_code_bytes = 64000
+max_feed_duration_ms = 30000
+max_turn_duration_ms = 5000
+max_recursion_depth = 200
+max_suspensions = 256
+prompt_code_mode = "You run in Code Mode. Call workspace tools by writing Python in `execute_code` instead of calling tools directly. Every listed tool is an async function returning a string: use `await tool(...)` sequentially or `await asyncio.gather(tool1(...), tool2(...))` concurrently. Batch independent calls in one script and filter or summarize output in Python (`import json`, `import re`, etc.). Print or leave the final expression as the result. Direct OS, filesystem, and network APIs are disabled in Python; use the provided tools."
+stubs_header = "\n\nAvailable async tool functions (call with `await` or `await asyncio.gather(...)`):\n```python\n"
+stubs_footer = "```"
+deferred_hint = "\nOptional deferred tools exist; call `await tools_search(query=...)` to discover and load them."
+
+[execute_code]
+title = "Python"
+detail = "code"
+
+[execute_code.tool]
+name = "execute_code"
+description = "Run a sandboxed Python script that invokes available workspace tools in-process with `await` or `asyncio.gather`. Use `print(...)` or a final expression to return concise results."
+
+[execute_code.tool.parameters]
+type = "object"
+required = ["code"]
+additionalProperties = false
+
+[execute_code.tool.parameters.properties.code]
+type = "string"
+minLength = 1
+description = "Python source to execute, at most {max_bytes} bytes."

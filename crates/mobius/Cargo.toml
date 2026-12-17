@@ -30,6 +30,8 @@ cap-std = "4"
 chrono.workspace = true
 diffy.workspace = true
 futures-util.workspace = true
+monty.workspace = true
+monty-types.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "rustls-no-provider", "stream"] }
 webpki.workspace = true
 rustls = { workspace = true, features = ["tls12"] }
