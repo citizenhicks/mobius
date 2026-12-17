@@ -10,11 +10,11 @@ cd "$core_dir"
     python3 -c 'import json,sys; m=json.load(sys.stdin); p={p["name"]: p for p in m["packages"]}; app=p["mobius-desktop"]; print(m["target_directory"]); print(app["version"]); print(app["metadata"]["bundle"]["build-number"]); print(p["cef-dll-sys"]["version"].split("+")[1])')
 unset MOBIUS_NIGHTLY_DESKTOP
 bundle_name="möbius"
-bundle_id="app.mobius.desktop"
+bundle_id="app.mobius.desktop.prod"
 if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]; then
     export MOBIUS_NIGHTLY_DESKTOP=1
     bundle_name="möbius Nightly"
-    bundle_id+=".nightly"
+    bundle_id="app.mobius.desktop.nightly"
 elif [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Unsupported desktop version: $version" >&2; exit 1
 fi

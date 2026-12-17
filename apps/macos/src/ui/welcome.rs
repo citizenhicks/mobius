@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::numeric::ToFloat;
-use gpui::PathBuilder;
 use mobius_gateway::wire::BotShape;
 
 /// A scene's frame in the dialog: its 320 by 200 artboard at `SCALE`.
@@ -17,9 +16,6 @@ const RAIL_WIDTH: Pixels = px(184.);
 const LOOP: f64 = 6.;
 /// The finished frame, shown whenever the loop is not running.
 const REST: f32 = 0.85;
-const STROKE: f32 = 1.75;
-const HOT_STROKE: f32 = 2.5;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
     Gateway,
@@ -79,297 +75,6 @@ fn hold(t: f32, start: f32, end: f32) -> f32 {
     motion::eased(start, end, t) * (1. - motion::eased(0.92, 1., t))
 }
 
-/// The part of the polyline `points` between the fractions `from` and `to` of its length.
-fn trimmed(points: &[[f32; 2]], from: f32, to: f32) -> Vec<[f32; 2]> {
-    let length = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2]| (bx - ax).hypot(by - ay);
-    let segments = || points.iter().zip(points.iter().skip(1));
-    let total: f32 = segments().map(|(&a, &b)| length(a, b)).sum();
-    let (from, to) = (from.clamp(0., 1.) * total, to.clamp(0., 1.) * total);
-    let mut out = Vec::new();
-    let mut walked = 0.;
-    for (&a, &b) in segments() {
-        let step = length(a, b);
-        let (start, end) = (from.max(walked), to.min(walked + step));
-        if step > 0. && start < end {
-            let ([ax, ay], [bx, by]) = (a, b);
-            let at = |distance: f32| {
-                let x = (distance - walked) / step;
-                [ax + (bx - ax) * x, ay + (by - ay) * x]
-            };
-            if out.is_empty() {
-                out.push(at(start));
-            }
-            out.push(at(end));
-        }
-        walked += step;
-    }
-    out
-}
-
-/// A cubic Bézier through four control points as a polyline, so a pulse can travel along
-/// part of it.
-fn bezier([[x0, y0], [x1, y1], [x2, y2], [x3, y3]]: [[f32; 2]; 4]) -> Vec<[f32; 2]> {
-    const SEGMENTS: u8 = 24;
-    (0..=SEGMENTS)
-        .map(|n| {
-            let t = f32::from(n) / f32::from(SEGMENTS);
-            let u = 1. - t;
-            let mix = |a: f32, b: f32, c: f32, d: f32| {
-                u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d
-            };
-            [mix(x0, x1, x2, x3), mix(y0, y1, y2, y3)]
-        })
-        .collect()
-}
-
-/// Draws one frame of a scene in artboard points; copies carry an offset or a fade.
-#[derive(Clone, Copy)]
-struct Pen {
-    origin: Point<Pixels>,
-    offset: [f32; 2],
-    fade: f32,
-    p: Palette,
-}
-
-impl Pen {
-    fn moved(self, x: f32, y: f32) -> Self {
-        let [dx, dy] = self.offset;
-        Self {
-            offset: [dx + x, dy + y],
-            ..self
-        }
-    }
-
-    fn faded(self, fade: f32) -> Self {
-        Self {
-            fade: self.fade * fade,
-            ..self
-        }
-    }
-
-    fn at(self, [x, y]: [f32; 2]) -> Point<Pixels> {
-        let [dx, dy] = self.offset;
-        point(
-            self.origin.x + px((x + dx) * SCALE),
-            self.origin.y + px((y + dy) * SCALE),
-        )
-    }
-
-    fn bounds(self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
-        Bounds::new(self.at([x, y]), size(px(w * SCALE), px(h * SCALE)))
-    }
-
-    fn stroke(self, points: &[[f32; 2]], color: Hsla, width: f32, window: &mut Window) {
-        let Some((&first, rest)) = points.split_first() else {
-            return;
-        };
-        let mut path = PathBuilder::stroke(px(width * SCALE));
-        path.move_to(self.at(first));
-        for &next in rest {
-            path.line_to(self.at(next));
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color.opacity(self.fade));
-        }
-    }
-
-    fn line(self, points: &[[f32; 2]], window: &mut Window) {
-        self.stroke(points, self.p.icon_ink(), STROKE, window);
-    }
-
-    /// Separate strokes: each pair is one segment's ends.
-    fn lines(self, segments: &[[[f32; 2]; 2]], window: &mut Window) {
-        for segment in segments {
-            self.line(segment, window);
-        }
-    }
-
-    fn fill(self, [x, y, w, h]: [f32; 4], radius: f32, color: Hsla, window: &mut Window) {
-        window.paint_quad(
-            fill(self.bounds(x, y, w, h), color.opacity(self.fade))
-                .corner_radii(px(radius * SCALE)),
-        );
-    }
-
-    /// An outlined surface: the scene's boxes.
-    fn surface(self, x: f32, y: f32, w: f32, h: f32, radius: f32, window: &mut Window) {
-        window.paint_quad(
-            fill(self.bounds(x, y, w, h), self.p.raised.opacity(self.fade))
-                .corner_radii(px(radius * SCALE))
-                .border_widths(px(STROKE * SCALE))
-                .border_color(self.p.icon_ink().opacity(self.fade)),
-        );
-    }
-
-    fn polygon(self, points: &[[f32; 2]], window: &mut Window) {
-        let corners: Vec<_> = points.iter().map(|&corner| self.at(corner)).collect();
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&corners, true);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, self.p.raised.opacity(self.fade));
-        }
-        let mut outline = points.to_vec();
-        outline.extend(points.first());
-        self.line(&outline, window);
-    }
-
-    fn dot(self, x: f32, y: f32, radius: f32, color: Hsla, window: &mut Window) {
-        window.paint_quad(pill_quad(
-            self.bounds(x - radius, y - radius, radius * 2., radius * 2.),
-            color.opacity(self.fade),
-        ));
-    }
-
-    /// A short bright dash at `position` along `path`; past either end it draws nothing.
-    fn pulse(self, path: &[[f32; 2]], position: f32, window: &mut Window) {
-        if position > 0. && position < 1.1 {
-            let dash = trimmed(path, position - 0.1, position);
-            self.stroke(&dash, self.p.accent, HOT_STROKE, window);
-        }
-    }
-
-    /// A status light that comes on at `on` with one expanding ring.
-    fn light(self, x: f32, y: f32, t: f32, on: f32, window: &mut Window) {
-        self.dot(x, y, 3.5, self.p.muted, window);
-        self.faded(hold(t, on, on + 0.06))
-            .dot(x, y, 3.5, self.p.signal, window);
-        let spread = (t - on) / 0.18;
-        if spread > 0. && spread < 1. {
-            let radius = 4. + 9. * spread;
-            window.paint_quad(
-                fill(
-                    self.bounds(x - radius, y - radius, radius * 2., radius * 2.),
-                    transparent_black(),
-                )
-                .corner_radii(px(radius * SCALE))
-                .border_widths(px(1.5 * SCALE))
-                .border_color(self.p.signal.opacity(0.8 * (1. - spread) * self.fade)),
-            );
-        }
-    }
-
-    fn gateway(self, t: f32, window: &mut Window) {
-        let cable = bezier([[271., 132.], [271., 170.], [232., 170.], [216., 154.]]);
-        self.stroke(&cable, self.p.line, STROKE, window);
-        self.pulse(&cable, 1.1 * motion::eased(0.14, 0.52, t), window);
-        self.surface(44., 38., 152., 98., 9., window);
-        self.faded(0.12 * hold(t, 0.48, 0.6)).fill(
-            [50., 44., 140., 86.],
-            5.,
-            self.p.accent,
-            window,
-        );
-        self.polygon(
-            &[[30., 142.], [210., 142.], [218., 155.], [22., 155.]],
-            window,
-        );
-        self.surface(242., 92., 58., 40., 9., window);
-        self.lines(
-            &[[[252., 106.], [268., 106.]], [[252., 117.], [262., 117.]]],
-            window,
-        );
-        self.light(286., 112., t, 0.06, window);
-    }
-
-    fn provider(self, t: f32, window: &mut Window) {
-        let plug = self.moved(-22. * (1. - hold(t, 0.08, 0.22)), 0.);
-        plug.line(
-            &bezier([[-30., 128.], [10., 128.], [28., 100.], [62., 100.]]),
-            window,
-        );
-        plug.lines(
-            &[[[108., 94.], [122., 94.]], [[108., 106.], [122., 106.]]],
-            window,
-        );
-        plug.surface(62., 86., 46., 28., 7., window);
-        self.surface(110., 78., 24., 44., 6., window);
-
-        let trace = [[134., 100.], [168., 100.], [168., 66.], [206., 66.]];
-        self.stroke(&trace, self.p.line, STROKE, window);
-        let lit = trimmed(&trace, 0., hold(t, 0.22, 0.52));
-        self.stroke(&lit, self.p.accent, HOT_STROKE, window);
-
-        for offset in [18., 36., 54.] {
-            self.lines(
-                &[
-                    [[206. + offset, 40.], [206. + offset, 32.]],
-                    [[206. + offset, 112.], [206. + offset, 120.]],
-                    [[278., 40. + offset], [286., 40. + offset]],
-                ],
-                window,
-            );
-        }
-        self.surface(206., 40., 72., 72., 12., window);
-        self.fill([226., 60., 32., 32.], 8., self.p.line, window);
-        self.faded(hold(t, 0.5, 0.58))
-            .fill([226., 60., 32., 32.], 8., self.p.accent, window);
-
-        self.surface(214., 136., 56., 20., 10., window);
-        self.line(&[[238., 146.], [260., 146.]], window);
-        self.light(226., 146., t, 0.58, window);
-    }
-
-    fn bot(self, t: f32, window: &mut Window) {
-        self.surface(180., 52., 96., 100., 14., window);
-        // Row, settled length, where the knob starts from, and when it moves.
-        for [y, length, from, start] in [
-            [78., 44., -24., 0.18],
-            [102., 26., 28., 0.3],
-            [126., 50., -30., 0.42],
-        ] {
-            let x = 194. + length + from * (1. - hold(t, start, start + 0.12));
-            self.fill([194., y - 1.5, 68., 3.], 1.5, self.p.line, window);
-            self.fill([194., y - 1.5, x - 194., 3.], 1.5, self.p.accent, window);
-            self.dot(x, y, 6., self.p.text, window);
-        }
-    }
-
-    fn chat(self, t: f32, window: &mut Window) {
-        self.polygon(
-            &[
-                [40., 78.],
-                [72., 78.],
-                [80., 86.],
-                [132., 86.],
-                [132., 160.],
-                [40., 160.],
-            ],
-            window,
-        );
-        let document = self.moved(0., 34. * (1. - hold(t, 0.06, 0.22)));
-        document.surface(62., 50., 48., 62., 6., window);
-        document.lines(
-            &[
-                [[72., 66.], [100., 66.]],
-                [[72., 78.], [100., 78.]],
-                [[72., 90.], [90., 90.]],
-            ],
-            window,
-        );
-        self.surface(40., 98., 92., 62., 6., window);
-
-        let asked = hold(t, 0.26, 0.34);
-        let question = self.faded(asked).moved(0., 6. * (1. - asked));
-        question.fill([176., 48., 112., 38.], 13., self.p.accent_fill, window);
-        for line in [[[190., 62.], [260., 62.]], [[190., 73.], [234., 73.]]] {
-            question.stroke(&line, self.p.on_accent, STROKE, window);
-        }
-
-        let reply = self.faded(hold(t, 0.4, 0.46));
-        reply.surface(204., 110., 84., 40., 13., window);
-        let dots = reply.faded(motion::eased(0.4, 0.46, t) * (1. - motion::eased(0.6, 0.66, t)));
-        for (index, x) in [232., 246., 260.].into_iter().enumerate() {
-            let phase = t * 6. - index.to_f32() * 0.15;
-            let lift = 3. * (std::f32::consts::TAU * phase).sin().max(0.);
-            dots.dot(x, 130. - lift, 3., self.p.icon_ink(), window);
-        }
-        reply.faded(hold(t, 0.62, 0.7)).lines(
-            &[[[218., 124.], [274., 124.]], [[218., 136.], [254., 136.]]],
-            window,
-        );
-    }
-}
-
 /// The welcome dialog's content: the step shown, and the workspace its actions reach.
 pub(super) struct Welcome {
     step: usize,
@@ -397,76 +102,75 @@ impl Welcome {
         }
     }
 
-    /// The scene at loop position `t`, with the marks that are views laid over the canvas.
+    /// Full-colour SVG layers share a 320 × 200 artboard. Only the loose part moves.
     fn scene(scene: Scene, t: f32, window: &mut Window, cx: &mut App) -> Div {
         let p = palette(cx);
-        let placed = |x: f32, y: f32, side: f32| {
-            div()
+        let layer = |name: &str, y: f32| {
+            let variant = if p.is_dark() { ".dark" } else { "" };
+            gpui::img(format!("icons/setup.{name}{variant}.svg"))
                 .absolute()
-                .left(px((x - side / 2.) * SCALE))
-                .top(px((y - side / 2.) * SCALE))
-                .size(px(side * SCALE))
+                .left_0()
+                .top(px(y * SCALE))
+                .w(SCENE_WIDTH)
+                .h(SCENE_HEIGHT)
         };
-        let overlay = match scene {
-            Scene::Gateway => {
-                let layer = |name: &str, tint: Hsla| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(icon(name, &p).text_color(tint).size_full())
-                };
-                Some(
-                    placed(120., 87., 44.)
-                        .opacity(0.18 + 0.82 * hold(t, 0.48, 0.6))
-                        .child(layer("MobiusLogoRibbon", p.accent))
-                        .child(layer("MobiusLogoFold", p.ink)),
-                )
-            }
-            Scene::Bot => Some(placed(96., 102., 96.).child(lively_face(
-                "welcome-bot",
-                p.accent,
-                BotShape::Circle,
-                BotMood::Idle,
-                px(96. * SCALE),
-                window,
-                cx,
-            ))),
-            Scene::Chat => Some(
-                placed(186., 130., 22.)
-                    .opacity(hold(t, 0.4, 0.46))
-                    .child(BotFace::new(p.accent, BotShape::Circle, px(22. * SCALE))),
-            ),
-            Scene::Provider => None,
-        };
-        div()
+        let frame = div()
             .relative()
             .w(SCENE_WIDTH)
             .h(SCENE_HEIGHT)
-            .flex_shrink_0()
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        let pen = Pen {
-                            origin: bounds.origin,
-                            offset: [0., 0.],
-                            fade: 1.,
-                            p,
-                        };
-                        // Nothing leaves the artboard: the plug's cable starts outside it.
-                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                            match scene {
-                                Scene::Gateway => pen.gateway(t, window),
-                                Scene::Provider => pen.provider(t, window),
-                                Scene::Bot => pen.bot(t, window),
-                                Scene::Chat => pen.chat(t, window),
-                            }
-                        });
-                    },
+            .flex_shrink_0();
+        let lift = 1. - hold(t, 0.05, 0.21);
+        match scene {
+            Scene::Gateway => frame
+                .child(layer("gateway", 0.))
+                .child(layer("lid", -5. * lift)),
+            Scene::Provider => frame
+                .child(layer("provider", 0.))
+                .child(layer("cartridge", -8.77 * lift)),
+            Scene::Bot | Scene::Chat => {
+                let mut console = frame.child(layer("console", 0.));
+                let mut top = 32.55;
+                if scene == Scene::Bot {
+                    top -= 20.97 * lift;
+                } else {
+                    // Stop the paper at the deck. The SVG lip masks the diagonal edge of the slot.
+                    let drop = 83.88 * (1. - hold(t, 0.05, 0.37));
+                    let paper = div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(SCENE_WIDTH)
+                        .h(px(128. * SCALE))
+                        .overflow_hidden()
+                        .child(layer("receipt", drop));
+                    console = console
+                        .child(paper)
+                        .when(drop > 0., |view| view.child(layer("lip", 0.)));
+                }
+                let size = px(64.2 * SCALE);
+                let tint = if p.is_dark() {
+                    p.accent
+                } else {
+                    theme::mix(p.accent, gpui::white(), 0.54)
+                };
+                console.child(
+                    div()
+                        .absolute()
+                        .left(px(87.04 * SCALE))
+                        .top(px(top * SCALE))
+                        .size(size)
+                        .child(lively_face(
+                            "welcome-bot",
+                            tint,
+                            BotShape::Circle,
+                            BotMood::Idle,
+                            size,
+                            window,
+                            cx,
+                        )),
                 )
-                .size_full(),
-            )
-            .children(overlay)
+            }
+        }
     }
 
     fn rail(&self, p: &Palette, cx: &Context<Self>) -> Div {
@@ -644,11 +348,29 @@ mod tests {
     }
 
     #[test]
-    fn a_trimmed_path_keeps_only_the_asked_stretch_across_corners() {
-        let path = [[0., 0.], [10., 0.], [10., 10.]];
-        assert_eq!(trimmed(&path, 0.25, 0.75), [[5., 0.], [10., 0.], [10., 5.]]);
-        assert_eq!(trimmed(&path, 0., 1.), path);
-        assert!(trimmed(&path, 0.5, 0.5).is_empty());
-        assert!(trimmed(&path, -0.1, 0.).is_empty());
+    fn welcome_layers_are_bundled_and_renderable_in_both_appearances() {
+        use gpui::AssetSource;
+        for name in [
+            "gateway",
+            "lid",
+            "provider",
+            "cartridge",
+            "console",
+            "receipt",
+            "lip",
+        ] {
+            for suffix in ["", ".dark"] {
+                let path = format!("icons/setup.{name}{suffix}.svg");
+                let bytes = crate::assets::Assets
+                    .load(&path)
+                    .unwrap()
+                    .expect("missing welcome layer");
+                let tree =
+                    resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).unwrap();
+                assert_eq!(tree.size().width(), 400.);
+                assert_eq!(tree.size().height(), 250.);
+                assert!(!tree.root().children().is_empty(), "{path}");
+            }
+        }
     }
 }
