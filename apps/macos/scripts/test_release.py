@@ -37,9 +37,22 @@ class PromotionTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'differs'):
                 release.verify_version({**info, field:'different'}, '1.2.3', 71)
 
+    def test_production_moves_teams_without_changing_the_login_callback(self):
+        self.assertEqual(release.signing_identity('0.18.9'), ('3T68GZFAR6', 'app.mobius.desktop'))
+        self.assertEqual(release.signing_identity('0.18.10-rc.1'), ('C49WTF4DSV', 'app.mobius.desktop.nightly'))
+        self.assertEqual(release.signing_identity('0.18.10'), ('C49WTF4DSV', 'app.mobius.desktop.prod'))
+        info = plistlib.loads((pathlib.Path(__file__).parents[1] / 'platform/Info.plist').read_bytes())
+        info.update(CFBundleShortVersionString='0.18.10', CFBundleVersion='84')
+        release.verify_version(info, '0.18.10', 84)
+        with self.assertRaisesRegex(ValueError, 'identifier'):
+            release.verify_version({**info, 'CFBundleIdentifier': 'app.mobius.desktop'}, '0.18.10', 84)
+        info['MobiusCloud']['callbackScheme'] = info['CFBundleIdentifier']
+        with self.assertRaisesRegex(ValueError, 'Production Cloud'):
+            release.verify_version(info, '0.18.10', 84)
+
     def test_stable_release_refuses_the_previous_cloud(self):
         info = plistlib.loads((pathlib.Path(__file__).parents[1] / 'platform/Info.plist').read_bytes())
-        info.update(CFBundleShortVersionString='0.18.0', CFBundleVersion='75')
+        info.update(CFBundleIdentifier='app.mobius.desktop', CFBundleShortVersionString='0.18.0', CFBundleVersion='75')
         release.verify_version(info, '0.18.0', 75)
         for field, previous in [('api', 'https://mobius.thinkingsand.dev/'),
                                 ('site', 'https://mobius.thinkingsand.dev'),

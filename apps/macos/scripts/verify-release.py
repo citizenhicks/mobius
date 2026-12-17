@@ -9,9 +9,18 @@ import subprocess
 import tempfile
 import tomllib
 
-TEAM_ID = '3T68GZFAR6'
-BUNDLE_ID = 'app.mobius.desktop'
-NIGHTLY_TEAM_ID = "C49WTF4DSV"
+TEAM_ID = 'C49WTF4DSV'
+PRODUCTION_CALLBACK = 'app.mobius.desktop'
+
+
+def signing_identity(version):
+    base, _, rc = version.partition('-rc.')
+    if rc:
+        return TEAM_ID, 'app.mobius.desktop.nightly'
+    # Retain the original signing requirement when verifying older downloads.
+    if tuple(map(int, base.split('.'))) < (0, 18, 10):
+        return '3T68GZFAR6', 'app.mobius.desktop'
+    return TEAM_ID, 'app.mobius.desktop.prod'
 
 
 def verify_checksum(directory, version):
@@ -27,19 +36,19 @@ def verify_checksum(directory, version):
 
 def verify_version(info, version, build_number):
     base, _, rc = version.partition('-rc.')
-    bundle_id = BUNDLE_ID + ('.nightly' if rc else '')
+    _, bundle_id = signing_identity(version)
+    cloud = info.get('MobiusCloud', {})
+    schemes = [scheme for entry in info.get('CFBundleURLTypes', [])
+               for scheme in entry.get('CFBundleURLSchemes', [])]
     if rc:
-        cloud = info.get('MobiusCloud', {})
-        schemes = [scheme for entry in info.get('CFBundleURLTypes', [])
-                   for scheme in entry.get('CFBundleURLSchemes', [])]
         if (info.get('MobiusReleaseVersion') != version or info.get('CFBundleDisplayName') != 'möbius Nightly'
                 or cloud.get('callbackScheme') != bundle_id or schemes != [bundle_id]
                 or cloud.get('gateway') != 'wss://mobius-{id}-gwnightly.thinkingsand.dev'
                 or cloud.get('api', '').rstrip('/') != 'https://mobius-nightly.thinkingsand.dev'):
             raise ValueError('Nightly release version, identity or Cloud configuration differs')
     elif tuple(map(int, base.split('.'))) >= (0, 18, 0):
-        cloud = info.get('MobiusCloud', {})
-        if (cloud.get('api') != 'https://mobius-prod.thinkingsand.dev/'
+        if (cloud.get('callbackScheme') != PRODUCTION_CALLBACK or schemes != [PRODUCTION_CALLBACK]
+                or cloud.get('api') != 'https://mobius-prod.thinkingsand.dev/'
                 or cloud.get('site') != 'https://mobius-prod.thinkingsand.dev'
                 or cloud.get('gateway') != 'wss://mobius-{id}-gwprod.thinkingsand.dev'):
             raise ValueError('Production Cloud configuration differs')
@@ -52,7 +61,7 @@ def verify_version(info, version, build_number):
 def verify(directory, version, build_number):
     image = verify_checksum(directory, version)
     nightly = '-rc.' in version
-    team = NIGHTLY_TEAM_ID if nightly else TEAM_ID
+    team, bundle_id = signing_identity(version)
     developer_id = (f'anchor apple generic and certificate leaf[subject.OU] = "{team}" '
                     'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     def run(*args):
@@ -67,7 +76,6 @@ def verify(directory, version, build_number):
         run('hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', location, image)
         try:
             app = pathlib.Path(location) / ('möbius Nightly.app' if nightly else 'möbius.app')
-            bundle_id = BUNDLE_ID + ('.nightly' if nightly else '')
             if app.is_symlink() or not app.is_dir():
                 raise ValueError('Disk image is missing the desktop app')
             if nightly:
