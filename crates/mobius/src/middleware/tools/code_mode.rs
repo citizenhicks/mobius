@@ -4,13 +4,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use monty::{MontyRun, RunProgress};
 use monty_types::{
-    CallArgs, CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, ObjectRef, OsPolicy, PrintWriter, ResourceLimits, ResourceTracker, SleepMode,
+    CallArgs, CompileOptions, ExcType, ExtFunctionResult, IMPORT_STUBS_CALL, MontyException,
+    MontyObject, NameLookupResult, ObjectRef, OsFunctionCall, OsPolicy, PrintWriter, ProcessTime,
+    ResourceLimits, ResourceTracker, SleepMode,
 };
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
@@ -63,6 +64,7 @@ struct Definition {
     prompt_code_mode: String,
     stubs_header: String,
     stubs_footer: String,
+    modules_prefix: String,
     deferred_hint: String,
 }
 
@@ -133,10 +135,13 @@ pub(super) fn project_definition<'a>(
     has_deferred: bool,
 ) -> Arc<ToolDefinition> {
     let tools: Vec<&ToolDefinition> = callable.into_iter().collect();
+    let modules = builtin_modules_list();
     let mut description = String::with_capacity(
         DEFINITION.execute_code.tool.description.len()
             + DEFINITION.stubs_header.len()
             + DEFINITION.stubs_footer.len()
+            + DEFINITION.modules_prefix.len()
+            + modules.len()
             + tools.len().saturating_mul(160),
     );
     description.push_str(&DEFINITION.execute_code.tool.description);
@@ -153,6 +158,8 @@ pub(super) fn project_definition<'a>(
         }
         description.push_str(&DEFINITION.stubs_footer);
     }
+    description.push_str(&DEFINITION.modules_prefix);
+    description.push_str(modules);
     if has_deferred {
         description.push_str(&DEFINITION.deferred_hint);
     }
@@ -160,6 +167,16 @@ pub(super) fn project_definition<'a>(
         name: EXECUTE_CODE_NAME.into(),
         description,
         parameters: execute_code_parameters(),
+    })
+}
+
+fn builtin_modules_list() -> &'static str {
+    static MODULES: OnceLock<String> = OnceLock::new();
+    MODULES.get_or_init(|| {
+        let mut names = monty::builtin_module_names();
+        names.sort_unstable();
+        names.dedup();
+        names.join(", ")
     })
 }
 
@@ -558,6 +575,12 @@ struct VmOutcome {
     unawaited: Vec<String>,
 }
 
+struct VmScope {
+    known_py_names: BTreeSet<String>,
+    available_py_names: BTreeSet<String>,
+    has_deferred: bool,
+}
+
 struct VmFailure {
     stdout: String,
     error: String,
@@ -577,7 +600,20 @@ pub(super) async fn execute(
     let args: ExecuteCodeArgs = serde_json::from_value(arguments)?;
     validate_tool_text("code", &args.code, DEFINITION.max_code_bytes)?;
     let namespace = ToolNamespace::from_scope(catalog, &scope);
-    let known_py_names = namespace.py_names();
+    let vm_scope = VmScope {
+        known_py_names: namespace.py_names(),
+        available_py_names: scope
+            .available
+            .iter()
+            .filter(|name| {
+                let name = name.as_str();
+                name != EXECUTE_CODE_NAME
+                    && (!scope.searchable.contains(name) || scope.materialized.contains(name))
+            })
+            .map(|name| namespace.py_name(name).to_owned())
+            .collect(),
+        has_deferred: !scope.searchable.is_empty(),
+    };
     let output_limit = sandbox.output_limit();
     let print_cap = output_limit.saturating_mul(4).clamp(
         MIN_PRINT_COLLECT_BYTES,
@@ -588,7 +624,7 @@ pub(super) async fn execute(
     let (rep_tx, rep_rx) = tokio::sync::mpsc::channel::<VmReply>(1);
 
     let vm_task = tokio::task::spawn_blocking(move || {
-        run_monty_vm(args.code, &known_py_names, print_cap, &req_tx, rep_rx)
+        run_monty_vm(args.code, &vm_scope, print_cap, &req_tx, rep_rx)
     });
 
     let mut driver = HostDriver {
@@ -798,239 +834,297 @@ impl HostDriver<'_> {
     }
 }
 
+struct VmLoop<'a> {
+    vm_scope: &'a VmScope,
+    print_cap: usize,
+    req_tx: &'a tokio::sync::mpsc::Sender<VmRequest>,
+    rep_rx: tokio::sync::mpsc::Receiver<VmReply>,
+    stdout: String,
+    pending_calls: Vec<VmCall>,
+    tool_calls: usize,
+    suspensions: usize,
+}
+
 fn run_monty_vm(
     code: String,
-    known_py_names: &BTreeSet<String>,
+    vm_scope: &VmScope,
     print_cap: usize,
     req_tx: &tokio::sync::mpsc::Sender<VmRequest>,
-    mut rep_rx: tokio::sync::mpsc::Receiver<VmReply>,
+    rep_rx: tokio::sync::mpsc::Receiver<VmReply>,
 ) -> std::result::Result<VmOutcome, VmFailure> {
-    let mut stdout = String::new();
-    let runner = MontyRun::new(code, "code_mode.py", Vec::new(), CompileOptions::default())
-        .map_err(|error| VmFailure {
-            stdout: String::new(),
-            error: error.to_string(),
-        })?
-        .with_os_policy(OsPolicy {
-            sleep: SleepMode::CallHost,
-            ..OsPolicy::default()
-        });
-    let limits = ResourceLimits::default()
-        .max_feed_duration(Duration::from_millis(DEFINITION.max_feed_duration_ms))
-        .max_turn_duration(Duration::from_millis(DEFINITION.max_turn_duration_ms))
-        .max_recursion_depth(DEFINITION.max_recursion_depth)
-        .max_suspensions(DEFINITION.max_suspensions);
-    let mut progress = runner
-        .start(
+    let vm = VmLoop {
+        vm_scope,
+        print_cap,
+        req_tx,
+        rep_rx,
+        stdout: String::new(),
+        pending_calls: Vec::new(),
+        tool_calls: 0,
+        suspensions: 0,
+    };
+    vm.run(code)
+}
+
+impl VmLoop<'_> {
+    fn run(mut self, code: String) -> std::result::Result<VmOutcome, VmFailure> {
+        let runner = MontyRun::new(code, "code_mode.py", Vec::new(), CompileOptions::default())
+            .map_err(|error| VmFailure {
+                stdout: String::new(),
+                error: error.to_string(),
+            })?
+            .with_os_policy(OsPolicy {
+                sleep: SleepMode::CallHost,
+                process_time: ProcessTime::Elapsed,
+                ..OsPolicy::default()
+            });
+        let limits = ResourceLimits::default()
+            .max_feed_duration(Duration::from_millis(DEFINITION.max_feed_duration_ms))
+            .max_turn_duration(Duration::from_millis(DEFINITION.max_turn_duration_ms))
+            .max_recursion_depth(DEFINITION.max_recursion_depth)
+            .max_suspensions(DEFINITION.max_suspensions);
+        let started = runner.start(
             Vec::new(),
             ResourceTracker::new(limits),
-            PrintWriter::CollectString(&mut stdout, Some(print_cap)),
-        )
-        .map_err(|error| VmFailure {
-            stdout: std::mem::take(&mut stdout),
-            error: error.to_string(),
-        })?;
+            PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
+        );
+        let mut progress = self.resume_or_fail(started)?;
 
-    let mut pending_calls: Vec<VmCall> = Vec::new();
-    let mut tool_calls = 0_usize;
-    let mut suspensions = 0_usize;
-
-    loop {
-        match progress {
-            RunProgress::Complete(final_value) => {
-                let unawaited = pending_calls.into_iter().map(|call| call.name).collect();
-                return Ok(VmOutcome {
-                    stdout,
-                    final_value,
-                    unawaited,
-                });
-            }
-            RunProgress::NameLookup(lookup) => {
-                bump_suspensions(&mut suspensions, &mut stdout)?;
-                let answer =
-                    if lookup.object_id().is_none() && known_py_names.contains(&lookup.name) {
+        loop {
+            match progress {
+                RunProgress::Complete(final_value) => {
+                    let unawaited = self
+                        .pending_calls
+                        .into_iter()
+                        .map(|call| call.name)
+                        .collect();
+                    return Ok(VmOutcome {
+                        stdout: self.stdout,
+                        final_value,
+                        unawaited,
+                    });
+                }
+                RunProgress::NameLookup(lookup) => {
+                    self.bump_suspensions()?;
+                    let answer = if lookup.object_id().is_none()
+                        && self.vm_scope.known_py_names.contains(&lookup.name)
+                    {
                         NameLookupResult::Value(MontyObject::function(lookup.name.as_str(), None))
                     } else {
                         NameLookupResult::Undefined
                     };
-                progress = resume_or_fail(
-                    lookup.resume(
+                    let next = lookup.resume(
                         answer,
-                        PrintWriter::CollectString(&mut stdout, Some(print_cap)),
-                    ),
-                    &mut stdout,
-                )?;
-            }
-            RunProgress::OsCall(os_call) => {
-                bump_suspensions(&mut suspensions, &mut stdout)?;
-                let denied = MontyException::new(
-                    ExcType::PermissionError,
-                    Some(
-                        "direct OS access is disabled in code mode; use the provided tools".into(),
-                    ),
-                );
-                progress = resume_or_fail(
-                    os_call.resume(
-                        ExtFunctionResult::Error(denied),
-                        PrintWriter::CollectString(&mut stdout, Some(print_cap)),
-                    ),
-                    &mut stdout,
-                )?;
-            }
-            RunProgress::FunctionCall(call) => {
-                bump_suspensions(&mut suspensions, &mut stdout)?;
-                progress = handle_function_call(
-                    call,
-                    &mut tool_calls,
-                    &mut pending_calls,
-                    &mut stdout,
-                    print_cap,
-                    req_tx,
-                    &mut rep_rx,
-                )?;
-            }
-            RunProgress::ResolveFutures(waiting) => {
-                bump_suspensions(&mut suspensions, &mut stdout)?;
-                progress = handle_resolve_futures(
-                    waiting,
-                    &mut pending_calls,
-                    &mut stdout,
-                    print_cap,
-                    req_tx,
-                    &mut rep_rx,
-                )?;
+                        PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
+                    );
+                    progress = self.resume_or_fail(next)?;
+                }
+                RunProgress::OsCall(os_call) => {
+                    self.bump_suspensions()?;
+                    progress = self.handle_os_call(os_call)?;
+                }
+                RunProgress::FunctionCall(call) => {
+                    self.bump_suspensions()?;
+                    progress = self.handle_function_call(call)?;
+                }
+                RunProgress::ResolveFutures(waiting) => {
+                    self.bump_suspensions()?;
+                    progress = self.handle_resolve_futures(waiting)?;
+                }
             }
         }
     }
-}
 
-fn resume_or_fail(
-    result: std::result::Result<RunProgress, MontyException>,
-    stdout: &mut String,
-) -> std::result::Result<RunProgress, VmFailure> {
-    result.map_err(|error| VmFailure {
-        stdout: std::mem::take(stdout),
-        error: error.to_string(),
-    })
-}
-
-fn handle_function_call(
-    mut call: monty::FunctionCall,
-    tool_calls: &mut usize,
-    pending_calls: &mut Vec<VmCall>,
-    stdout: &mut String,
-    print_cap: usize,
-    req_tx: &tokio::sync::mpsc::Sender<VmRequest>,
-    rep_rx: &mut tokio::sync::mpsc::Receiver<VmReply>,
-) -> std::result::Result<RunProgress, VmFailure> {
-    if call.object_id.is_some() {
-        let denied = MontyException::new(
-            ExcType::TypeError,
-            Some("host object methods are not supported".into()),
+    fn handle_os_call(
+        &mut self,
+        os_call: monty::OsCall,
+    ) -> std::result::Result<RunProgress, VmFailure> {
+        let response = match &os_call.function_call {
+            OsFunctionCall::Import(import_args) => {
+                let module = import_args.module.as_str();
+                let message = if module == EXECUTE_CODE_NAME
+                    || self.vm_scope.known_py_names.contains(module)
+                {
+                    format!(
+                        "No module named '{module}'; workspace tools are already pre-bound global async functions—call them directly with `await` without importing"
+                    )
+                } else {
+                    format!(
+                        "No module named '{module}'; available built-in modules: {}",
+                        builtin_modules_list()
+                    )
+                };
+                ExtFunctionResult::Error(MontyException::new(
+                    ExcType::ModuleNotFoundError,
+                    Some(message),
+                ))
+            }
+            OsFunctionCall::GetTypeHints(_) => ExtFunctionResult::Return(MontyObject::dict([])),
+            OsFunctionCall::ImportStubs(_) => {
+                ExtFunctionResult::NotFound(IMPORT_STUBS_CALL.to_owned())
+            }
+            other => ExtFunctionResult::Error(MontyException::new(
+                ExcType::PermissionError,
+                Some(format!(
+                    "direct OS operation '{}' is disabled in code mode; use the provided workspace tools",
+                    other.name()
+                )),
+            )),
+        };
+        let next = os_call.resume(
+            response,
+            PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
         );
-        return resume_or_fail(
-            call.resume(
+        self.resume_or_fail(next)
+    }
+
+    fn handle_function_call(
+        &mut self,
+        mut call: monty::FunctionCall,
+    ) -> std::result::Result<RunProgress, VmFailure> {
+        if call.object_id.is_some() {
+            let denied = MontyException::new(
+                ExcType::TypeError,
+                Some("host object methods are not supported".into()),
+            );
+            let next = call.resume(
                 ExtFunctionResult::Error(denied),
-                PrintWriter::CollectString(stdout, Some(print_cap)),
-            ),
-            stdout,
-        );
-    }
-    *tool_calls = tool_calls.saturating_add(1);
-    if *tool_calls > MAX_TOOL_CALLS {
-        return Err(VmFailure {
-            stdout: std::mem::take(stdout),
-            error: format!("script exceeded the maximum of {MAX_TOOL_CALLS} tool calls"),
-        });
-    }
-    let vm_call = VmCall {
-        monty_call_id: call.call_id,
-        name: std::mem::take(&mut call.function_name),
-        args: std::mem::take(&mut call.args),
-    };
-    if call.allow_eager_await {
-        let reply = exchange_host(req_tx, rep_rx, VmRequest::Single(vm_call), stdout)?;
-        let VmReply::Single(result) = reply else {
+                PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
+            );
+            return self.resume_or_fail(next);
+        }
+        if !self.vm_scope.known_py_names.contains(&call.function_name) {
+            let error = unknown_callable_error(&call.function_name, self.vm_scope);
+            let next = call.resume(
+                ExtFunctionResult::Error(error),
+                PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
+            );
+            return self.resume_or_fail(next);
+        }
+        self.tool_calls = self.tool_calls.saturating_add(1);
+        if self.tool_calls > MAX_TOOL_CALLS {
             return Err(VmFailure {
-                stdout: std::mem::take(stdout),
-                error: "unexpected host reply for single tool call".into(),
+                stdout: std::mem::take(&mut self.stdout),
+                error: format!("script exceeded the maximum of {MAX_TOOL_CALLS} tool calls"),
+            });
+        }
+        let vm_call = VmCall {
+            monty_call_id: call.call_id,
+            name: std::mem::take(&mut call.function_name),
+            args: std::mem::take(&mut call.args),
+        };
+        if call.allow_eager_await {
+            let reply = self.exchange_host(VmRequest::Single(vm_call))?;
+            let VmReply::Single(result) = reply else {
+                return Err(VmFailure {
+                    stdout: std::mem::take(&mut self.stdout),
+                    error: "unexpected host reply for single tool call".into(),
+                });
+            };
+            let next = call.resume_eager(
+                result,
+                PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
+            );
+            return self.resume_or_fail(next);
+        }
+        self.pending_calls.push(vm_call);
+        let next = call.resume_pending(PrintWriter::CollectString(
+            &mut self.stdout,
+            Some(self.print_cap),
+        ));
+        self.resume_or_fail(next)
+    }
+
+    fn handle_resolve_futures(
+        &mut self,
+        waiting: monty::ResolveFutures,
+    ) -> std::result::Result<RunProgress, VmFailure> {
+        let wanted: BTreeSet<u32> = waiting.pending_call_ids().iter().copied().collect();
+        let mut batch = Vec::with_capacity(wanted.len());
+        let mut remaining = Vec::new();
+        for call in std::mem::take(&mut self.pending_calls) {
+            if wanted.contains(&call.monty_call_id) {
+                batch.push(call);
+            } else {
+                remaining.push(call);
+            }
+        }
+        self.pending_calls = remaining;
+        let reply = self.exchange_host(VmRequest::Batch(batch))?;
+        let VmReply::Batch(results) = reply else {
+            return Err(VmFailure {
+                stdout: std::mem::take(&mut self.stdout),
+                error: "unexpected host reply for concurrent tool calls".into(),
             });
         };
-        return resume_or_fail(
-            call.resume_eager(result, PrintWriter::CollectString(stdout, Some(print_cap))),
-            stdout,
+        let next = waiting.resume(
+            results,
+            PrintWriter::CollectString(&mut self.stdout, Some(self.print_cap)),
         );
+        self.resume_or_fail(next)
     }
-    pending_calls.push(vm_call);
-    resume_or_fail(
-        call.resume_pending(PrintWriter::CollectString(stdout, Some(print_cap))),
-        stdout,
-    )
+
+    fn bump_suspensions(&mut self) -> std::result::Result<(), VmFailure> {
+        self.suspensions = self.suspensions.saturating_add(1);
+        if self.suspensions > DEFINITION.max_suspensions {
+            return Err(VmFailure {
+                stdout: std::mem::take(&mut self.stdout),
+                error: format!(
+                    "script exceeded the maximum of {} host suspensions",
+                    DEFINITION.max_suspensions
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn exchange_host(&mut self, request: VmRequest) -> std::result::Result<VmReply, VmFailure> {
+        self.req_tx
+            .blocking_send(request)
+            .map_err(|_closed| VmFailure {
+                stdout: std::mem::take(&mut self.stdout),
+                error: "code mode execution was cancelled".into(),
+            })?;
+        self.rep_rx.blocking_recv().ok_or_else(|| VmFailure {
+            stdout: std::mem::take(&mut self.stdout),
+            error: "code mode execution was cancelled".into(),
+        })
+    }
+
+    fn resume_or_fail(
+        &mut self,
+        result: std::result::Result<RunProgress, MontyException>,
+    ) -> std::result::Result<RunProgress, VmFailure> {
+        result.map_err(|error| VmFailure {
+            stdout: std::mem::take(&mut self.stdout),
+            error: error.to_string(),
+        })
+    }
 }
 
-fn handle_resolve_futures(
-    waiting: monty::ResolveFutures,
-    pending_calls: &mut Vec<VmCall>,
-    stdout: &mut String,
-    print_cap: usize,
-    req_tx: &tokio::sync::mpsc::Sender<VmRequest>,
-    rep_rx: &mut tokio::sync::mpsc::Receiver<VmReply>,
-) -> std::result::Result<RunProgress, VmFailure> {
-    let wanted: BTreeSet<u32> = waiting.pending_call_ids().iter().copied().collect();
-    let mut batch = Vec::with_capacity(wanted.len());
-    let mut remaining = Vec::new();
-    for call in std::mem::take(pending_calls) {
-        if wanted.contains(&call.monty_call_id) {
-            batch.push(call);
-        } else {
-            remaining.push(call);
+fn unknown_callable_error(name: &str, vm_scope: &VmScope) -> MontyException {
+    let mut message = String::with_capacity(160 + name.len());
+    message.push_str("name '");
+    message.push_str(name);
+    message.push_str("' is not defined in ");
+    message.push_str(EXECUTE_CODE_NAME);
+    if !vm_scope.available_py_names.is_empty() {
+        message.push_str(". Available async tools: ");
+        for (index, tool) in vm_scope.available_py_names.iter().enumerate() {
+            if index > 0 {
+                message.push_str(", ");
+            }
+            message.push_str(tool);
+        }
+        if vm_scope.has_deferred {
+            message.push_str(" (plus deferred tools via `await ");
+            message.push_str(TOOLS_SEARCH_NAME);
+            message.push_str("(...)`)");
         }
     }
-    *pending_calls = remaining;
-    let reply = exchange_host(req_tx, rep_rx, VmRequest::Batch(batch), stdout)?;
-    let VmReply::Batch(results) = reply else {
-        return Err(VmFailure {
-            stdout: std::mem::take(stdout),
-            error: "unexpected host reply for concurrent tool calls".into(),
-        });
-    };
-    resume_or_fail(
-        waiting.resume(results, PrintWriter::CollectString(stdout, Some(print_cap))),
-        stdout,
-    )
-}
-
-fn bump_suspensions(
-    suspensions: &mut usize,
-    stdout: &mut String,
-) -> std::result::Result<(), VmFailure> {
-    *suspensions = suspensions.saturating_add(1);
-    if *suspensions > DEFINITION.max_suspensions {
-        return Err(VmFailure {
-            stdout: std::mem::take(stdout),
-            error: format!(
-                "script exceeded the maximum of {} host suspensions",
-                DEFINITION.max_suspensions
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn exchange_host(
-    req_tx: &tokio::sync::mpsc::Sender<VmRequest>,
-    rep_rx: &mut tokio::sync::mpsc::Receiver<VmReply>,
-    request: VmRequest,
-    stdout: &mut String,
-) -> std::result::Result<VmReply, VmFailure> {
-    req_tx.blocking_send(request).map_err(|_closed| VmFailure {
-        stdout: std::mem::take(stdout),
-        error: "code mode execution was cancelled".into(),
-    })?;
-    rep_rx.blocking_recv().ok_or_else(|| VmFailure {
-        stdout: std::mem::take(stdout),
-        error: "code mode execution was cancelled".into(),
-    })
+    message.push_str(". Any other top-level tools exposed outside ");
+    message.push_str(EXECUTE_CODE_NAME);
+    message.push_str(" must be called directly");
+    MontyException::new(ExcType::NameError, Some(message))
 }
 
 fn format_vm_outcome(outcome: VmOutcome) -> (String, bool) {
