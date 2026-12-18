@@ -4,9 +4,10 @@ max_feed_duration_ms = 30000
 max_turn_duration_ms = 5000
 max_recursion_depth = 200
 max_suspensions = 256
-prompt_code_mode = "You run in Code Mode. Call workspace tools by writing Python in `execute_code` instead of calling tools directly. Every listed tool is an async function returning a string: use `await tool(...)` sequentially or `await asyncio.gather(tool1(...), tool2(...))` concurrently. Batch independent calls in one script and filter or summarize output in Python (`import json`, `import re`, etc.). Print or leave the final expression as the result. Direct OS, filesystem, and network APIs are disabled in Python; use the provided tools."
-stubs_header = "\n\nAvailable async tool functions (call with `await` or `await asyncio.gather(...)`):\n```python\n"
+prompt_code_mode = "You run in Code Mode. Call listed workspace tools by writing Python in `execute_code` instead of calling them directly. Every listed tool is already a pre-bound global async function returning a string—do not import tools; call `await tool(...)` sequentially or `await asyncio.gather(tool1(...), tool2(...))` concurrently. Any other top-level tools exposed outside `execute_code` are not available in Python and must be called directly. Batch independent calls in one script and filter or summarize output in Python. Print or leave the final expression as the result. `execute_code` runs a lightweight sandboxed Python subset (not full CPython): `asyncio` provides `gather`, `run`, `create_task`, and `wait` (no `to_thread` or threads), and `bytearray`/`memoryview` are absent (use `list` or `bytes`). Direct filesystem, environment, sleep, and network OS APIs are disabled; use the workspace tools instead."
+stubs_header = "\n\nAvailable async tool functions (pre-bound globals—do not import; call with `await` or `await asyncio.gather(...)`):\n```python\n"
 stubs_footer = "```"
+modules_prefix = "\nBuilt-in Python modules (pure computation; direct OS/FS/env/sleep calls are disabled): "
 deferred_hint = "\nOptional deferred tools exist; call `await tools_search(query=...)` to discover and load them."
 
 [execute_code]
