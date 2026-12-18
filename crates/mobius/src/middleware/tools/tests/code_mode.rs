@@ -336,6 +336,8 @@ fn code_mode_projects_single_tool_with_python_stubs_and_rejects_direct_calls() {
         "expected sanitized typed Python stub, got:\n{description}"
     );
     assert!(description.contains("async def tools_search(query: str) -> str:"));
+    assert!(description.contains("Built-in Python modules"));
+    assert!(description.contains("json"));
     assert!(description.contains("Optional deferred tools exist"));
     assert!(!description.contains("secret_lookup"));
     assert!(!description.contains("hidden_tool"));
@@ -770,4 +772,139 @@ async fn generic_tool_approval_for_and_read_only_for_work_outside_code_mode() {
             .text()
             .contains("not authorized to mutate state")
     );
+}
+
+#[tokio::test]
+async fn code_mode_reports_actionable_import_name_and_os_errors_without_fake_coroutines() {
+    let catalog = build_code_catalog(vec![
+        Arc::new(EchoReadTool::new("read_tool", None)),
+        Arc::new(DeferredReadTool::new("secret_lookup", "Find secret values")),
+    ]);
+    let prepared = catalog
+        .prepare((&[]).into(), Cow::Owned(catalog.exposed_names()))
+        .expect("prepare");
+
+    for (id, script, expected_snippets, forbidden_snippets) in [
+        (
+            "c-import-missing",
+            "import os, sys, platform, datetime",
+            vec![
+                "ModuleNotFoundError",
+                "No module named 'platform'",
+                "available built-in modules:",
+                "datetime",
+            ],
+            vec!["PermissionError"],
+        ),
+        (
+            "c-import-execute-code",
+            "from execute_code import read_tool",
+            vec![
+                "ModuleNotFoundError",
+                "No module named 'execute_code'",
+                "pre-bound global async functions",
+            ],
+            vec!["PermissionError"],
+        ),
+        (
+            "c-import-tool-module",
+            "import read_tool",
+            vec![
+                "ModuleNotFoundError",
+                "No module named 'read_tool'",
+                "pre-bound global async functions",
+            ],
+            vec!["PermissionError"],
+        ),
+        (
+            "c-missing-builtin-sync",
+            "sieve = bytearray([1]) * 10",
+            vec![
+                "NameError",
+                "name 'bytearray' is not defined in execute_code",
+                "Available async tools: read_tool, tools_search",
+            ],
+            vec!["coroutine", "secret_lookup"],
+        ),
+        (
+            "c-external-tool-awaited",
+            "await web_search(query='code mode')",
+            vec![
+                "NameError",
+                "name 'web_search' is not defined in execute_code",
+                "Available async tools: read_tool, tools_search",
+                "must be called directly",
+            ],
+            vec!["secret_lookup"],
+        ),
+        (
+            "c-blocked-fs-names-op",
+            "open('/etc/passwd')",
+            vec!["PermissionError", "direct OS operation 'open' is disabled"],
+            vec![],
+        ),
+        (
+            "c-blocked-env-names-op",
+            "import os\nos.getenv('HOME')",
+            vec![
+                "PermissionError",
+                "direct OS operation 'os.getenv' is disabled",
+            ],
+            vec![],
+        ),
+    ] {
+        let mut call = code_call(id, script);
+        let binding = catalog.bind_in_place(&mut call, &prepared).expect("bind");
+        let results = run_calls(
+            &catalog,
+            [binding.bind(call)],
+            test_sandbox(),
+            &test_permissions("session", &[]),
+        )
+        .await;
+        let text = results[0].output.text();
+        assert!(results[0].is_error, "expected error for {id}: {text}");
+        for expected in expected_snippets {
+            assert!(
+                text.contains(expected),
+                "case {id} missing {expected:?} in:\n{text}"
+            );
+        }
+        for forbidden in forbidden_snippets {
+            assert!(
+                !text.contains(forbidden),
+                "case {id} unexpectedly contained {forbidden:?} in:\n{text}"
+            );
+        }
+    }
+
+    // Verify unknown callables raise catchable NameError (not fake coroutines) and pure stdlib
+    // clock/random/process_time work without tripping OS errors.
+    let mut ok_call = code_call(
+        "c-catch-and-stdlib",
+        r#"
+import datetime, random, time
+try:
+    bytearray([1])
+    caught = False
+except NameError:
+    caught = True
+now = datetime.datetime.now()
+sample = random.randint(1, 10)
+elapsed = time.process_time()
+f"{caught}:{now.year >= 2020}:{1 <= sample <= 10}:{elapsed >= 0.0}"
+"#,
+    );
+    let binding = catalog
+        .bind_in_place(&mut ok_call, &prepared)
+        .expect("bind");
+    let results = run_calls(
+        &catalog,
+        [binding.bind(ok_call)],
+        test_sandbox(),
+        &test_permissions("session", &[]),
+    )
+    .await;
+    assert!(!results[0].is_error, "{}", results[0].output.text());
+    assert_eq!(results[0].output.text(), "True:True:True:True");
 }
