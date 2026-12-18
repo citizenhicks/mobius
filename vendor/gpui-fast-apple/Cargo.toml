@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-fast-apple"
-version = "0.1.22"
+version = "0.1.23"
 authors = ["Longbridge"]
 build = "build.rs"
 include = [
@@ -30,15 +30,18 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "gpui_apple: GPUI with gpui-fast rendering and layout optimizations"
-documentation = "https://docs.rs/gpui-fast-apple/0.1.22/gpui_apple/"
+description = "gpui_platform_apple: GPUI with gpui-fast rendering and layout optimizations"
+documentation = "https://docs.rs/gpui-fast-apple/0.1.23/gpui_platform_apple/"
 readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/longbridge/gpui-fast"
 resolver = "2"
 
 [features]
-bench-support = ["gpui/bench-support"]
+bench-support = [
+    "gpui/bench-support",
+    "headless-renderer",
+]
 default = []
 font-kit = [
     "dep:font-kit",
@@ -46,16 +49,20 @@ font-kit = [
     "dep:objc2-core-text",
     "dep:pathfinder_geometry",
 ]
+headless-renderer = ["gpui/headless-renderer"]
 runtime_shaders = []
-test-support = ["gpui/test-support"]
+test-support = [
+    "gpui/test-support",
+    "headless-renderer",
+]
 
 [lib]
-name = "gpui_apple"
-path = "src/gpui_apple.rs"
+name = "gpui_platform_apple"
+path = "src/gpui_platform_apple.rs"
 doctest = false
 
 [dependencies.gpui]
-version = "^0.1.22"
+version = "^0.1.23"
 default-features = false
 package = "gpui-fast"
 
@@ -63,7 +70,7 @@ package = "gpui-fast"
 version = "1.0.86"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.async-task]
-version = "4.7"
+version = "4.8.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.block2]
 version = "0.6"
@@ -90,7 +97,7 @@ features = [
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.etagere]
-version = "0.2"
+version = "0.3"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.font-kit]
 version = "0.14.1-zed"
@@ -103,8 +110,8 @@ package = "zed-font-kit"
 version = "0.3.34"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.gpui_util]
-version = "=0.3.16"
-package = "gpui-pre-util"
+version = "=0.3.0"
+package = "gpui_util"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.image]
 version = "0.25.1"
@@ -136,7 +143,7 @@ features = ["std"]
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.mach2]
-version = "0.6"
+version = "0.8"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2]
 version = "0.6"
@@ -287,7 +294,7 @@ features = [
 version = "2.0.12"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.cbindgen]
-version = "0.28.0"
+version = "0.29.4"
 default-features = false
 
 [lints.rust.unexpected_cfgs]

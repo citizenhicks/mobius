@@ -1311,7 +1311,7 @@ impl Runner {
     ) -> Result<bool> {
         let mutation_call_ids = calls
             .iter()
-            .filter(|call| self.catalog.requires_approval(&call.name))
+            .filter(|call| self.catalog.call_requires_approval(call))
             .map(|call| call.call_id.as_ref());
         let authorization =
             self.config

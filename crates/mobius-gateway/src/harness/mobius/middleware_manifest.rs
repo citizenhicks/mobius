@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mobius::backend::sandbox::ApprovalPolicy;
 use mobius::middleware::manifest::{MiddlewareManifest, MiddlewareSettingManifest, ModelCatalogs};
 use mobius::middleware::subagents::{SubagentCeilings, SubagentLimits};
+use mobius::middleware::tools::ToolMode;
 use mobius::protocol::{ActiveMessageDelivery, FrontendSettingValue, MiddlewareFeature};
 
 use crate::wire::MiddlewareConfig;
@@ -289,6 +290,7 @@ pub(crate) struct MobiusSettings {
     pub(crate) max_pending_messages: NonZeroUsize,
     pub(crate) tool_output_bytes: NonZeroUsize,
     pub(crate) background_commands: NonZeroUsize,
+    pub(crate) tool_mode: ToolMode,
     pub(crate) repeat_warning_calls: NonZeroUsize,
     pub(crate) repeat_stop_calls: NonZeroUsize,
     /// The subagents' default model route; `None` keeps the parent's.
@@ -322,6 +324,10 @@ impl MobiusSettings {
             max_pending_messages: count_setting(config, messages, "max_pending")?,
             tool_output_bytes: count_setting(config, sandbox, "tool_output_bytes")?,
             background_commands: count_setting(config, sandbox, "background_commands")?,
+            tool_mode: match string_setting(config, tools, "mode")? {
+                Some(mode) => mode.parse()?,
+                None => ToolMode::Direct,
+            },
             repeat_warning_calls: count_setting(config, tools, "repeat_warning_calls")?,
             repeat_stop_calls: count_setting(config, tools, "repeat_stop_calls")?,
             subagent_model_route: route(mobius::middleware::subagents::MANIFEST.id, "model_route")?,
@@ -441,6 +447,47 @@ mod tests {
             "subagents",
             "max_agents",
             Some(FrontendSettingValue::Integer(2)),
+        );
+        assert!(validate(&config, SubagentCeilings::default()).is_err());
+    }
+
+    #[test]
+    fn tools_mode_defaults_to_direct_and_accepts_code_mode() {
+        let mut config = default_config(SubagentCeilings::default());
+        validate(&config, SubagentCeilings::default()).expect("default config validates");
+        assert_eq!(
+            MobiusSettings::parse(&config)
+                .expect("parse default")
+                .tool_mode,
+            ToolMode::Direct
+        );
+
+        config.set_setting("tools", "mode", None);
+        validate(&config, SubagentCeilings::default()).expect("omitted tools.mode validates");
+        assert_eq!(
+            MobiusSettings::parse(&config)
+                .expect("parse unset")
+                .tool_mode,
+            ToolMode::Direct
+        );
+
+        config.set_setting(
+            "tools",
+            "mode",
+            Some(FrontendSettingValue::String("code".into())),
+        );
+        validate(&config, SubagentCeilings::default()).expect("code mode validates");
+        assert_eq!(
+            MobiusSettings::parse(&config)
+                .expect("parse code")
+                .tool_mode,
+            ToolMode::Code
+        );
+
+        config.set_setting(
+            "tools",
+            "mode",
+            Some(FrontendSettingValue::String("invalid".into())),
         );
         assert!(validate(&config, SubagentCeilings::default()).is_err());
     }

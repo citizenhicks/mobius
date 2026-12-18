@@ -12,6 +12,7 @@ use super::{
     MIN_INLINE_DESCRIPTION_WIDTH, SAVE_DEFAULT_DESCRIPTION, SAVE_DEFAULT_LABEL, SetupMode,
     UPDATE_BOT_DESCRIPTION, UPDATE_BOT_LABEL,
 };
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal::{Screen, terminal_text};
 use crate::frontend::theme::{
     CHEVRON, CURSOR_CARET, PAGE_WIDTH_COMPACT, Role, brand_header, current, key_legend_indented,
@@ -30,11 +31,19 @@ pub(super) fn draw(terminal: &mut Screen, state: &SetupState) -> Result<()> {
 }
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &SetupState) {
+    const HEADER: usize = 0;
+    const SPACER: usize = 1;
+    const BODY: usize = 2;
+    const FOOTER: usize = 3;
+
     let theme = current();
     let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
-    let mut lines = header(state);
-    lines.push(Line::from(""));
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     if let Some(progress) = &state.progress {
+        let mut lines = header(state);
+        lines.push(Line::from(""));
         if let Some(page) = login_page(state) {
             lines.push(Line::styled(
                 format!("Page {page} of 3"),
@@ -43,17 +52,77 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &SetupState) {
             lines.push(Line::from(""));
         }
         render_progress(&mut lines, progress);
-    } else {
-        render_editing(&mut lines, state, area.width);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(theme.style(Role::Canvas))
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
     }
-    let scroll = selection_scroll(&lines, area);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme.style(Role::Canvas))
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        area,
-    );
+
+    let header_lines = header(state);
+    let mut footer_lines = Vec::new();
+    if let Some(error) = &state.error {
+        footer_lines.push(Line::styled(
+            format!("  {}", terminal_text(error)),
+            theme.style(Role::Error),
+        ));
+    }
+    footer_lines.push(footer_line(state));
+
+    let mut preamble = Vec::new();
+    render_editing_preamble(&mut preamble, state, false);
+    let mut page_lines = Vec::new();
+    render_page(&mut page_lines, state, area.width);
+    let full_body_rows = layout::wrapped_line_count(&preamble, area.width)
+        .saturating_add(layout::wrapped_line_count(&page_lines, area.width));
+    let header_len = layout::line_count(&header_lines);
+    let footer_len = layout::line_count(&footer_lines);
+
+    let mut budget = VerticalBudget::<4>::new(area.height);
+    // 1. Body always keeps at least one row so the selected option stays visible.
+    budget.grant(BODY, 1);
+    // 2. Pin header title and footer (error + key hints).
+    budget.grant(HEADER, header_len);
+    budget.grant(FOOTER, footer_len);
+    // 3. Give body up to its measured wrapped height before spending rows on breathing spacers.
+    budget.grant(BODY, full_body_rows.saturating_sub(1));
+    budget.grant(SPACER, 1);
+    budget.fill(BODY);
+    let [header_area, _, body_area, footer_area] = budget.split(area);
+
+    if full_body_rows > body_area.height {
+        preamble.clear();
+        render_editing_preamble(&mut preamble, state, true);
+    }
+    preamble.append(&mut page_lines);
+    let body_lines = preamble;
+
+    if !header_area.is_empty() {
+        frame.render_widget(
+            Paragraph::new(header_lines).style(theme.style(Role::Canvas)),
+            header_area,
+        );
+    }
+    if !body_area.is_empty() {
+        let scroll = selection_scroll(&body_lines, body_area);
+        frame.render_widget(
+            Paragraph::new(body_lines)
+                .style(theme.style(Role::Canvas))
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            body_area,
+        );
+    }
+    if !footer_area.is_empty() {
+        frame.render_widget(
+            Paragraph::new(footer_lines)
+                .style(theme.style(Role::Canvas))
+                .wrap(Wrap { trim: false }),
+            footer_area,
+        );
+    }
 }
 
 pub(in crate::frontend) fn selection_scroll(lines: &[Line<'_>], area: Rect) -> u16 {
@@ -88,7 +157,7 @@ pub(super) fn header(state: &SetupState) -> Vec<Line<'static>> {
     })]
 }
 
-pub(super) fn render_editing(lines: &mut Vec<Line<'static>>, state: &SetupState, width: u16) {
+fn render_editing_preamble(lines: &mut Vec<Line<'static>>, state: &SetupState, compact: bool) {
     let theme = current();
     if let Some(page) = login_page(state) {
         lines.push(Line::styled(
@@ -96,28 +165,24 @@ pub(super) fn render_editing(lines: &mut Vec<Line<'static>>, state: &SetupState,
             theme.style(Role::Muted),
         ));
     }
-    lines.push(Line::from(""));
+    if !compact {
+        lines.push(Line::from(""));
+    }
     let (title, context) = page_prompt(state);
     lines.push(Line::styled(format!("  {title}"), theme.heading()));
-    lines.push(Line::styled(
-        format!("  {context}"),
-        theme.style(if state.discard_armed {
-            Role::Warning
-        } else {
-            Role::Muted
-        }),
-    ));
-    lines.push(Line::from(""));
-    render_page(lines, state, width);
-    if let Some(error) = &state.error {
-        lines.push(Line::from(""));
+    if !compact || state.discard_armed {
         lines.push(Line::styled(
-            format!("  {}", terminal_text(error)),
-            theme.style(Role::Error),
+            format!("  {context}"),
+            theme.style(if state.discard_armed {
+                Role::Warning
+            } else {
+                Role::Muted
+            }),
         ));
     }
-    lines.push(Line::from(""));
-    lines.push(footer_line(state));
+    if !compact {
+        lines.push(Line::from(""));
+    }
 }
 
 pub(super) fn login_page(state: &SetupState) -> Option<u8> {

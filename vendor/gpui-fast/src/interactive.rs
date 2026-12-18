@@ -1,6 +1,7 @@
+// Modified by Longbridge for gpui-fast.
 use crate::{
-    BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+    BackGestureEvent, Bounds, Capslock, Context, Empty, Instant, IntoElement, Keystroke,
+    LongPressEvent, Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
 };
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
@@ -134,6 +135,22 @@ pub struct TouchEvent {
     pub predicted_position: Option<Point<Pixels>>,
     /// Normalized touch force in `0.0..=1.0`, if the hardware reports it.
     pub force: Option<f32>,
+    /// When the hardware sampled this contact, if the platform reports it;
+    /// `None` means the moment the event is dispatched.
+    ///
+    /// Release velocity is estimated from these times. A platform that
+    /// drains its input queue between frames hands over the samples that
+    /// queued during a slow frame all at once: stamped on arrival, samples
+    /// taken a frame apart look simultaneous, and a release flings much
+    /// faster than the finger moved.
+    ///
+    /// A platform whose clock is not [`Instant::now`] converts by age: the
+    /// sample's age on the platform clock, taken off [`Instant::now`]. A
+    /// timestamp later than dispatch time is treated as dispatch time, and
+    /// one earlier than the touch's previous sample as that sample's time.
+    /// Set it on every event of a touch or on none: dispatch times and
+    /// sample times do not mix.
+    pub timestamp: Option<Instant>,
 }
 
 impl Sealed for TouchEvent {}
@@ -175,7 +192,7 @@ impl MouseDownEvent {
     pub fn is_focusing(&self) -> bool {
         match self.button {
             MouseButton::Left => true,
-            _ => false,
+            MouseButton::Right | MouseButton::Middle | MouseButton::Navigate(_) => false,
         }
     }
 }
@@ -210,7 +227,7 @@ impl MouseUpEvent {
     pub fn is_focusing(&self) -> bool {
         match self.button {
             MouseButton::Left => true,
-            _ => false,
+            MouseButton::Right | MouseButton::Middle | MouseButton::Navigate(_) => false,
         }
     }
 }
@@ -577,6 +594,8 @@ pub enum ScrollDelta {
     Pixels(Point<Pixels>),
     /// An inexact scroll delta in lines.
     Lines(Point<f32>),
+    /// A gpui-fast scroll delta in viewport widths and heights.
+    Pages(Point<f32>),
 }
 
 impl Default for ScrollDelta {
@@ -625,17 +644,16 @@ impl Deref for PinchEvent {
 impl ScrollDelta {
     /// Returns true if this is a precise scroll delta in pixels.
     pub fn precise(&self) -> bool {
-        match self {
-            ScrollDelta::Pixels(_) => true,
-            ScrollDelta::Lines(_) => false,
-        }
+        crate::fast::page_wheel::is_precise(*self)
     }
 
-    /// Converts this scroll event into exact pixels.
+    /// Converts to pixels without a viewport. gpui-fast page steps count as lines.
     pub fn pixel_delta(&self, line_height: Pixels) -> Point<Pixels> {
         match self {
             ScrollDelta::Pixels(delta) => *delta,
-            ScrollDelta::Lines(delta) => point(line_height * delta.x, line_height * delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => {
+                crate::fast::page_wheel::pixel_step(*delta, line_height)
+            }
         }
     }
 
@@ -662,19 +680,10 @@ impl ScrollDelta {
             }
 
             (ScrollDelta::Lines(a), ScrollDelta::Lines(b)) => {
-                let x = if a.x.signum() == b.x.signum() {
-                    a.x + b.x
-                } else {
-                    b.x
-                };
-
-                let y = if a.y.signum() == b.y.signum() {
-                    a.y + b.y
-                } else {
-                    b.y
-                };
-
-                ScrollDelta::Lines(point(x, y))
+                ScrollDelta::Lines(crate::fast::page_wheel::coalesce_steps(a, b))
+            }
+            (ScrollDelta::Pages(a), ScrollDelta::Pages(b)) => {
+                ScrollDelta::Pages(crate::fast::page_wheel::coalesce_steps(a, b))
             }
 
             _ => other,
@@ -736,11 +745,31 @@ pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
 
 impl FileDragPaths {
     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
+    ///
+    /// Relative paths are resolved against the current working directory, because the
+    /// application receiving the drop would resolve them against its own. Paths that can't be
+    /// resolved, such as empty ones, are left out.
     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
-        Self(entries.into_iter().collect())
+        Self(
+            entries
+                .into_iter()
+                .filter_map(|(path, is_directory)| {
+                    if path.is_absolute() {
+                        return Some((path, is_directory));
+                    }
+                    match std::path::absolute(&path) {
+                        Ok(path) => Some((path, is_directory)),
+                        Err(error) => {
+                            log::warn!("left out file drag path {path:?}: {error}");
+                            None
+                        }
+                    }
+                })
+                .collect(),
+        )
     }
 
-    /// The dragged paths, each paired with whether it is a directory.
+    /// The dragged paths, each paired with whether it is a directory. Every path is absolute.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
         &self.0
     }
@@ -890,7 +919,20 @@ impl PlatformInput {
     pub fn touch_event(&self) -> Option<&TouchEvent> {
         match self {
             PlatformInput::Touch(event) => Some(event),
-            _ => None,
+            PlatformInput::KeyDown(_)
+            | PlatformInput::KeyUp(_)
+            | PlatformInput::ModifiersChanged(_)
+            | PlatformInput::MouseDown(_)
+            | PlatformInput::MouseUp(_)
+            | PlatformInput::MousePressure(_)
+            | PlatformInput::MouseMove(_)
+            | PlatformInput::MouseExited(_)
+            | PlatformInput::Scroll(_)
+            | PlatformInput::Pinch(_)
+            | PlatformInput::LongPress(_)
+            | PlatformInput::TouchDrag(_)
+            | PlatformInput::BackGesture(_)
+            | PlatformInput::FileDrop(_) => None,
         }
     }
 }

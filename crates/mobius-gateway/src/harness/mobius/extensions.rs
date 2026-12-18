@@ -676,7 +676,7 @@ fn tree_digest(root: &Path) -> Result<String> {
     let mut files = 0;
     let mut bytes = 0;
     PackageTree::Digest(&mut hash).walk(root, Path::new(""), &mut files, &mut bytes)?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex_lower(&hash.finalize()))
 }
 
 enum PackageTree<'a> {
@@ -742,7 +742,7 @@ impl PackageTree<'_> {
                     if metadata.is_file() {
                         hash.update([u8::from(is_executable(&metadata))]);
                         hash.update(metadata.len().to_le_bytes());
-                        std::io::copy(&mut fs::File::open(&path)?, *hash)?;
+                        std::io::copy(&mut fs::File::open(&path)?, &mut crate::HashWriter(hash))?;
                     }
                 }
             }

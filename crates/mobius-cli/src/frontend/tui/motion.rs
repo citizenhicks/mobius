@@ -3,6 +3,8 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::frontend::theme::LOGO_LINE;
+
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -21,6 +23,8 @@ const MOON_ENDS: [u32; 16] = [
 const BRAILLE_DOTS: [[u32; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 /// Width of the 16×16 moon mark in terminal columns (2 dots per column).
 pub(super) const MOON_LOGO_COLS: usize = 8;
+/// Height of the 16×16 moon mark in terminal rows (4 dots per row).
+pub(super) const MOON_LOGO_ROWS: usize = 4;
 
 const _: () = {
     assert!(SPINNER.len() == SPINNER_MARKERS.len());
@@ -66,6 +70,16 @@ pub(super) fn thinking_marker(active: bool) -> &'static str {
         thinking_marker_at(elapsed_since_start())
     } else {
         HALF_MOON
+    }
+}
+
+/// Two-cell braille moon mark for terminal tab titles, matching [`LOGO_LINE`] (`⢕⡷`) when still
+/// or under reduced motion and cycling the 34-frame macOS `ThinkingMark` phase loop when active.
+pub(crate) fn tab_moon(active: bool) -> &'static str {
+    if active && enabled() {
+        tab_moon_at(elapsed_since_start())
+    } else {
+        LOGO_LINE
     }
 }
 
@@ -139,6 +153,22 @@ const fn thinking_marker_at(elapsed: Duration) -> &'static str {
         10..=11 => "⢰ ",
         12..=13 => "⢐ ",
         _ => "⠐ ",
+    }
+}
+
+const fn tab_moon_at(elapsed: Duration) -> &'static str {
+    let step = elapsed.as_millis() / MOON_FRAME_MILLIS % MOON_CYCLE_FRAMES;
+    let frame = (MOON_RESTING_FRAME as u128 + step) % MOON_CYCLE_FRAMES;
+    let mirror = MOON_CYCLE_FRAMES - frame;
+    let phase = if frame < mirror { frame } else { mirror };
+    match phase {
+        0..=2 => "⢾⡷",
+        3..=5 => "⢼⡷",
+        6..=8 => LOGO_LINE,
+        9..=11 => "⠀⡷",
+        12..=13 => "⠀⠵",
+        14..=15 => "⠀⠰",
+        _ => "⠀⠐",
     }
 }
 
@@ -236,5 +266,20 @@ mod tests {
                 .iter()
                 .all(|row| row.chars().count() == MOON_LOGO_COLS)
         );
+    }
+
+    #[test]
+    fn tab_moon_starts_at_logo_line_keeps_fixed_two_cell_width_and_is_symmetric() {
+        assert_eq!(tab_moon(false), LOGO_LINE);
+        assert_eq!(tab_moon_at(Duration::ZERO), LOGO_LINE);
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..34 {
+            let glyph = tab_moon_at(Duration::from_millis(step * 125));
+            assert_eq!(glyph.chars().count(), 2);
+            seen.insert(glyph);
+        }
+        assert!(seen.contains("⢾⡷"));
+        assert!(seen.contains(LOGO_LINE));
+        assert!(seen.contains("⠀⠐"));
     }
 }

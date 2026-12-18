@@ -75,6 +75,7 @@ mod apply_patch;
 mod asynchronous;
 mod background_commands;
 mod batch_scheduling;
+mod code_mode;
 mod discovery;
 mod dispatch_safety;
 mod presentation;

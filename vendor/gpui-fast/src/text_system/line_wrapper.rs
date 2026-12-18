@@ -662,7 +662,7 @@ enum WrapBoundaryCandidate {
 }
 
 impl WrapBoundaryCandidate {
-    pub fn len_utf8(&self) -> usize {
+    fn len_utf8(&self) -> usize {
         match self {
             WrapBoundaryCandidate::Char { character } => character.len_utf8(),
             WrapBoundaryCandidate::Element { len_utf8: len, .. } => *len,
@@ -695,7 +695,7 @@ mod tests {
     fn build_wrapper() -> LineWrapper {
         let dispatcher = TestDispatcher::new(0);
         let cx = TestAppContext::build(dispatcher, None);
-        let id = cx.text_system().resolve_font(&font(".ZedMono"));
+        let id = cx.text_system().resolve_font(&font("Lilex"));
         LineWrapper::new(
             id,
             px(16.),
@@ -1506,10 +1506,6 @@ mod tests {
         );
     }
 
-    // For compatibility with the test macro
-    #[cfg(target_os = "macos")]
-    use crate as gpui;
-
     // These seem to vary wildly based on the text system.
     #[cfg(target_os = "macos")]
     #[crate::test]
@@ -1571,7 +1567,7 @@ mod tests {
     fn test_multiline_truncation_fits_within_wrapped_lines() {
         let mut wrapper = build_wrapper();
 
-        // With .ZedMono at 16px, each char is 9.6px wide.
+        // With Lilex at 16px, each char is 9.6px wide.
         // wrap_width = 72px fits ~7 chars per line.
         //
         // "aa bbbbbb cccccc dddddd eeee ffff" with wrap_width=72px wraps as:

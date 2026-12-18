@@ -340,7 +340,7 @@ impl Runner {
             ))
         })?;
         self.record_tools(tool_calls, failed_tool_calls)?;
-        for reported in results.iter().filter_map(|result| result.usage.as_ref()) {
+        for reported in results.iter().flat_map(|result| result.usage.iter()) {
             self.record_usage(&reported.route, &reported.usage).await?;
         }
         for result in results {
@@ -384,7 +384,7 @@ impl Runner {
 
 fn validate_batch_usage(results: &[ToolResult]) -> Result<bool> {
     let mut total = None;
-    for reported in results.iter().filter_map(|result| result.usage.as_ref()) {
+    for reported in results.iter().flat_map(|result| result.usage.iter()) {
         total
             .get_or_insert_with(TokenUsage::default)
             .checked_add(&reported.usage)
@@ -541,19 +541,19 @@ mod tests {
             "unpaid calls need no usage event"
         );
         for (result, tokens) in results.iter_mut().zip([7, 5]) {
-            result.usage = Some(ReportedToolUsage {
+            result.usage = vec![ReportedToolUsage {
                 route: "route".into(),
                 usage: TokenUsage {
                     total_tokens: tokens,
                     ..TokenUsage::default()
                 },
-            });
+            }];
         }
         assert!(
             validate_batch_usage(&results).unwrap(),
             "paid calls need a usage event"
         );
-        results[0].usage.as_mut().unwrap().usage.total_tokens = i64::MAX;
+        results[0].usage[0].usage.total_tokens = i64::MAX;
         assert!(
             matches!(validate_batch_usage(&results), Err(Error::Provider(_))),
             "overflow must fail before any observer is called"

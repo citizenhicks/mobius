@@ -8,7 +8,7 @@ use crate::ui::router::PageTab;
 use gpui::{
     App, AsyncWindowContext, BackgroundExecutor, Bounds, Context, IntoElement, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
-    Point, Result, Styled as _, Task, WeakEntity, Window, canvas, point,
+    Point, Result, Styled as _, Timer, WeakEntity, Window, canvas, point,
 };
 
 use mobius::SessionId;
@@ -59,7 +59,7 @@ pub(in crate::ui) fn watch(id: String) {
 }
 
 /// Waits `ms` milliseconds on the background executor.
-pub(super) fn wait(executor: &BackgroundExecutor, ms: u64) -> Task<()> {
+pub(super) fn wait(executor: &BackgroundExecutor, ms: u64) -> Timer {
     executor.timer(Duration::from_millis(ms))
 }
 

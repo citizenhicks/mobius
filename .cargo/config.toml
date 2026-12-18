@@ -1,4 +1,7 @@
 # The pinned stable toolchain's parallel frontend is still experimental.
+# Parallel const evaluation can visit strum FromRepr discriminant chains out of
+# order (e.g. monty's StaticStrings), so raise the minimum recursion limit when
+# `--jobs-frontend=8` is active; sequential stable builds need no extra limit.
 # The pinned CEF (Chromium) download is kept once per checkout instead of once per
 # build profile. An exported CEF_PATH takes precedence.
 [env]
@@ -6,4 +9,4 @@ RUSTC_BOOTSTRAP = "1"
 CEF_PATH = { value = "target/cef", relative = true }
 
 [build]
-rustflags = ["-Zunstable-options", "--jobs-frontend=8"]
+rustflags = ["-Zunstable-options", "--jobs-frontend=8", "-Zmin-recursion-limit=1024"]

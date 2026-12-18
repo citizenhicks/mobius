@@ -12,6 +12,7 @@ use ratatui::crossterm::event::{
     Event,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -299,6 +300,7 @@ fn install_panic_hook() {
                 drop(disable_raw_mode());
                 drop(execute!(
                     io::stdout(),
+                    Print(super::terminal_status::CLEAR_SEQUENCES),
                     Show,
                     DisableMouseCapture,
                     DisableBracketedPaste,
@@ -322,12 +324,16 @@ impl TerminalGuard {
         let guard = Self {
             mouse_capture: true,
         };
+        let initial_status = super::terminal_status::initial_sequences_for_cwd(
+            std::env::current_dir().ok().as_deref(),
+        );
         execute!(
             io::stdout(),
             EnterAlternateScreen,
             EnableMouseCapture,
             EnableBracketedPaste,
-            Hide
+            Hide,
+            Print(initial_status)
         )?;
         Ok(guard)
     }
@@ -358,6 +364,7 @@ impl Drop for TerminalGuard {
         }
         if let Err(error) = execute!(
             io::stdout(),
+            Print(super::terminal_status::CLEAR_SEQUENCES),
             Show,
             DisableMouseCapture,
             DisableBracketedPaste,
@@ -395,12 +402,12 @@ pub(super) fn page_canvas(frame: &mut ratatui::Frame<'_>, max_width: u16) -> rat
         area,
     );
 
-    let width = area.width.saturating_sub(4).min(max_width);
+    let width = area.width.min(max_width);
     ratatui::layout::Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
-        area.y.saturating_add(1),
+        area.y,
         width,
-        area.height.saturating_sub(2),
+        area.height,
     )
 }
 

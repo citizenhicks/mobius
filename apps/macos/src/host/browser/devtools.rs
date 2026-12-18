@@ -153,10 +153,6 @@ async fn accept(listener: std::os::unix::net::UnixListener, pages: Pages) -> std
 }
 
 /// Accepts a WebSocket whose path is a live token, and relays it to that token's page.
-#[expect(
-    clippy::result_large_err,
-    reason = "tungstenite's handshake callback refuses with its own HTTP response type"
-)]
 async fn serve(stream: UnixStream, pages: Pages, connection: u64) {
     let mut page = None;
     let config = WebSocketConfig::default()

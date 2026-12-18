@@ -510,3 +510,18 @@ pub(crate) fn preview_json(value: &serde_json::Value) -> String {
 pub(crate) fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
     value.split_at(value.floor_char_boundary(max_bytes)).0
 }
+
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const fn nibble(value: u8) -> char {
+        match value {
+            0..=9 => (b'0' + value) as char,
+            _ => (b'a' + (value - 10)) as char,
+        }
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        out.push(nibble(byte >> 4));
+        out.push(nibble(byte & 0x0f));
+    }
+    out
+}

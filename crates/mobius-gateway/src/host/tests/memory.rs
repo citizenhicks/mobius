@@ -30,7 +30,7 @@ async fn memory_pages_list_with_their_project_bot_links_and_edit_by_id() {
             .unwrap()
             .as_bytes(),
     );
-    let scope = format!("s-{digest:.32x}");
+    let scope = format!("s-{}", crate::hex_lower(&digest[..16]));
     std::fs::create_dir_all(root.join(&scope)).unwrap();
     std::fs::write(root.join(&scope).join("_scope.json"), owner.to_string()).unwrap();
     write_page(

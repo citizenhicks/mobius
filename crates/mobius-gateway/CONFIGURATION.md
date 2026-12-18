@@ -82,7 +82,8 @@ existing identities and blocks new pairing beyond that limit.
 
 Bot middleware settings expose `sandbox.tool_output_bytes` (40000; maximum 1048576)
 and `sandbox.background_commands` (12; maximum 256). Command capture and final tool
-rendering share the output budget. Tools expose `repeat_warning_calls` (12) and
+rendering share the output budget. Tools expose `mode` (unset for direct tool calling, or
+`code` for in-process sandboxed Python Code Mode), `repeat_warning_calls` (12), and
 `repeat_stop_calls` (21): identical calls with identical results in one turn first warn
 the model, then stop the turn with a warning. Polling tools are not counted. Compaction exposes `at_tokens` (250000),
 `reserve_tokens` (16384), `checkpoint_percent` (10 by default, maximum 50), `model_route` (unset uses

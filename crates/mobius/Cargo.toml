@@ -1,6 +1,6 @@
 [package]
 name = "mobius"
-version = "0.18.9"
+version = "0.18.11"
 edition.workspace = true
 rust-version.workspace = true
 description = "A small, modular Rust framework for building coding agents"
@@ -30,6 +30,8 @@ cap-std = "4"
 chrono.workspace = true
 diffy.workspace = true
 futures-util.workspace = true
+monty.workspace = true
+monty-types.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "rustls-no-provider", "stream"] }
 webpki.workspace = true
 rustls = { workspace = true, features = ["tls12"] }
@@ -53,7 +55,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-whichdisk = { version = "0.6", default-features = false }
+whichdisk = { version = "0.7", default-features = false }
 
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["hooks"] }

@@ -16,8 +16,9 @@ use super::{
 };
 use crate::frontend::catalog::{MenuItem, UiCatalog, background_jobs, is_background_jobs};
 use crate::frontend::dashboard::render_capability_overlay;
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::popup;
-use crate::frontend::terminal::{borrow_line, terminal_text};
+use crate::frontend::terminal::{borrow_line, terminal_text, truncate_width};
 use crate::frontend::theme::{
     CHEVRON_PREFIX, CURSOR_BLOCK, CURSOR_CARET, DOTTED_BORDER, LOGO_LINE, MESSAGE_INSET,
     POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, RULE_V,
@@ -46,6 +47,13 @@ const LOADER_COLUMNS: u16 = 8;
 const MIN_ACTIVITY_LABEL_WIDTH: usize = 12;
 
 pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCatalog) {
+    const TRANSCRIPT: usize = 0;
+    const CARD: usize = 1;
+    const MENU: usize = 2;
+    const HEADER: usize = 3;
+    const COMPOSER: usize = 4;
+    const FOOTER: usize = 5;
+
     let theme = current();
     let total_area = frame.area();
     frame.render_widget(
@@ -114,76 +122,150 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         && reference_suggestions.is_none())
     .then(|| state.slash_suggestions(catalog))
     .flatten();
-    let menu_height = reference_suggestions
+    let total_h = chat_area.height;
+    if total_h == 0 || chat_area.width == 0 {
+        return;
+    }
+    let menu_desired = reference_suggestions
         .or_else(|| slash_suggestions.as_ref().map(Vec::len))
         .map_or(0, |length| {
             u16::try_from(length.clamp(1, MAX_MENU_ROWS)).unwrap_or(0)
         });
     let (input, cursor_end) = marked_input(state);
-    let max_composer_height = chat_area
-        .height
-        .saturating_sub(menu_height.saturating_add(3))
-        .max(3);
-    let budget = Rect::new(0, 0, chat_area.width, max_composer_height);
-    let block = composer_block(state, budget);
-    let inner = block.inner(budget);
-    let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner.width);
+    let sample_block = composer_block(state, chat_area);
+    let border_v = layout::block_vertical_overhead(&sample_block);
+    let mut budget = VerticalBudget::<6>::new(total_h);
+
+    // 1. Composer minimum: 1 active input row plus frame chrome measured from Block::inner().
+    budget.grant(COMPOSER, 1);
+    let composer_bordered = budget.grant_all(COMPOSER, border_v);
+
+    // 2. Reserve at least 1 transcript row above the composer.
+    budget.grant(TRANSCRIPT, 1);
+
+    // 3. Reserve essential rows for active decision cards or completion menus before optional
+    //    single-line chrome so interactive prompts stay usable on short terminals.
+    let has_card = state.approval().is_some() || state.inline_question().is_some();
+    if has_card {
+        budget.grant(CARD, 2);
+    }
+    if menu_desired > 0 {
+        budget.grant(MENU, 1);
+    }
+
+    // 4. Single-line status header and key footer around the composer.
+    budget.grant(HEADER, 1);
+    budget.grant(FOOTER, 1);
+
+    // 5. Measure wrapped draft lines against the real inner width and cap multiline growth at
+    //    half of the remaining viewport so drafts scroll instead of crushing the transcript.
+    let composer_measure = Rect::new(0, 0, chat_area.width, budget.granted(COMPOSER));
+    let inner_width = if composer_bordered {
+        sample_block.inner(composer_measure).width
+    } else {
+        composer_measure.width
+    };
+    let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner_width);
     let input = Paragraph::new(input)
         .style(theme.style(Role::Text))
         .wrap(Wrap { trim: false });
-    let content_height = u16::try_from(input.line_count(inner.width.max(1)))
+    let draft_lines = u16::try_from(input.line_count(inner_width.max(1)))
         .unwrap_or(u16::MAX)
-        .min(inner.height);
-    let composer_height = max_composer_height - inner.height + content_height;
+        .max(1);
+    let extra_draft = draft_lines.saturating_sub(1);
+    budget.grant(COMPOSER, extra_draft.min(budget.remaining() / 2));
+
+    // 6. Expand completion menus and active decision cards up to their measured content heights,
+    //    returning any unused rows to the transcript.
+    if menu_desired > 0 {
+        let extra_menu = menu_desired.saturating_sub(budget.granted(MENU));
+        budget.grant(MENU, extra_menu);
+    }
+    let card_lines = if has_card {
+        let card_limit = budget.granted(CARD).saturating_add(budget.remaining());
+        let lines = if let Some(request) = state.approval() {
+            cards::approval_card_lines(state, request, chat_area.width, card_limit)
+        } else if let Some(question) = state.inline_question() {
+            cards::question_card_lines(state, question, chat_area.width, card_limit)
+        } else {
+            Vec::new()
+        };
+        let actual_height = layout::line_count(&lines).min(card_limit);
+        let granted = budget.granted(CARD);
+        if actual_height > granted {
+            budget.grant(CARD, actual_height - granted);
+        } else {
+            budget.shrink(CARD, actual_height);
+        }
+        lines
+    } else {
+        Vec::new()
+    };
+    budget.fill(TRANSCRIPT);
+
     let [
         transcript_area,
+        card_area,
         menu_area,
         header_area,
         composer_area,
         footer_area,
-    ] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(menu_height),
-        Constraint::Length(1),
-        Constraint::Length(composer_height),
-        Constraint::Length(1),
-    ])
-    .areas(chat_area);
+    ] = budget.split(chat_area);
+    let block = composer_bordered.then_some(sample_block);
 
     render_transcript(frame, state, transcript_area);
-    if reference_suggestions.is_some()
-        && let Some((_, _, suggestions)) = &state.reference_cache
-    {
-        state.reference_selection = state
-            .reference_selection
-            .min(suggestions.len().saturating_sub(1));
-        render_menu(
-            frame,
-            menu_area,
-            suggestions,
-            state.reference_selection,
-            false,
-        );
-    } else if let Some(suggestions) = slash_suggestions {
-        state.slash_selection = state
-            .slash_selection
-            .min(suggestions.len().saturating_sub(1));
-        render_menu(frame, menu_area, &suggestions, state.slash_selection, false);
+    if !card_area.is_empty() {
+        frame.render_widget(Paragraph::new(card_lines), card_area);
     }
-    frame.render_widget(
-        Paragraph::new(composer_header_line(state, header_area.width)),
-        header_area,
-    );
-    let body = block.inner(composer_area);
-    frame.render_widget(block, composer_area);
-    let scroll = input_row.saturating_sub(body.height.saturating_sub(1));
-    frame.render_widget(input.scroll((scroll, 0)), body);
-    render_footer(frame, state, footer_area);
+    if !menu_area.is_empty() {
+        if reference_suggestions.is_some()
+            && let Some((_, _, suggestions)) = &state.reference_cache
+        {
+            state.reference_selection = state
+                .reference_selection
+                .min(suggestions.len().saturating_sub(1));
+            render_menu(
+                frame,
+                menu_area,
+                suggestions,
+                state.reference_selection,
+                false,
+            );
+        } else if let Some(suggestions) = slash_suggestions {
+            state.slash_selection = state
+                .slash_selection
+                .min(suggestions.len().saturating_sub(1));
+            render_menu(frame, menu_area, &suggestions, state.slash_selection, false);
+        }
+    }
+    if !header_area.is_empty() {
+        frame.render_widget(
+            Paragraph::new(composer_header_line(state, header_area.width)),
+            header_area,
+        );
+    }
+    if let Some(block) = block {
+        let body = block.inner(composer_area);
+        frame.render_widget(block, composer_area);
+        let scroll = input_row.saturating_sub(body.height.saturating_sub(1));
+        frame.render_widget(input.scroll((scroll, 0)), body);
+    } else if !composer_area.is_empty() {
+        let scroll = input_row.saturating_sub(composer_area.height.saturating_sub(1));
+        frame.render_widget(input.scroll((scroll, 0)), composer_area);
+    }
+    if !footer_area.is_empty() {
+        render_footer(frame, state, footer_area);
+    }
     if let Some(picker) = state.picker.as_mut() {
         picker.selected = picker.selected.min(picker.match_count().saturating_sub(1));
         render_picker_popup(frame, picker);
     }
-    render_overlay(frame, state, transcript_area);
+    let overlay_host = if transcript_area.is_empty() {
+        chat_area
+    } else {
+        transcript_area
+    };
+    render_overlay(frame, state, overlay_host);
 }
 
 fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
@@ -209,9 +291,9 @@ fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
 
 fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
     let mut tail = Vec::new();
-    append_live_decorations(&mut tail, state, !state.transcript.is_empty(), area.width);
+    append_live_decorations(&mut tail, state, !state.transcript.is_empty());
     if state.transcript.is_empty() && tail.is_empty() {
-        tail = welcome_lines(state, area.width);
+        tail = welcome_lines(state, area.width, area.height);
     }
     state.reader.render(
         frame,
@@ -223,12 +305,7 @@ fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
     );
 }
 
-fn append_live_decorations(
-    lines: &mut Vec<Line<'static>>,
-    state: &TuiState,
-    has_content: bool,
-    width: u16,
-) {
+fn append_live_decorations(lines: &mut Vec<Line<'static>>, state: &TuiState, has_content: bool) {
     let mut has_content = has_content;
     for (capability, item) in state.visible_transcript_tails(std::time::Instant::now()) {
         if has_content {
@@ -260,17 +337,6 @@ fn append_live_decorations(
             "┊ /queued to edit queued messages",
             current().style(Role::Muted),
         ));
-    }
-    if let Some(request) = state.approval() {
-        if has_content {
-            lines.push(Line::default());
-        }
-        cards::push_approval_card(lines, state, request, width);
-    } else if let Some(question) = state.inline_question() {
-        if has_content {
-            lines.push(Line::default());
-        }
-        cards::push_question_card(lines, state, question, width);
     }
 }
 
@@ -1139,8 +1205,14 @@ const fn transcript_role(tone: TranscriptTone) -> Role {
 
 /// The chat header shown before the first message: the animated 16×16 thinkingsand moon
 /// cycling its phases beside the Bot summary, over a gently shimmering dotted rule.
-fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
+/// Adapts to both width and height, and truncates long values so lines never wrap and clip
+/// the top of the header off-screen.
+fn welcome_lines(state: &TuiState, width: u16, height: u16) -> Vec<Line<'static>> {
+    if height == 0 || width == 0 {
+        return Vec::new();
+    }
     let theme = current();
+    let max_cols = usize::from(width);
     let mut summary = state.agent_summary.lines().map(terminal_text);
     let heading = summary.next().unwrap_or_default();
     let heading = heading
@@ -1151,19 +1223,50 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     let workspace_line = summary
         .find(|line| line.starts_with("workspace: "))
         .unwrap_or_else(|| format!("workspace: {}", state.cwd));
+    let max_rows = usize::from(height);
     let name = Span::styled(
         "möbius",
         theme.style(Role::Text).add_modifier(Modifier::BOLD),
     );
-    if usize::from(width) < motion::MOON_LOGO_COLS + WELCOME_MIN_TEXT_WIDTH {
-        return vec![Line::from(vec![
-            Span::styled(format!("{LOGO_LINE} "), theme.style(Role::ThinkingSand)),
+    let full_width_fits = max_cols >= motion::MOON_LOGO_COLS + WELCOME_MIN_TEXT_WIDTH;
+    if !full_width_fits || max_rows < motion::MOON_LOGO_ROWS {
+        let logo_prefix = format!("{LOGO_LINE} ");
+        let prefix_cols = Span::raw(logo_prefix.as_str()).width() + name.width();
+        let mut line0 = vec![
+            Span::styled(logo_prefix, theme.style(Role::ThinkingSand)),
             name,
-            Span::styled(format!(" {heading}"), theme.style(Role::Muted)),
-        ])];
+        ];
+        if !heading.is_empty() && max_cols > prefix_cols + 1 {
+            let room = max_cols.saturating_sub(prefix_cols + 1);
+            line0.push(Span::styled(
+                format!(" {}", truncate_width(&heading, room)),
+                theme.style(Role::Muted),
+            ));
+        }
+        let mut compact = vec![Line::from(line0)];
+        let hint = truncate_width("Esc tasks centre · /resume chats · /help", max_cols);
+        if compact.len() < max_rows {
+            compact.push(Line::styled(hint, theme.style(Role::Muted)));
+        }
+        if compact.len() < max_rows {
+            let detail_line = if let Some(path) = workspace_line.strip_prefix("workspace: ") {
+                let short = crate::frontend::terminal::shorten_home(path);
+                let label = "workspace: ";
+                let room = max_cols.saturating_sub(label.len());
+                Line::from(vec![
+                    Span::styled(label, theme.style(Role::Muted)),
+                    Span::styled(truncate_width(&short, room), theme.style(Role::Neutral)),
+                ])
+            } else {
+                Line::styled(truncate_width(&details, max_cols), theme.style(Role::Muted))
+            };
+            compact.insert(1, detail_line);
+        }
+        return compact;
     }
     let moon = motion::moon_logo(motion::enabled());
     let moon_style = theme.style(Role::ThinkingSand);
+    let text_cols = max_cols.saturating_sub(motion::MOON_LOGO_COLS + 4);
     let row_prefix = |cell: String| {
         vec![
             Span::raw(" "),
@@ -1173,44 +1276,65 @@ fn welcome_lines(state: &TuiState, width: u16) -> Vec<Line<'static>> {
     };
     let [r0, r1, r2, r3] = moon;
     let mut line0 = row_prefix(r0);
+    let name_cols = name.width();
     line0.push(name);
-    if !heading.is_empty() {
+    if !heading.is_empty() && text_cols > name_cols + 2 {
         line0.push(Span::styled(
-            format!("  {heading}"),
+            format!(
+                "  {}",
+                truncate_width(&heading, text_cols.saturating_sub(name_cols + 2))
+            ),
             theme.style(Role::Info),
         ));
     }
     let mut line1 = row_prefix(r1);
     if let Some(model) = details.strip_prefix("model: ") {
-        line1.push(Span::styled("model: ", theme.style(Role::Muted)));
-        line1.push(Span::styled(model.to_owned(), theme.style(Role::Reasoning)));
+        let label = "model: ";
+        line1.push(Span::styled(label, theme.style(Role::Muted)));
+        line1.push(Span::styled(
+            truncate_width(model, text_cols.saturating_sub(label.len())),
+            theme.style(Role::Reasoning),
+        ));
     } else {
-        line1.push(Span::styled(details, theme.style(Role::Muted)));
+        line1.push(Span::styled(
+            truncate_width(&details, text_cols),
+            theme.style(Role::Muted),
+        ));
     }
     let mut line2 = row_prefix(r2);
     if let Some(path) = workspace_line.strip_prefix("workspace: ") {
-        line2.push(Span::styled("workspace: ", theme.style(Role::Muted)));
+        let label = "workspace: ";
+        let short = crate::frontend::terminal::shorten_home(path);
+        line2.push(Span::styled(label, theme.style(Role::Muted)));
         line2.push(Span::styled(
-            crate::frontend::terminal::shorten_home(path),
+            truncate_width(&short, text_cols.saturating_sub(label.len())),
             theme.style(Role::Neutral),
         ));
     } else {
-        line2.push(Span::styled(workspace_line, theme.style(Role::Muted)));
+        line2.push(Span::styled(
+            truncate_width(&workspace_line, text_cols),
+            theme.style(Role::Muted),
+        ));
     }
     let mut line3 = row_prefix(r3);
     line3.push(Span::styled(
-        "Esc tasks centre · /resume chats · /help",
+        truncate_width("Esc tasks centre · /resume chats · /help", text_cols),
         theme.style(Role::Muted),
     ));
-    let rule = dither::shimmer_trailing_rule(width.min(WELCOME_RULE_WIDTH), motion::elapsed());
-    vec![
+    let mut full = vec![
         Line::from(line0),
         Line::from(line1),
         Line::from(line2),
         Line::from(line3),
-        Line::default(),
-        Line::styled(rule, theme.style(Role::Neutral)),
-    ]
+    ];
+    let rule = dither::shimmer_trailing_rule(width.min(WELCOME_RULE_WIDTH), motion::elapsed());
+    if full.len() + 2 <= max_rows {
+        full.push(Line::default());
+        full.push(Line::styled(rule, theme.style(Role::Neutral)));
+    } else if full.len() < max_rows {
+        full.push(Line::styled(rule, theme.style(Role::Neutral)));
+    }
+    full
 }
 
 const fn tone_role(tone: FrontendTone) -> Role {

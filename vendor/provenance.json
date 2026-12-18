@@ -1,16 +1,16 @@
 [
   {
     "crate": "gpui-fast",
-    "version": "0.1.22",
-    "archive_sha256": "0000afd34f9b52f967d3a77ccc6d9c6316b7c8478c3630e4ed6afe4df2633ad3",
+    "version": "0.1.23",
+    "archive_sha256": "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39",
     "source_commit": "a2e2e1bd",
-    "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs"
+    "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs; Underline gains fast_motion"
   },
   {
     "crate": "gpui-fast-apple",
-    "version": "0.1.22",
-    "archive_sha256": "6d73a409cf2372fe37eab323b81541ba73ac6524ed72ce44337b91e2ee7c7e4f",
+    "version": "0.1.23",
+    "archive_sha256": "f02857bf7e02597504f9439e4c2ee462140eccd5a30cbfcb4cdfff572373286e",
     "source_commit": "a2e2e1bd",
-    "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs"
+    "manual_review": "runtime relocated into Fast; scoped replay, culling, frame completion, FPS and opacity repairs; DEP_GPUI_ROOT exports MotionTransform directly"
   }
 ]

@@ -163,7 +163,7 @@ fn check(scene: &Scene, scale: f32) -> usize {
         .shadows
         .iter()
         .map(|p| p.pad)
-        .chain(scene.underlines.iter().map(|p| p.pad))
+        .chain(scene.underlines.iter().map(|p| p.fast_motion))
         .chain(scene.monochrome_sprites.iter().map(|p| p.fast_motion))
         .chain(scene.polychrome_sprites.iter().map(|p| p.fast_motion));
     for (index, ours) in quads.chain(paths).chain(others.map(|index| (index, false))) {

@@ -258,3 +258,28 @@ fn pin_delete_confirmation_comfy_and_preview_render_cleanly() {
     assert!(screen.contains("1 / 3 · 0%"));
     assert!(screen.contains("^o compact"));
 }
+
+#[test]
+fn resume_picker_stays_usable_on_short_screens() {
+    let gateway = gateway_with_sessions();
+    let mut state = ResumeState::new(
+        ResumeContext {
+            current_session_id: None,
+            current_workspace_id: Some("ws-mobius".into()),
+            current_cwd: Some("/work/mobius".into()),
+        },
+        &gateway,
+    );
+
+    for (width, height) in [(60, 7), (40, 5)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| render_at(frame, &mut state, &gateway, 1_000_000))
+            .expect("draw short resume");
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("Fix iOS transcript"),
+            "session list missing on {width}x{height}:\n{screen}"
+        );
+    }
+}

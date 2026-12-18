@@ -8,12 +8,13 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use super::motion;
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal::{
     is_pristine_empty, now_unix_secs, relative_time, session_needs_you, session_title,
     shorten_home, truncate_width,
@@ -532,34 +533,53 @@ pub(super) fn render_at(
     state: &mut TasksCentreState,
     now_secs: i64,
 ) {
+    const HEADER: usize = 0;
+    const TABS: usize = 1;
+    const RULE: usize = 2;
+    const LIST: usize = 3;
+    const FOOTER: usize = 4;
+
     state.area = area;
     state.row_hits.clear();
     let theme = current();
     frame.render_widget(Block::default().style(theme.style(Role::Canvas)), area);
-    if area.width < 12 || area.height < 6 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let inner = Rect::new(
-        area.x.saturating_add(1),
-        area.y,
-        area.width.saturating_sub(2),
-        area.height,
-    );
-    let [header_area, tabs_area, rule_area, list_area, footer_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(2),
-    ])
-    .areas(inner);
+    let title_width = layout::line_width(&Line::from("Tasks Centre"));
+    let inner = layout::horizontal_inset(area, 1, title_width);
+    let footer_lines = footer_lines();
+    let footer_len = layout::line_count(&footer_lines);
 
-    render_header(frame, header_area, state);
-    render_tabs(frame, tabs_area, state);
-    frame.render_widget(Paragraph::new(rule_line(rule_area.width)), rule_area);
-    render_body(frame, list_area, state, now_secs);
-    render_footer(frame, footer_area);
+    let mut budget = VerticalBudget::<5>::new(inner.height);
+    // 1. Always reserve at least one row for the task list, then header, tabs, primary footer.
+    budget.grant(LIST, 1);
+    budget.grant(HEADER, 1);
+    budget.grant(TABS, 1);
+    budget.grant(FOOTER, footer_len.min(1));
+    // 2. Complete the two-row task card before adding the divider rule and second footer line.
+    budget.grant(LIST, 1);
+    budget.grant(RULE, 1);
+    budget.grant(FOOTER, footer_len.saturating_sub(1));
+    budget.fill(LIST);
+    let [header_area, tabs_area, rule_area, list_area, footer_area] = budget.split(inner);
+
+    if !header_area.is_empty() {
+        render_header(frame, header_area, state);
+    }
+    if !tabs_area.is_empty() {
+        render_tabs(frame, tabs_area, state);
+    }
+    if !rule_area.is_empty() {
+        frame.render_widget(Paragraph::new(rule_line(rule_area.width)), rule_area);
+    }
+    if !list_area.is_empty() {
+        render_body(frame, list_area, state, now_secs);
+    }
+    if !footer_area.is_empty() {
+        frame.render_widget(Paragraph::new(footer_lines), footer_area);
+    }
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, state: &TasksCentreState) {
@@ -821,7 +841,7 @@ fn task_subtitle(entry: &TaskEntry, now_secs: i64, budget: usize) -> String {
     }
 }
 
-fn render_footer(frame: &mut Frame<'_>, area: Rect) {
+fn footer_lines() -> Vec<Line<'static>> {
     let row1 = key_legend_compact(&[("enter", "open"), ("esc", "back"), ("↑/↓", "move")]);
     let row2 = key_legend_compact(&[
         ("tab", "filter"),
@@ -829,5 +849,5 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect) {
         ("p", "pin"),
         ("/", "find"),
     ]);
-    frame.render_widget(Paragraph::new(vec![row1, row2]), area);
+    vec![row1, row2]
 }

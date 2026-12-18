@@ -325,7 +325,7 @@ pub fn prompt_cache_key(session_id: &crate::SessionId) -> String {
     let mut digest = Sha256::new();
     digest.update(b"mobius/prompt-cache/v1/");
     digest.update(session_id.as_bytes());
-    format!("{:x}", digest.finalize())
+    crate::hex_lower(&digest.finalize())
 }
 
 /// Fallible asynchronous callback used to forward streaming provider events.

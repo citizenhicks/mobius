@@ -30,6 +30,7 @@ use super::{
 use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
 use crate::frontend::terminal::{Screen, TerminalGuard, next_input_batch};
+use crate::frontend::terminal_status::TerminalStatusReporter;
 use crate::frontend::{FrontendExit, bots, extensions, gateway, resume, setup};
 use mobius::backend::checkpoint::ExecutionOutcome;
 use mobius::protocol::{
@@ -179,6 +180,28 @@ fn captures_mouse(state: &TuiState) -> bool {
         .is_none_or(|preview| !matches!(preview.content, super::PreviewContent::Snapshot(_)))
 }
 
+/// Inspects a raw terminal input batch for resize and interaction signals before dispatch.
+fn inspect_input_batch(
+    batch: &[Result<TerminalEvent>],
+    state: &mut TuiState,
+    input_dirty: &mut bool,
+) -> bool {
+    let resized = batch
+        .iter()
+        .any(|event| matches!(event, Ok(TerminalEvent::Resize(_, _))));
+    let interacted = batch.iter().any(|event| {
+        matches!(event, Ok(TerminalEvent::Key(key)) if key.kind != KeyEventKind::Release)
+            || matches!(
+                event,
+                Ok(TerminalEvent::Paste(_) | TerminalEvent::FocusGained)
+            )
+    });
+    if interacted && state.clear_turn_outcome() {
+        *input_dirty = true;
+    }
+    resized
+}
+
 async fn restore_opening(
     sender: &GatewaySender,
     gateway: &ReadyPayload,
@@ -253,8 +276,16 @@ pub(in crate::frontend) async fn run(
     let mut pending_session_creation = None;
     let mut clipboard_preparation = None;
     let mut workspace_reference_open = false;
+    let mut last_size = terminal_dimensions(&terminal);
+    let mut terminal_status = TerminalStatusReporter::default();
     // Show the composer immediately while historical events hydrate in order.
-    draw(&mut terminal, &mut state, &catalog)?;
+    draw(
+        &mut terminal,
+        &mut state,
+        &catalog,
+        &mut last_size,
+        &mut terminal_status,
+    )?;
     let mut next_frame = super::frames::Pacer::new(Instant::now());
     state.git_diff_refresh = session.git.is_some();
     request_git_summary(&sender, &session.session.session_id, &mut state).await;
@@ -267,6 +298,8 @@ pub(in crate::frontend) async fn run(
             &mut dirty,
             replaying,
             &mut next_frame,
+            &mut last_size,
+            &mut terminal_status,
         )?;
         let redraw_deadline = next_redraw_deadline(dirty, replaying, &next_frame, &state);
         tokio::select! {
@@ -299,6 +332,7 @@ pub(in crate::frontend) async fn run(
             }
             batch = next_input_batch() => {
                 let mut input_dirty = false;
+                let resized = inspect_input_batch(&batch, &mut state, &mut input_dirty);
                 if let Some(next_exit) = handle_terminal_input(
                     batch,
                     &mut terminal,
@@ -317,7 +351,10 @@ pub(in crate::frontend) async fn run(
                     exit = next_exit;
                     break 'ui;
                 }
-                if input_dirty {
+                if resized {
+                    dirty = true;
+                    next_frame = super::frames::Pacer::new(Instant::now());
+                } else if input_dirty {
                     mark_dirty(&mut dirty, replaying, &mut next_frame);
                 }
                 request_open_reference_inventory(
@@ -411,6 +448,8 @@ pub(crate) async fn compose_new_chat(
     {
         state.open_bot_picker(&gateway.bots, Some(&workspace), &bot_id, false);
     }
+    let mut last_size = terminal_dimensions(&terminal);
+    let mut terminal_status = TerminalStatusReporter::default();
     loop {
         let targets = &gateway.agent_catalog.auto_routing.targets;
         state.cwd = if !explicit_workspace && targets.contains(&RouteTarget::Workspace) {
@@ -426,7 +465,13 @@ pub(crate) async fn compose_new_chat(
                 |b| format!("@{}", crate::frontend::terminal_text(&b.handle)),
             )
         };
-        draw(&mut terminal, &mut state, &catalog)?;
+        draw(
+            &mut terminal,
+            &mut state,
+            &catalog,
+            &mut last_size,
+            &mut terminal_status,
+        )?;
         let batch = tokio::select! {
             batch = next_input_batch() => batch,
             _ = animation.tick(), if state.is_animating() => continue,
@@ -1037,6 +1082,10 @@ fn mark_dirty(dirty: &mut bool, replaying: bool, next_frame: &mut super::frames:
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "frame pacing and terminal status updates share explicit render state"
+)]
 fn draw_if_dirty(
     terminal: &mut Screen,
     state: &mut TuiState,
@@ -1044,24 +1093,40 @@ fn draw_if_dirty(
     dirty: &mut bool,
     replaying: bool,
     next_frame: &mut super::frames::Pacer,
+    last_size: &mut (u16, u16),
+    terminal_status: &mut TerminalStatusReporter,
 ) -> Result<()> {
     if !*dirty || replaying {
         return Ok(());
     }
     let now = Instant::now();
     if now >= next_frame.deadline() {
-        draw(terminal, state, catalog)?;
+        draw(terminal, state, catalog, last_size, terminal_status)?;
         *dirty = false;
         next_frame.presented(Instant::now());
     }
     Ok(())
 }
 
-fn draw(terminal: &mut Screen, state: &mut TuiState, catalog: &UiCatalog) -> Result<()> {
-    io::stdout().sync_update(|_| -> Result<()> {
+fn draw(
+    terminal: &mut Screen,
+    state: &mut TuiState,
+    catalog: &UiCatalog,
+    last_size: &mut (u16, u16),
+    terminal_status: &mut TerminalStatusReporter,
+) -> Result<()> {
+    let size = terminal_dimensions(terminal);
+    let resized = size != *last_size;
+    io::stdout().sync_update(|stdout| -> Result<()> {
+        if resized {
+            crate::frontend::terminal::redraw_screen(terminal)?;
+        }
         terminal.draw(|frame| super::view::render(frame, state, catalog))?;
+        let status = state.tab_status();
+        terminal_status.sync(stdout, status, &state.cwd)?;
         Ok(())
     })??;
+    *last_size = size;
     Ok(())
 }
 

@@ -252,3 +252,289 @@ async fn split_editor_pane_routes_focus_keys_mouse_and_narrow_fallback() {
     assert!(changed);
     assert_eq!(action, UiAction::CloseEditor);
 }
+
+#[test]
+fn small_screens_keep_composer_and_top_welcome_visible_with_menus_and_long_paths() {
+    let catalog = default_catalog();
+    let mut state = state();
+    state.transcript.clear();
+    state.cwd = "/Users/example/Documents/very/long/nested/workspace/directory/path".into();
+    state.agent_summary = format!("MÖBIUS @dev\nmodel: gpt-6\nworkspace: {}", state.cwd);
+
+    // Short wide screen: compact welcome header fits without clipping row 0 off the top,
+    // and composer stays visible at the bottom.
+    for (width, height) in [(80, 10), (80, 8), (40, 6)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .expect("draw short welcome");
+        let buffer = terminal.backend().buffer();
+        let top_row: String = (0..width).map(|x| buffer[(x, 0)].symbol()).collect();
+        let screen = terminal.backend().to_string();
+        assert!(
+            top_row.contains("möbius"),
+            "top row clipped on {width}x{height}:\n{screen}"
+        );
+        assert!(
+            screen.contains("» █"),
+            "composer missing on {width}x{height}:\n{screen}"
+        );
+    }
+
+    // Open a full slash-command menu on a short screen: menu shrinks rather than pushing the
+    // composer off the bottom.
+    state.insert_text("/");
+    for (width, height) in [(60, 10), (60, 8), (40, 5)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .expect("draw short menu");
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("» /█"),
+            "composer pushed off by slash menu on {width}x{height}:\n{screen}"
+        );
+    }
+
+    // Ultra-short terminals drop chrome and borders before hiding the active input line.
+    for (width, height) in [(30, 3), (20, 2), (20, 1)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .expect("draw ultra-short");
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("» /█"),
+            "composer missing on ultra-short {width}x{height}:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn multiline_draft_caps_composer_height_to_preserve_transcript_on_small_screens() {
+    let catalog = default_catalog();
+    let mut state = state();
+    state.transcript.clear();
+    state.push("important transcript line", TranscriptTone::Assistant);
+    state.composer.text = (0..12)
+        .map(|i| format!("draft line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.composer.cursor = state.composer.text.len();
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("terminal");
+    terminal
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("draw multiline small");
+    let screen = terminal.backend().to_string();
+    assert!(
+        screen.contains("important transcript line"),
+        "multiline composer crushed transcript on 60x12:\n{screen}"
+    );
+    assert!(
+        screen.contains("draft line 11█"),
+        "active cursor line hidden on 60x12:\n{screen}"
+    );
+}
+
+#[test]
+fn approval_and_question_cards_fit_inside_short_viewports_with_composer() {
+    use mobius::protocol::{
+        ApprovalCall, ExecApprovalRequestEvent, FrontendAction, FrontendActionListItem,
+        FrontendBlock, FrontendBlockRole, FrontendEvent, FrontendListItemState, FrontendSlot,
+        FrontendSymbol, FrontendTone, FrontendWidget, FrontendWidgetContent, Op,
+    };
+
+    let catalog = default_catalog();
+    let mut state = state();
+    state.push("running checks", TranscriptTone::Assistant);
+    let long_preview = (0..14)
+        .map(|i| format!("command preview line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.begin_approval(ExecApprovalRequestEvent {
+        id: "req-1".into(),
+        turn_id: "turn-1".into(),
+        reason: "needs shell execution".into(),
+        calls: vec![ApprovalCall {
+            call_id: "c1".into(),
+            name: "bash".into(),
+            arguments: Default::default(),
+            preview: Some(FrontendBlock {
+                role: FrontendBlockRole::Tool,
+                title: "Bash · cargo test".into(),
+                text: long_preview,
+                ..Default::default()
+            }),
+        }],
+    });
+
+    for (width, height) in [(72, 11), (60, 9)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .expect("draw approval small");
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains("ALLOW") && screen.contains("Bash · cargo test"),
+            "approval header clipped on {width}x{height}:\n{screen}"
+        );
+        assert!(
+            screen.contains("1 Yes") && screen.contains("4 Stop the turn"),
+            "approval choices clipped on {width}x{height}:\n{screen}"
+        );
+        assert!(
+            screen.contains("» █"),
+            "composer missing under approval on {width}x{height}:\n{screen}"
+        );
+    }
+
+    state.remove_approval("req-1");
+    let question = FrontendWidget {
+        id: "q".into(),
+        slot: FrontendSlot::Attention,
+        text: "Questions".into(),
+        tone: FrontendTone::Neutral,
+        symbol: None,
+        icon_only: false,
+        progress: None,
+        count: Some(1),
+        priority: Default::default(),
+        action: None,
+        content: Some(FrontendWidgetContent::ActionList {
+            title: "Questions".into(),
+            actions: Vec::new(),
+            items: vec![FrontendActionListItem {
+                id: "q1".into(),
+                text: "Deploy now?".into(),
+                state: FrontendListItemState::Pending,
+                outcome: None,
+                actions: vec![
+                    FrontendAction {
+                        id: "yes".into(),
+                        label: "Yes".into(),
+                        symbol: FrontendSymbol::Custom("check".into()),
+                        tone: FrontendTone::Success,
+                        op: Op::Interrupt {
+                            turn_id: "turn-1".into(),
+                        },
+                        editor: None,
+                        input_from_label: false,
+                    },
+                    FrontendAction {
+                        id: "no".into(),
+                        label: "No".into(),
+                        symbol: FrontendSymbol::Custom("close".into()),
+                        tone: FrontendTone::Neutral,
+                        op: Op::Interrupt {
+                            turn_id: "turn-1".into(),
+                        },
+                        editor: None,
+                        input_from_label: false,
+                    },
+                ],
+            }],
+        }),
+    };
+    state.handle_agent_event(
+        EventMsg::Frontend(FrontendEvent::Widget {
+            capability: "questions".into(),
+            item: Arc::new(question),
+        }),
+        Vec::new(),
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 9)).expect("terminal");
+    terminal
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("draw question small");
+    let screen = terminal.backend().to_string();
+    assert!(
+        screen.contains("ASK") && screen.contains("Deploy now?") && screen.contains("1 Yes"),
+        "question card clipped on 60x9:\n{screen}"
+    );
+    assert!(
+        screen.contains("» █"),
+        "composer missing under question on 60x9:\n{screen}"
+    );
+}
+
+#[test]
+fn tab_status_tracks_turn_lifecycle_attention_and_interruption() {
+    use crate::frontend::terminal_status::{AttentionKind, TabStatus};
+    use mobius::protocol::{
+        ApprovalCall, ExecApprovalRequestEvent, FrontendBlock, FrontendBlockRole, TurnAbortedEvent,
+        TurnCompleteEvent, TurnStartedEvent,
+    };
+
+    let mut state = state();
+    assert_eq!(state.tab_status(), TabStatus::Idle);
+
+    state.handle_agent_event(
+        EventMsg::TurnStarted(TurnStartedEvent {
+            turn_id: "t1".into(),
+            idle: false,
+            model_context_window: None,
+        }),
+        Vec::new(),
+    );
+    assert_eq!(state.tab_status(), TabStatus::Working);
+
+    state.begin_approval(ExecApprovalRequestEvent {
+        id: "a1".into(),
+        turn_id: "t1".into(),
+        reason: "needs shell".into(),
+        calls: vec![ApprovalCall {
+            call_id: "c1".into(),
+            name: "bash".into(),
+            arguments: Default::default(),
+            preview: Some(FrontendBlock {
+                role: FrontendBlockRole::Tool,
+                title: "Bash · cargo test".into(),
+                ..Default::default()
+            }),
+        }],
+    });
+    assert_eq!(
+        state.tab_status(),
+        TabStatus::Attention {
+            kind: AttentionKind::Permission,
+            message: "Bash · cargo test",
+        }
+    );
+
+    state.remove_approval("a1");
+    assert_eq!(state.tab_status(), TabStatus::Working);
+
+    state.handle_agent_event(
+        EventMsg::TurnComplete(TurnCompleteEvent {
+            turn_id: "t1".into(),
+            idle: true,
+        }),
+        Vec::new(),
+    );
+    assert_eq!(state.tab_status(), TabStatus::Done);
+    assert!(state.clear_turn_outcome());
+    assert_eq!(state.tab_status(), TabStatus::Idle);
+
+    state.handle_agent_event(
+        EventMsg::TurnStarted(TurnStartedEvent {
+            turn_id: "t2".into(),
+            idle: false,
+            model_context_window: None,
+        }),
+        Vec::new(),
+    );
+    state.handle_agent_event(
+        EventMsg::TurnAborted(TurnAbortedEvent {
+            end_reason: None,
+            idle: true,
+            turn_id: "t2".into(),
+            reason: "interrupted".into(),
+        }),
+        Vec::new(),
+    );
+    assert_eq!(state.tab_status(), TabStatus::Interrupted);
+    assert!(state.clear_turn_outcome());
+    assert_eq!(state.tab_status(), TabStatus::Idle);
+}

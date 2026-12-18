@@ -1,6 +1,6 @@
 --- shaders.metal
 +++ shaders.metal
-@@ -66,0 +67,44 @@
+@@ -67,0 +68,44 @@
 +float2 apply_transformation(TransformationMatrix transformation, float2 position) {
 +  return float2(
 +    transformation.rotation_scale[0][0] * position.x + transformation.rotation_scale[0][1] * position.y,
@@ -45,16 +45,18 @@
 +  color.colors[1].color.a *= opacity;
 +  return color;
 +}
-@@ -85 +129,2 @@
+@@ -86 +130,2 @@
 -    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
 +    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -86,0 +132,4 @@
+@@ -87,0 +133,4 @@
 +  MotionTransform motion = motions[quad.fast_motion];
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
 +  quad.border_color.a *= motion.opacity;
-@@ -110,0 +111,142 @@
+@@ -109,0 +159,142 @@
++}
++
 +// A `blob` background: a soft solid marched along the view axis and lit under one fixed
 +// light, with two eyes drawn on its surface so they turn with it.
 +float blob_smin(float a, float b, float k) {
@@ -195,13 +197,11 @@
 +              step(0.0, facing.z) * step(0.0, surface.z);
 +  col = mix(col, float3(0.035, 0.035, 0.045) + 0.3 * pow(gloss, 60.0), ink);
 +  return float4(saturate(col), tint4.a);
-+}
-+
-@@ -113 +162,2 @@
+@@ -114 +305,2 @@
 -                              [[buffer(QuadInputIndex_Quads)]]) {
 +                              [[buffer(QuadInputIndex_Quads)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -118,0 +169,7 @@
+@@ -119,0 +312,7 @@
 +  MotionTransform motion = motions[quad.fast_motion];
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
@@ -209,65 +209,65 @@
 +  if (quad.background.tag == 4u) {
 +    return blob_fill(quad, motion, input.position.xy);
 +  }
-@@ -459 +513,2 @@
+@@ -460 +659,2 @@
 -    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
 +    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -461,0 +517,4 @@
+@@ -462,0 +663,4 @@
 +  MotionTransform motion = motions[quad.fast_motion];
 +  quad.bounds = move_bounds(quad.bounds, motion);
 +  quad.background = apply_opacity(quad.background, motion.opacity);
 +  quad.border_color.a *= motion.opacity;
-@@ -560 +619,2 @@
+@@ -561 +765,2 @@
 -    [[buffer(GlobalInputIndex_ViewportSize)]]) {
 +    [[buffer(GlobalInputIndex_ViewportSize)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -562,0 +623,4 @@
+@@ -563,0 +769,4 @@
 +  MotionTransform motion = motions[shadow.pad];
 +  shadow.bounds = move_bounds(shadow.bounds, motion);
 +  shadow.shape_bounds = move_bounds(shadow.shape_bounds, motion);
 +  shadow.color.a *= motion.opacity;
-@@ -585 +649,2 @@
+@@ -586 +795,2 @@
 -                                [[buffer(ShadowInputIndex_Shadows)]]) {
 +                                [[buffer(ShadowInputIndex_Shadows)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -586,0 +652,4 @@
+@@ -587,0 +798,4 @@
 +  MotionTransform motion = motions[shadow.pad];
 +  shadow.bounds = move_bounds(shadow.bounds, motion);
 +  shadow.shape_bounds = move_bounds(shadow.shape_bounds, motion);
 +  shadow.color.a *= motion.opacity;
-@@ -624 +693,2 @@
+@@ -625 +839,2 @@
 -    [[buffer(GlobalInputIndex_ViewportSize)]]) {
 +    [[buffer(GlobalInputIndex_ViewportSize)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -626,0 +697,3 @@
-+  MotionTransform motion = motions[underline.pad];
+@@ -627,0 +843,3 @@
++  MotionTransform motion = motions[underline.fast_motion];
 +  underline.bounds = move_bounds(underline.bounds, motion);
 +  underline.color.a *= motion.opacity;
-@@ -640 +713,2 @@
+@@ -641 +859,2 @@
 -                                   [[buffer(UnderlineInputIndex_Underlines)]]) {
 +                                   [[buffer(UnderlineInputIndex_Underlines)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -648,0 +723,3 @@
-+  MotionTransform motion = motions[underline.pad];
+@@ -649,0 +869,3 @@
++  MotionTransform motion = motions[underline.fast_motion];
 +  underline.bounds = move_bounds(underline.bounds, motion);
 +  underline.color.a *= motion.opacity;
-@@ -669,0 +747 @@
+@@ -670,0 +893 @@
 +  uint fast_motion [[flat]];
-@@ -682 +760,2 @@
+@@ -684 +907,2 @@
 -    [[buffer(SpriteInputIndex_AtlasTextureSize)]]) {
 +    [[buffer(SpriteInputIndex_AtlasTextureSize)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -684,0 +764,2 @@
+@@ -686,0 +911,2 @@
 +  MotionTransform motion = motions[sprite.fast_motion];
 +  sprite.transformation = compose(motion.transformation, sprite.transformation);
-@@ -691,0 +773 @@
+@@ -693,0 +920 @@
 +      sprite.fast_motion,
-@@ -701 +783,2 @@
+@@ -704 +931,2 @@
 -    texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
 +    texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -711,0 +795,20 @@
+@@ -716,0 +945,20 @@
 +  // A highlight composites `layers` bands of its color over the glyph, each covering the
 +  // pixels nearer its centre than its radius, which shrinks evenly per band.
 +  MotionTransform motion = motions[input.fast_motion];
@@ -288,40 +288,40 @@
 +    color.a *= saturate((motion.reveal_edge - input.position.x) / motion.reveal_feather + 0.5);
 +  }
 +  color.a *= motion.opacity;
-@@ -728 +831,2 @@
+@@ -734 +982,2 @@
 -    [[buffer(SpriteInputIndex_AtlasTextureSize)]]) {
 +    [[buffer(SpriteInputIndex_AtlasTextureSize)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -730,0 +835,3 @@
+@@ -736,0 +986,3 @@
 +  MotionTransform motion = motions[sprite.fast_motion];
 +  sprite.bounds = move_bounds(sprite.bounds, motion);
 +  sprite.opacity *= motion.opacity;
-@@ -749 +856,2 @@
+@@ -756 +1008,2 @@
 -    texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
 +    texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -758,0 +867,3 @@
+@@ -767,0 +1021,3 @@
 +  MotionTransform motion = motions[sprite.fast_motion];
 +  sprite.bounds = move_bounds(sprite.bounds, motion);
 +  sprite.opacity *= motion.opacity;
-@@ -771,0 +883 @@
+@@ -780,0 +1037 @@
 +  float2 local_position;
-@@ -783 +895,2 @@
+@@ -792 +1049,2 @@
 -    [[buffer(GlobalInputIndex_ViewportSize)]]) {
 +    [[buffer(GlobalInputIndex_ViewportSize)]],
 +    constant MotionTransform *motions [[buffer(27)]]) {
-@@ -795,0 +909,6 @@
+@@ -804,0 +1063,6 @@
 +  MotionTransform motion = motions[paint.fast_motion];
 +  if (paint.fast_motion != 0u) {
 +    top_left = float2(tile.top_left.x, tile.top_left.y);
 +    bottom_right = float2(tile.bottom_right.x, tile.bottom_right.y);
 +  }
 +  paint.color = apply_opacity(paint.color, motion.opacity);
-@@ -801 +920,2 @@
+@@ -810 +1074,2 @@
 -      to_device_position_impl(position, viewport_size),
 +      position,
 +      to_device_position_impl(apply_transformation(motion.transformation, position), viewport_size),
-@@ -881 +1001,10 @@
+@@ -890 +1155,10 @@
 -  float2 center = floor(input.position.xy) + 0.5;
 +  PathTile tile = tiles[input.tile_id];
 +  PathPaint paint = paints[tile.paint];
@@ -333,9 +333,9 @@
 +    }
 +  }
 +  float2 center = input.local_position;
-@@ -886,2 +1014,0 @@
+@@ -895,2 +1168,0 @@
 -  PathTile tile = tiles[input.tile_id];
 -  PathPaint paint = paints[tile.paint];
-@@ -920 +1047 @@
+@@ -929 +1201 @@
 -                                  paint.bounds, input.position.xy);
 +                                  paint.bounds, input.local_position);

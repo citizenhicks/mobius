@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::host::agent_browser::{self, BrowserEvent, BrowserInput};
-use gpui::{ImageSource, ObjectFit, RenderImage, ScrollDelta};
+use gpui::{ImageSource, ObjectFit, RenderImage};
 use mobius::SessionId;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -218,6 +218,31 @@ impl Workspace {
         page_point(position, view.bounds.get(), (*width, *height))
     }
 
+    fn scroll_browser(&mut self, id: &str, event: &ScrollEvent) {
+        let Some((x, y)) = self.browser_point(id, event.position) else {
+            return;
+        };
+        let viewport = self
+            .content
+            .agent_browsers
+            .get(id)
+            .and_then(|view| view.frame.as_ref())
+            .map_or_else(Size::default, |(_, width, height)| {
+                size(px(*width), px(*height))
+            });
+        let delta = event.delta.pixel_delta_for_viewport(px(40.), viewport);
+        // DevTools scrolls down for a positive delta; GPUI reports the finger's motion.
+        self.send_browser_input(
+            id,
+            BrowserInput::Wheel {
+                x,
+                y,
+                dx: -f32::from(delta.x),
+                dy: -f32::from(delta.y),
+            },
+        );
+    }
+
     pub(super) fn agent_browser_document(&self, tab_id: &str, cx: &Context<Self>) -> AnyElement {
         let p = self.palette;
         let Some(view) = self.content.agent_browsers.get(tab_id) else {
@@ -325,23 +350,7 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, _| {
-                let Some((x, y)) = this.browser_point(&wheel, event.position) else {
-                    return;
-                };
-                let (dx, dy) = match event.delta {
-                    ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-                    ScrollDelta::Lines(delta) => (delta.x * 40., delta.y * 40.),
-                };
-                // DevTools scrolls down for a positive delta; GPUI reports the finger's motion.
-                this.send_browser_input(
-                    &wheel,
-                    BrowserInput::Wheel {
-                        x,
-                        y,
-                        dx: -dx,
-                        dy: -dy,
-                    },
-                );
+                this.scroll_browser(&wheel, event);
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let keystroke = &event.keystroke;

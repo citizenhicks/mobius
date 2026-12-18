@@ -21,7 +21,7 @@ decisions_path = "systemone"
 # App attribution for OpenRouter rankings and analytics.
 [headers]
 HTTP-Referer = "https://mobius.thinkingsand.dev"
-X-OpenRouter-Title = "möbius"
+X-OpenRouter-Title = "mobius"
 X-OpenRouter-Categories = "personal-agent"
 
 [dictation]
