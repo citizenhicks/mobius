@@ -1,0 +1,3 @@
+# mobius 0.18.12
+
+Fixes Code Mode diagnostics and sandbox runtime edge cases in the tools middleware: missing Python builtins and undefined callables now raise an actionable `NameError` listing available async tools instead of returning a fake coroutine, unsupported module imports raise `ModuleNotFoundError` with dynamically listed built-in modules or direct-call guidance for pre-bound tools instead of `PermissionError`, blocked OS calls name the exact disabled operation, `time.process_time()` tracks elapsed runtime, and Code Mode instructions clarify built-in modules, Python subset boundaries, and direct calls for top-level tools outside `execute_code`.
