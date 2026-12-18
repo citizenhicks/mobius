@@ -375,6 +375,7 @@ impl Pages {
             .open(&path)
             .await?;
         file.write_all(entry.as_bytes()).await?;
+        file.flush().await?;
         Ok(())
     }
 
