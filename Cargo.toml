@@ -45,24 +45,26 @@ repository = "https://github.com/citizenhicks/mobius"
 publish = ["crates-io"]
 
 [workspace.dependencies]
-base64 = "0.22"
+base64 = "0.23"
 # Chromium, embedded: one pinned CEF build shared by the macOS app and its helper processes.
-cef = { version = "=158.0.0", default-features = false, features = ["sandbox"] }
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4.6.7", features = ["derive"] }
-diffy = "0.4.2"
+clap = { version = "4.6.10", features = ["derive"] }
+diffy = "0.5.2"
 futures-util = { version = "0.3", features = ["sink"] }
-gpui = { package = "gpui-fast", version = "=0.1.22" }
-mobius = { version = "=0.18.9", path = "crates/mobius" }
+gpui = { package = "gpui-fast", version = "=0.1.23" }
+mobius = { version = "=0.18.11", path = "crates/mobius" }
 mobius-client = { path = "crates/mobius-client" }
-mobius-gateway = { version = "=0.18.9", path = "crates/mobius-gateway" }
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
+mobius-gateway = { version = "=0.18.11", path = "crates/mobius-gateway" }
+monty = "1.7.0"
+monty-types = "1.7.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive", "rc"] }
 # Use the same JSON object ordering in standalone and desktop builds.
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
@@ -174,9 +176,6 @@ case_sensitive_file_extension_comparisons = "deny"
 cast_precision_loss = "deny"
 
 [patch.crates-io]
-# Keep the unused Kit backend and its dependency tree out of locked vendor builds.
-gpui-pre = { path = "vendor/gpui-pre" }
-
 # GPU-presented motion: implementation and proposed API exception are in vendor/README.md.
 gpui-fast = { path = "vendor/gpui-fast" }
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }

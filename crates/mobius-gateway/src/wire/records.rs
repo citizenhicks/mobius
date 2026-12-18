@@ -262,11 +262,15 @@ pub fn content_revision(value: &impl Serialize) -> String {
     let mut hasher = Sha256::new();
     // Serde emits short fragments. Feed larger blocks into the digest while
     // keeping memory bounded even when a session catalog is large.
-    if let Err(error) = serde_json::to_writer(std::io::BufWriter::new(&mut hasher), value) {
+    if let Err(error) = serde_json::to_writer(
+        std::io::BufWriter::new(crate::HashWriter(&mut hasher)),
+        value,
+    ) {
         tracing::warn!(%error, "catalog revision covers a partially serialized record");
     }
     // The first 16 digest bytes, as 32 hex digits.
-    format!("{:.32x}", hasher.finalize())
+    let digest = hasher.finalize();
+    crate::hex_lower(digest.get(..16).unwrap_or(&digest))
 }
 
 /// A cacheable part of the Ready catalog.

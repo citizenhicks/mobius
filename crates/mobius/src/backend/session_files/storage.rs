@@ -376,7 +376,7 @@ pub(super) async fn hash_file(path: &Path) -> Result<String> {
                 .ok_or_else(|| Error::Tool("file reader overran its buffer".into()))?,
         );
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(crate::hex_lower(&hasher.finalize()))
 }
 
 pub(super) async fn validate_content_blob(

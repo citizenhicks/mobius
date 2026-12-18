@@ -993,7 +993,7 @@ impl PreToolUseContext<'_> {
     /// Returns whether the current call targets a tool that declares itself read-only.
     #[must_use]
     pub fn call_is_read_only(&self) -> bool {
-        self.tools.is_read_only(&self.call.name)
+        self.tools.call_is_read_only(self.call)
     }
 
     /// Replaces the tool name and arguments while preserving the provider call ID.

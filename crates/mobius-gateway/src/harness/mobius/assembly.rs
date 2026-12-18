@@ -955,7 +955,7 @@ fn build_middleware(
                     } else {
                         Tools::reading(Arc::clone(session_files))
                     };
-                    Arc::new(tools.repeat_limits(
+                    Arc::new(tools.tool_mode(prepared.settings.tool_mode).repeat_limits(
                         prepared.settings.repeat_warning_calls,
                         prepared.settings.repeat_stop_calls,
                     ))

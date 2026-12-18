@@ -8,7 +8,7 @@ use gpui::{
     AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
     ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "headless-renderer"))]
 use image::RgbaImage;
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
 use objc2_core_foundation::{CFRetained, CGSize};
@@ -32,7 +32,7 @@ use objc2_metal::{
     MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage, MTLViewport,
 };
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "headless-renderer"))]
 use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
@@ -135,6 +135,7 @@ pub struct MetalRenderer {
     /// Whether the last scene drawn to the layer let native views show through it.
     shows_native_views: bool,
     pub(crate) fast_layers: crate::fast::layers::TileCache,
+    pub(crate) fast_missed_present: crate::fast::missed_present::MissedPresent,
     pub(crate) command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -155,7 +156,7 @@ pub struct MetalRenderer {
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "headless-renderer"))]
     headless_render_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
 }
 
@@ -207,11 +208,6 @@ impl MetalRenderer {
         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
         layer.setOpaque(!transparent);
         layer.setMaximumDrawableCount(3);
-        // Allow texture reading for visual tests and UI automation screenshots
-        // (captures without ScreenCaptureKit). Only debug builds pay the
-        // presentation cost, even when `test-support` is compiled in.
-        #[cfg(all(feature = "test-support", debug_assertions))]
-        layer.setFramebufferOnly(false);
         layer.setNeedsDisplayOnBoundsChange(true);
         // UIKit sizes a view's backing layer itself; only AppKit-hosted
         // layers need to track their superlayer's bounds.
@@ -226,7 +222,7 @@ impl MetalRenderer {
     ///
     /// This renderer can render scenes to images without requiring a CAMetalLayer,
     /// window, or AppKit. Use `render_scene_to_image()` to render scenes.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "headless-renderer"))]
     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
         let device = Self::create_device()?;
         Self::new_internal(device, None, true, instance_buffer_pool)
@@ -405,6 +401,7 @@ impl MetalRenderer {
             opaque,
             shows_native_views: false,
             fast_layers: Default::default(),
+            fast_missed_present: crate::fast::missed_present::MissedPresent::default(),
             command_queue,
             path_tiles_pipeline_state,
             shadows_pipeline_state,
@@ -421,7 +418,7 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
-            #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+            #[cfg(any(test, feature = "headless-renderer"))]
             headless_render_target: None,
         })
     }
@@ -487,13 +484,24 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
+        // A frame presented with the window's resize transaction first waits for
+        // the frames already committed, so none drawn at an older size is
+        // presented after it.
+        if self.presents_with_transaction
+            && let Some(flush) = self.command_queue.commandBuffer()
+        {
+            flush.commit();
+            flush.waitUntilCompleted();
+        }
         let Some(drawable) = layer.nextDrawable() else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
                 layer.drawableSize()
             );
+            crate::fast::missed_present::no_drawable(&self.fast_missed_present, &layer);
             return;
         };
+        crate::fast::missed_present::got_drawable(&self.fast_missed_present);
         // The drawable was sized when the layer handed it out, which can be
         // before a resize the layer has since taken.
         let texture = drawable.texture();
@@ -602,16 +610,12 @@ impl MetalRenderer {
     ///
     /// This is the primary method for headless rendering. It creates an offscreen
     /// texture, renders the scene to it, and returns the pixel data as an RGBA image.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "headless-renderer"))]
     pub fn render_scene_to_image(
         &mut self,
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> Result<RgbaImage> {
-        if size.width.0 <= 0 || size.height.0 <= 0 {
-            anyhow::bail!("Invalid size for render_scene_to_image: {:?}", size);
-        }
-
         // Headless callers do not have a Cocoa event-loop pool to release
         // autoreleased command buffers and render-pass descriptors.
         objc2::rc::autoreleasepool(|_| self.render_offscreen(scene, size))
@@ -619,11 +623,9 @@ impl MetalRenderer {
 
     /// Renders a scene into a new offscreen texture of `size` and reads it
     /// back, without presenting anything.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "headless-renderer"))]
     fn render_offscreen(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<RgbaImage> {
-        if size.width.0 <= 0 || size.height.0 <= 0 {
-            anyhow::bail!("Invalid size for render_offscreen: {:?}", size);
-        }
+        check_render_target_size(size)?;
 
         let texture_descriptor = MTLTextureDescriptor::new();
         // SAFETY: The dimensions are positive and this descriptor creates a 2D texture.
@@ -672,15 +674,13 @@ impl MetalRenderer {
     /// encoding, instance buffer writes, command submission) and is used by
     /// headless benchmark rendering, where the produced pixels are never
     /// inspected.
-    #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+    #[cfg(any(test, feature = "headless-renderer"))]
     pub fn render_scene(
         &mut self,
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        if size.width.0 <= 0 || size.height.0 <= 0 {
-            anyhow::bail!("Invalid size for render_scene: {:?}", size);
-        }
+        check_render_target_size(size)?;
 
         objc2::rc::autoreleasepool(|_| {
             let needs_new_target = self.headless_render_target.as_ref().is_none_or(|texture| {
@@ -1355,7 +1355,7 @@ fn new_command_encoder_for_texture(
     Ok(command_encoder)
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "headless-renderer"))]
 fn read_texture_to_image(texture: &ProtocolObject<dyn MTLTexture>) -> Result<RgbaImage> {
     let width = texture.width() as u32;
     let height = texture.height() as u32;
@@ -1697,7 +1697,7 @@ pub struct SurfaceBounds {
     pub content_mask: ContentMask<ScaledPixels>,
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "headless-renderer"))]
 pub struct MetalHeadlessRenderer {
     renderer: MetalRenderer,
     /// Frames submitted by `render_scene` whose GPU time hasn't been read yet,
@@ -1740,7 +1740,23 @@ impl MetalHeadlessRenderer {
     }
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+/// Fails unless Metal can create a render target of `size`.
+#[cfg(any(test, feature = "headless-renderer"))]
+fn check_render_target_size(size: Size<DevicePixels>) -> Result<()> {
+    use crate::metal_atlas::MAX_TEXTURE_SIZE;
+
+    let Size { width, height } = size;
+    anyhow::ensure!(
+        width.0 > 0
+            && height.0 > 0
+            && width <= MAX_TEXTURE_SIZE.width
+            && height <= MAX_TEXTURE_SIZE.height,
+        "can't render into a {width:?} by {height:?} target, the most is {MAX_TEXTURE_SIZE:?}"
+    );
+    Ok(())
+}
+
+#[cfg(any(test, feature = "headless-renderer"))]
 impl MetalHeadlessRenderer {
     pub fn new() -> Result<Self> {
         let instance_buffer_pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
@@ -1755,7 +1771,7 @@ impl MetalHeadlessRenderer {
     }
 }
 
-#[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+#[cfg(any(test, feature = "headless-renderer"))]
 impl gpui::PlatformHeadlessRenderer for MetalHeadlessRenderer {
     fn render_scene_to_image(
         &mut self,

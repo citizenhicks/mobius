@@ -101,8 +101,9 @@ async fn openrouter_keeps_model_attribution_and_auto_detects_language() {
             mpsc::channel(1).0,
         )
         .await;
+    let transcript = result.unwrap();
     server.await.unwrap();
-    assert_eq!(result.unwrap(), "Bonjour");
+    assert_eq!(transcript, "Bonjour");
 }
 
 #[test]

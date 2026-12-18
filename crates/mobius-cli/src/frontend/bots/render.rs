@@ -2,7 +2,7 @@ use mobius::protocol::ModelStepContentPhase;
 use mobius_gateway::wire::{BotRecord, ReadyPayload, RoutineScheduleKind, TranscriptItemContent};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
-use ratatui::widgets::{ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, ListState, Paragraph, Wrap};
 use std::borrow::Cow;
 
 use super::form::{BotFormMode, Form, RoutineForm};
@@ -10,47 +10,83 @@ use super::state::{
     BOT_ROWS, BotRow, BotsState, Confirmation, Page, routine_run_label, runs_for_routine,
     sessions_for_bot,
 };
+use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal_text;
 use crate::frontend::theme::{
-    CHEVRON, PAGE_WIDTH_WIDE, Role, brand_header, current, key_legend_compact,
-    panel as theme_panel, selectable_list,
+    CHEVRON, PAGE_WIDTH_WIDE, Role, adaptive_panel, brand_header, current, key_legend_compact,
+    selectable_list,
 };
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &BotsState, gateway: &ReadyPayload) {
+    const HEADER: usize = 0;
+    const BODY: usize = 1;
+    const NOTICE: usize = 2;
+    const FOOTER: usize = 3;
+
     let theme = current();
     let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_WIDE);
-    let [header, body, notice, footer] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Min(8),
-        Constraint::Length(2),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    frame.render_widget(
-        Paragraph::new(vec![
-            brand_header("Bots"),
-            Line::styled(
-                format!("  {}", terminal_text(&gateway.machine_name)),
-                theme.style(Role::Muted),
-            ),
-        ]),
-        header,
-    );
-    if let Some(form) = &state.form {
-        render_form(frame, body, form);
-    } else {
-        match &state.page {
-            Page::Root => render_root(frame, body, state, gateway),
-            Page::Bot(id) => render_bot(frame, body, state, gateway, id),
-            Page::Conversations(id) => render_conversations(frame, body, state, gateway, id),
-            Page::Routines(id) => render_routines(frame, body, state, gateway, id),
-            Page::Routine { routine_id, .. } => render_routine(frame, body, state, routine_id),
-            Page::Runs { routine_id, .. } => render_runs(frame, body, state, routine_id),
-            Page::Run { .. } => render_run(frame, body, state),
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let header_lines = vec![
+        brand_header("Bots"),
+        Line::styled(
+            format!("  {}", terminal_text(&gateway.machine_name)),
+            theme.style(Role::Muted),
+        ),
+    ];
+    let notice_content = notice_content(state);
+    let notice_len = notice_content.as_ref().map_or(0, |(text, _)| {
+        let count = Paragraph::new(text.as_ref())
+            .wrap(Wrap { trim: false })
+            .line_count(area.width.max(1));
+        u16::try_from(count).unwrap_or(u16::MAX)
+    });
+    let footer_line = footer_line(state);
+    let header_len = layout::line_count(&header_lines);
+
+    let mut budget = VerticalBudget::<4>::new(area.height);
+    budget.grant(BODY, 1);
+    budget.grant(NOTICE, notice_len.min(1));
+    budget.grant(HEADER, header_len.min(1));
+    budget.grant(FOOTER, 1);
+    budget.grant(BODY, layout::panel_min_height().saturating_sub(1));
+    budget.grant(NOTICE, notice_len.saturating_sub(1));
+    budget.grant(HEADER, header_len.saturating_sub(1));
+    budget.fill(BODY);
+    let [header, body, notice, footer] = budget.split(area);
+
+    if !header.is_empty() {
+        frame.render_widget(Paragraph::new(header_lines), header);
+    }
+    if !body.is_empty() {
+        if let Some(form) = &state.form {
+            render_form(frame, body, form);
+        } else {
+            match &state.page {
+                Page::Root => render_root(frame, body, state, gateway),
+                Page::Bot(id) => render_bot(frame, body, state, gateway, id),
+                Page::Conversations(id) => render_conversations(frame, body, state, gateway, id),
+                Page::Routines(id) => render_routines(frame, body, state, gateway, id),
+                Page::Routine { routine_id, .. } => render_routine(frame, body, state, routine_id),
+                Page::Runs { routine_id, .. } => render_runs(frame, body, state, routine_id),
+                Page::Run { .. } => render_run(frame, body, state),
+            }
         }
     }
-    render_notice(frame, notice, state);
-    frame.render_widget(Paragraph::new(footer_line(state)), footer);
+    if !notice.is_empty()
+        && let Some((text, role)) = notice_content
+    {
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(theme.style(role))
+                .wrap(Wrap { trim: false }),
+            notice,
+        );
+    }
+    if !footer.is_empty() {
+        frame.render_widget(Paragraph::new(footer_line), footer);
+    }
 }
 
 fn render_form(frame: &mut ratatui::Frame<'_>, area: Rect, form: &Form) {
@@ -151,17 +187,19 @@ fn render_form(frame: &mut ratatui::Frame<'_>, area: Rect, form: &Form) {
             current().style(Role::Error),
         ));
     }
+    let block = panel(title, area);
+    let inner = block.inner(area);
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
     let scroll = if matches!(form, Form::Bot(bot) if bot.row >= 2) {
         paragraph
-            .line_count(area.width.saturating_sub(2))
-            .saturating_sub(usize::from(area.height.saturating_sub(2)))
+            .line_count(inner.width.max(1))
+            .saturating_sub(usize::from(inner.height))
     } else {
         0
     };
     frame.render_widget(
         paragraph
-            .block(panel(title))
+            .block(block)
             .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         area,
     );
@@ -209,8 +247,6 @@ fn render_root(
     state: &BotsState,
     gateway: &ReadyPayload,
 ) {
-    let [catalog, details] =
-        Layout::vertical([Constraint::Percentage(45), Constraint::Min(5)]).areas(area);
     let theme = current();
     let rows = gateway.bots.iter().map(|bot| {
         Line::from(format!(
@@ -221,21 +257,34 @@ fn render_root(
     });
     let mut list_state =
         ListState::default().with_selected((!gateway.bots.is_empty()).then_some(state.selected));
-    frame.render_stateful_widget(
-        selectable_list(rows).block(panel("Bots")),
-        catalog,
-        &mut list_state,
-    );
-    let lines = gateway.bots.get(state.selected).map_or_else(
-        || vec![Line::styled("No Bots", theme.style(Role::Muted))],
-        |bot| bot_details(bot, state, gateway),
-    );
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(panel("Details")),
-        details,
-    );
+    let [catalog, details] =
+        Layout::vertical([Constraint::Percentage(45), Constraint::Min(0)]).areas(area);
+    let frame_block = Block::bordered();
+    let split_fits =
+        frame_block.inner(catalog).height >= 1 && frame_block.inner(details).height >= 1;
+    if split_fits {
+        frame.render_stateful_widget(
+            selectable_list(rows).block(panel("Bots", catalog)),
+            catalog,
+            &mut list_state,
+        );
+        let lines = gateway.bots.get(state.selected).map_or_else(
+            || vec![Line::styled("No Bots", theme.style(Role::Muted))],
+            |bot| bot_details(bot, state, gateway),
+        );
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(panel("Details", details)),
+            details,
+        );
+    } else {
+        frame.render_stateful_widget(
+            selectable_list(rows).block(panel("Bots", area)),
+            area,
+            &mut list_state,
+        );
+    }
 }
 
 fn bot_details(bot: &BotRecord, state: &BotsState, gateway: &ReadyPayload) -> Vec<Line<'static>> {
@@ -434,7 +483,7 @@ fn render_runs(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState, ro
 fn render_run(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) {
     let Some(preview) = &state.preview else {
         frame.render_widget(
-            Paragraph::new("Loading run…").block(panel("Automation run")),
+            Paragraph::new("Loading run…").block(panel("Automation run", area)),
             area,
         );
         return;
@@ -475,7 +524,7 @@ fn render_run(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) {
     }
     frame.render_widget(
         Paragraph::new(lines)
-            .block(panel("Automation run"))
+            .block(panel("Automation run", area))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -491,24 +540,25 @@ fn render_list_page<'a>(
 ) {
     let mut list_state = ListState::default().with_selected((length > 0).then_some(selected));
     frame.render_stateful_widget(
-        selectable_list(rows).block(panel(title)).scroll_padding(1),
+        selectable_list(rows)
+            .block(panel(title, area))
+            .scroll_padding(1),
         area,
         &mut list_state,
     );
 }
 
-fn render_notice(frame: &mut ratatui::Frame<'_>, area: Rect, state: &BotsState) {
-    let theme = current();
-    let (text, role): (Cow<'_, str>, _) = if let Some(confirmation) = &state.confirmation {
-        (confirmation_text(confirmation).into(), Role::Warning)
+fn notice_content(state: &BotsState) -> Option<(Cow<'_, str>, Role)> {
+    if let Some(confirmation) = &state.confirmation {
+        Some((confirmation_text(confirmation).into(), Role::Warning))
     } else if let Some(pending) = &state.pending {
-        (format!("{}…", pending.label).into(), Role::Muted)
-    } else if let Some(notice) = &state.notice {
-        (Cow::Borrowed(&notice.text), notice.role)
+        Some((format!("{}…", pending.label).into(), Role::Muted))
     } else {
-        (Cow::Borrowed(""), Role::Muted)
-    };
-    frame.render_widget(Paragraph::new(text).style(theme.style(role)), area);
+        state
+            .notice
+            .as_ref()
+            .map(|notice| (Cow::Borrowed(notice.text.as_str()), notice.role))
+    }
 }
 
 fn confirmation_text(confirmation: &Confirmation) -> String {
@@ -594,6 +644,6 @@ fn footer_line(state: &BotsState) -> Line<'static> {
     }
 }
 
-fn panel(title: impl Into<String>) -> ratatui::widgets::Block<'static> {
-    theme_panel(title, false)
+fn panel(title: impl Into<String>, area: Rect) -> ratatui::widgets::Block<'static> {
+    adaptive_panel(title, false, area)
 }

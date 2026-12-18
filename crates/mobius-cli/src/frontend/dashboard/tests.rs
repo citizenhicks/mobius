@@ -140,3 +140,32 @@ fn widget(content: FrontendWidgetContent) -> FrontendWidget {
         action: None,
     }
 }
+
+#[test]
+fn dashboard_adapts_to_small_screens_by_showing_focused_pane_with_header_and_footer() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut state = dashboard_state();
+    state.gateway = crate::frontend::fixtures::ready(vec![crate::frontend::fixtures::bot("alpha")]);
+    state.focus = DashboardFocus::Bots;
+
+    let mut terminal = Terminal::new(TestBackend::new(50, 10)).expect("terminal");
+    terminal
+        .draw(|frame| super::view::render(frame, &mut state))
+        .expect("draw small dashboard");
+    let screen = terminal.backend().to_string();
+    assert!(
+        screen.contains("MÖBIUS GATEWAY"),
+        "header missing:\n{screen}"
+    );
+    assert!(screen.contains("Bots"), "focused pane missing:\n{screen}");
+    assert!(
+        screen.contains("alpha"),
+        "focused bot row missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("tab devices") && screen.contains("enter open"),
+        "footer missing:\n{screen}"
+    );
+}

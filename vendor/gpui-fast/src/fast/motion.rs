@@ -1,5 +1,5 @@
 use gpui_util::collections::FxHashMap;
-use scheduler::Instant;
+use gpui_scheduler::Instant;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -324,7 +324,7 @@ fn primitive_motion(primitive: &mut Primitive) -> Option<&mut u32> {
         Primitive::Shadow(p) => Some(&mut p.pad),
         Primitive::Quad(p) => Some(&mut p.fast_motion),
         Primitive::Path(p) => Some(&mut p.paint.fast_motion),
-        Primitive::Underline(p) => Some(&mut p.pad),
+        Primitive::Underline(p) => Some(&mut p.fast_motion),
         Primitive::MonochromeSprite(p) => Some(&mut p.fast_motion),
         Primitive::PolychromeSprite(p) => Some(&mut p.fast_motion),
         Primitive::NativeView(_) | Primitive::SubpixelSprite(_) | Primitive::Surface(_) => None,
@@ -564,7 +564,7 @@ pub fn assert_motion_invariants() {
 mod tests {
     use super::{Motion, MotionFrame, MotionReveal, Scope, interval, scope};
     use crate::{Bounds, ContentMask, Quad, ScaledPixels, Scene, point, px, size};
-    use scheduler::Instant;
+    use gpui_scheduler::Instant;
     use std::time::Duration;
 
     fn translated(x: f32) -> Motion {

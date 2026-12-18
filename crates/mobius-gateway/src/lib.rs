@@ -103,3 +103,32 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn poisoned<T>(lock: &'static str) -> impl FnOnce(std::sync::PoisonError<T>) -> Error {
     move |error| Error::Internal(format!("{lock} lock is poisoned: {error}"))
 }
+
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const fn nibble(value: u8) -> char {
+        match value {
+            0..=9 => (b'0' + value) as char,
+            _ => (b'a' + (value - 10)) as char,
+        }
+    }
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        out.push(nibble(byte >> 4));
+        out.push(nibble(byte & 0x0f));
+    }
+    out
+}
+
+pub(crate) struct HashWriter<'a>(pub(crate) &'a mut sha2::Sha256);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest as _;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{
-    BlockKey, Evict, MAX_ENTRY_BYTES, PickerState, PreviewContent, PreviewState, TranscriptTone,
-    TuiState, attachment_label,
+    BlockKey, Evict, LastTurnOutcome, MAX_ENTRY_BYTES, PickerState, PreviewContent, PreviewState,
+    TranscriptTone, TuiState, attachment_label,
 };
 use crate::frontend::terminal::terminal_text;
 use crate::frontend::terminal::{bounded_terminal_text, truncate_display_text};
@@ -66,11 +66,15 @@ impl TuiState {
             EventMsg::TurnComplete(turn) => {
                 if live {
                     self.finish_turn(&turn.turn_id);
+                    if self.active_turns.is_empty() && self.turn_outcome.is_none() {
+                        self.turn_outcome = Some(LastTurnOutcome::Done);
+                    }
                 }
             }
             EventMsg::TurnAborted(turn) => {
                 if live {
                     self.finish_turn(&turn.turn_id);
+                    self.turn_outcome = Some(LastTurnOutcome::Interrupted);
                 }
                 if !was_rendered {
                     self.push(
@@ -80,6 +84,9 @@ impl TuiState {
                 }
             }
             EventMsg::Error(error) => {
+                if live {
+                    self.turn_outcome = Some(LastTurnOutcome::Interrupted);
+                }
                 if !was_rendered {
                     self.push(format!("error: {}", error.message), TranscriptTone::Error);
                 }

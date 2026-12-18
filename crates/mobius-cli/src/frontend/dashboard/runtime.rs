@@ -487,7 +487,7 @@ pub(super) fn handle_navigation_key(state: &mut DashboardState, key: KeyEvent, a
     match key.code {
         KeyCode::Tab => state.focus = state.focus.next(),
         KeyCode::PageUp | KeyCode::PageDown => {
-            let areas = dashboard_areas(area);
+            let areas = dashboard_areas(area, state.focus);
             let panel = match state.focus {
                 DashboardFocus::Devices => areas.devices,
                 DashboardFocus::Chats => areas.chats,
@@ -514,7 +514,7 @@ pub(super) fn handle_mouse(state: &mut DashboardState, mouse: MouseEvent, area: 
         MouseEventKind::ScrollDown => 3,
         _ => return,
     };
-    let areas = dashboard_areas(area);
+    let areas = dashboard_areas(area, state.focus);
     let panels = [
         (areas.devices, DashboardFocus::Devices),
         (areas.chats, DashboardFocus::Chats),

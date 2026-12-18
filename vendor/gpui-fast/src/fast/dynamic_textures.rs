@@ -1051,7 +1051,11 @@ mod tests {
                     ..Default::default()
                 });
 
-                window.invalidator.set_dirty(false);
+                window.invalidator.set_dirty(
+                    false,
+                    #[cfg(feature = "profiler")]
+                    || window.window_profiler.now(),
+                );
                 window.needs_present.set(false);
                 window.refresh_dynamic_texture(texture).unwrap();
                 assert!(window.invalidator.is_dirty());
@@ -1071,7 +1075,11 @@ mod tests {
                     dirty_tiles: Vec::new(),
                 });
                 super::finish_frame(window);
-                window.invalidator.set_dirty(false);
+                window.invalidator.set_dirty(
+                    false,
+                    #[cfg(feature = "profiler")]
+                    || window.window_profiler.now(),
+                );
                 window.refresh_dynamic_texture(texture).unwrap();
                 assert!(window.invalidator.is_dirty());
                 texture.remove();

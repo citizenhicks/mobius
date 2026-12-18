@@ -251,7 +251,7 @@ impl Runner {
     fn authorize_streamed_tool(&self, call: &ToolCall) -> Result<Option<SandboxPermissions>> {
         let mutations = self
             .catalog
-            .requires_approval(&call.name)
+            .call_requires_approval(call)
             .then_some(call.call_id.as_ref());
         Ok(
             match self.config.sandbox.authorize(

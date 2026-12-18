@@ -16,6 +16,7 @@
 //! root one by one, in `gpui.rs`.
 
 pub(crate) mod a11y;
+pub(crate) mod animated_image;
 pub(crate) mod app_borrow;
 pub(crate) mod beyond_window;
 pub(crate) mod bidi_wrap;
@@ -27,6 +28,7 @@ pub(crate) mod em_metrics;
 pub(crate) mod global_id;
 pub(crate) mod glyph_transform;
 pub(crate) mod glyphs;
+pub(crate) mod input_modality;
 pub(crate) mod interactive_text;
 pub(crate) mod interactivity;
 pub(crate) mod layers;
@@ -41,8 +43,10 @@ pub(crate) mod misc;
 pub(crate) mod motion;
 pub(crate) mod number_shaping;
 pub(crate) mod observers;
+pub(crate) mod page_wheel;
 pub(crate) mod path_cache;
 pub(crate) mod pointer;
+pub(crate) mod press;
 pub(crate) mod retained;
 pub(crate) mod rounded_clip;
 pub(crate) mod rounded_clip_scene;

@@ -1,26 +1,27 @@
 # Vendored UI dependencies
 
-GPUI Kit 0.13.0 uses its optional `gpui-fast` backend with default features disabled.
-Fast’s platform crate still resolves its iOS backend in the cross-platform lockfile.
-That backend depends on `gpui-pre`. The empty local crate satisfies its version
-requirement and keeps the full Pre renderer out of macOS vendor exports. The app enables Fast’s test support directly.
+GPUI Kit 1.0.0 uses its optional `gpui-fast` backend with default features disabled.
+Fast 0.1.23's platform crate resolves `gpui-fast-ios` directly against `gpui-fast`, so the
+old `gpui-pre` shim is no longer needed. The app enables Fast’s test support directly.
 
 ## GPU-presented motion: proposed API exception
 
-Fast 0.1.22 can animate a single SVG on its shared clock with
+Fast 0.1.23 can animate a single SVG on its shared clock with
 `Svg::with_timed_transformation`. The app still needs retained motion around
 mixed child elements and a per-glyph reveal and highlight in the Metal shader.
 The loading spinner uses the published SVG animation API. Window presentation uses
 Fast’s frame pacer for both SVGs and custom motion. Only the custom sampler and
 its completion deadline are specific to the app’s motion.
 
-Fast 0.1.22 adds paint-time glyph transforms and tracks images across retained
+Fast 0.1.23 includes paint-time glyph transforms and tracks images across retained
 frames. The app still needs its presentation-time motion sampler and Metal bot-face shader.
 
-The two Fast crates are the published Apache-2.0 0.1.22 archives, with a manually
+The two Fast crates are the published Apache-2.0 0.1.23 archives, with a manually
 reviewed port of a2e2e1bd. New runtime state, algorithms and tests live under
 `src/fast/motion.rs`; upstream files contain qualified hooks, index fields, and
-individual exports. Both Metal build modes read the published shader. The build checks its FNV-1a
+individual exports. `gpui-fast-apple` reads `gpui`'s sources via `DEP_GPUI_ROOT`
+(including `src/fast/motion.rs` for `MotionTransform`) rather than mirroring them.
+Both Metal build modes read the published shader. The build checks its FNV-1a
 fingerprint, then applies `fast/motion.patch` in pure Rust (zero-fuzz
 unified diff) before Fast injects rounded clipping. Unused archive
 `Cargo.lock` and `Cargo.toml.orig` files are omitted from the vendored
@@ -39,8 +40,9 @@ approved by the application owner, not approved by upstream maintainers:
   constructor, not an unchecked bounds hint.
 - `MotionTransform` and `Scene::motion_transforms` are the cross-crate Metal
   renderer ABI; Scene's motion state, scopes and replay bookkeeping stay private.
-  Primitive `fast_motion` indices are renderer-facing ABI fields. Existing
-  padding (`Shadow`, `Underline`) keeps its upstream name and
+  Primitive `fast_motion` indices are renderer-facing ABI fields (`Quad`, `PathPaint`,
+  `Underline`, `MonochromeSprite`, `PolychromeSprite`). Existing
+  padding on `Shadow` keeps its upstream name and
   layout; Fast interprets it as a motion index. `max_fps` validates once; subnormal positive
   values saturate to Duration::MAX, and nonpositive/nonfinite values are uncapped.
 - The sole test-only export, `assert_motion_invariants`, is gated by test-support.
@@ -62,7 +64,7 @@ The port repairs enclosing-scope replay (including composition), final-frame
 presentation, FPS overflow, initial-position culling/order, and path fade opacity.
 Focused invariants compare retained/fresh paint and verify clamped completion.
 All Fast-specific imports are explicit. Existing upstream style is retained.
-The Apple header input mirrors only shader ABI structs, not runtime algorithms.
+The Apple header input exports `MotionTransform` directly from `gpui`'s `src/fast/motion.rs` via `DEP_GPUI_ROOT`.
 
 Upstream review reference: https://github.com/longbridge/gpui-fast/blob/main/docs/upstream-sync.md
 Guide revision reviewed: 80be50164adaf4db69eaf4a25037f20b6f447835.
@@ -87,7 +89,7 @@ GPU cost is unmeasured: measure on representative hardware before release.
 
 ## Image eviction
 
-Fast 0.1.22 tracks decoded images through weak references and keeps atlas tiles
+Fast 0.1.23 tracks decoded images through weak references and keeps atlas tiles
 alive while a retained frame still paints them. Mobius discards a thumbnail with
 upstream `App::remove_asset` and deletes its file off-thread. The atlas reclaims
 the inactive tile when the last image owner releases it. This replaces the

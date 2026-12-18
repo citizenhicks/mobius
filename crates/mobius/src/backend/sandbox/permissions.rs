@@ -68,6 +68,26 @@ impl SandboxPermissions {
         }
     }
 
+    /// Derives batch permissions for sub-calls spawned by one already-authorized parent call.
+    /// Sub-calls inherit mutation authority if and only if the parent call holds it.
+    pub(crate) fn derive_for_subcalls(
+        &self,
+        parent_call_id: &str,
+        subcall_ids: impl IntoIterator<Item = Arc<str>>,
+    ) -> Self {
+        let mutation_call_ids = if self.mutation_call_ids.contains(parent_call_id) {
+            subcall_ids.into_iter().collect()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            session_id: self.session_id.share(),
+            sandbox_mode: self.sandbox_mode,
+            network_access: self.network_access,
+            mutation_call_ids,
+        }
+    }
+
     pub(super) fn allow_mutations(&mut self, call_ids: impl IntoIterator<Item = Arc<str>>) {
         self.mutation_call_ids.extend(call_ids);
     }

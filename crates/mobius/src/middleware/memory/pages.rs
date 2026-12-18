@@ -75,7 +75,7 @@ impl Page {
             hash.update(self.body.len().to_be_bytes());
             hash.update(self.body.as_bytes());
             hash.update(self.basis.as_str().as_bytes());
-            format!("{:x}", hash.finalize())
+            crate::hex_lower(&hash.finalize())
         });
         (self.updated_at, digest.clone()) // rules-allow: the projection records its own copy
     }
@@ -162,7 +162,8 @@ fn dir_name(owner: Option<&MemoryOwner>) -> Result<String> {
         None => GLOBAL_DIR.into(),
         Some(owner) => {
             let digest = sha2::Sha256::digest(key(Some(owner))?.as_bytes());
-            let hex = format!("{digest:x}").chars().take(32).collect::<String>();
+            let hex = crate::hex_lower(&digest);
+            let hex = hex.get(..32).unwrap_or(&hex);
             format!("s-{hex}")
         }
     })
@@ -374,6 +375,7 @@ impl Pages {
             .open(&path)
             .await?;
         file.write_all(entry.as_bytes()).await?;
+        file.flush().await?;
         Ok(())
     }
 

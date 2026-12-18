@@ -9,15 +9,15 @@
 //! of the previous generation stays as it is. A tile the cache has missed a
 //! generation of could have changed in it, so it is rasterized again.
 //!
-//! The bookkeeping is `gpui_wgpu`'s `fast::layers::tile_cache`, with Metal
+//! The bookkeeping is `gpui_renderer_wgpu`'s `fast::layers::tile_cache`, with Metal
 //! textures in place of wgpu's.
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use gpui::{LayerKey, Scene, SceneLayers, TileCoord, decode_layer_tile};
+use gpui_util::collections::{FxHashMap, FxHashSet};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{

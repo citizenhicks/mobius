@@ -15,7 +15,7 @@ pub(crate) fn bind(
     }
 }
 
-// Guard the C/Metal ABI mirrored in `src/fast/release_gpui/src/scene.rs`.
+// Guard the C/Metal ABI exported from `gpui`'s `src/fast/motion.rs`.
 const _: () = {
     use gpui::{Hsla, MotionTransform, TransformationMatrix};
     use std::mem::{align_of, offset_of, size_of};

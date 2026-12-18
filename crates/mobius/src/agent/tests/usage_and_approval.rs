@@ -1207,3 +1207,138 @@ async fn expired_pending_approval_still_honors_denial_and_abort() {
         .expect("expired deny/abort finishes");
     }
 }
+
+#[tokio::test]
+async fn code_mode_skips_approval_for_read_only_scripts_and_requests_approval_for_mutations() {
+    struct ReadPingTool;
+
+    impl Tool for ReadPingTool {
+        fn definition(&self) -> &Arc<ToolDefinition> {
+            static DEF: std::sync::LazyLock<Arc<ToolDefinition>> = std::sync::LazyLock::new(|| {
+                Arc::new(ToolDefinition {
+                    name: "read_ping".into(),
+                    description: "Read-only ping".into(),
+                    parameters: serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": false
+                    }),
+                })
+            });
+            &DEF
+        }
+
+        fn exposure(&self) -> crate::middleware::tools::ToolExposure {
+            crate::middleware::tools::ToolExposure::Direct
+        }
+
+        fn read_only(&self) -> bool {
+            true
+        }
+
+        fn call(
+            &self,
+            _context: crate::middleware::tools::ToolContext,
+            _arguments: serde_json::Value,
+        ) -> crate::BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
+            Box::pin(async { Ok("pong".into()) })
+        }
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let checkpoints = test_checkpoints(workspace.path());
+        let read_script = ModelOutput::from_output(
+            vec![serde_json::json!({
+                "type": "function_call",
+                "call_id": "code-read",
+                "name": crate::middleware::tools::EXECUTE_CODE_NAME,
+                "arguments": serde_json::json!({ "code": "await read_ping()" }).to_string(),
+            })],
+            false,
+            scripted_usage(),
+        )
+        .expect("read script output");
+        let mut_script = ModelOutput::from_output(
+            vec![serde_json::json!({
+                "type": "function_call",
+                "call_id": "code-mut",
+                "name": crate::middleware::tools::EXECUTE_CODE_NAME,
+                "arguments": serde_json::json!({ "code": "await approval_required()" }).to_string(),
+            })],
+            false,
+            scripted_usage(),
+        )
+        .expect("mut script output");
+        let model = Arc::new(ScriptedModel::new([
+            read_script,
+            mut_script,
+            scripted_message("all done"),
+        ]));
+        let mut agent = create_agent(
+            AgentConfig::new(
+                Arc::new(ModelRouter::new("main", model)),
+                test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+                checkpoints,
+                test_middleware(vec![Arc::new(
+                    Tools::new(vec![
+                        Arc::new(ReadPingTool),
+                        Arc::new(ApprovalRequiredTestTool),
+                    ])
+                    .tool_mode(crate::middleware::tools::ToolMode::Code),
+                )]),
+                "test prompt",
+            )
+            .session_context(test_session_context())
+            .session_id("code-mode-approval".parse().unwrap()),
+        )
+        .await
+        .expect("create code mode agent");
+
+        agent
+            .sender()
+            .submit(user_op("run read then write in code mode"))
+            .expect("submit");
+
+        let mut saw_read_end = false;
+        let mut approval_requests = 0_usize;
+        let mut saw_mut_end = false;
+        loop {
+            match agent.next_event().await.expect("event").msg {
+                EventMsg::ToolCallEnd(end) if &*end.call_id == "code-read" => {
+                    assert!(!end.is_error, "{}", end.output.text());
+                    assert_eq!(end.output.text(), "pong");
+                    assert_eq!(approval_requests, 0, "read-only script must not prompt");
+                    saw_read_end = true;
+                }
+                EventMsg::ExecApprovalRequest(request) => {
+                    approval_requests += 1;
+                    assert_eq!(request.calls.len(), 1);
+                    assert_eq!(
+                        request.calls[0].name.as_ref(),
+                        crate::middleware::tools::EXECUTE_CODE_NAME
+                    );
+                    agent
+                        .sender()
+                        .submit(Op::ExecApproval {
+                            id: request.id,
+                            decision: crate::protocol::ReviewDecision::Approved,
+                        })
+                        .expect("approve mutating script");
+                }
+                EventMsg::ToolCallEnd(end) if &*end.call_id == "code-mut" => {
+                    assert!(!end.is_error, "{}", end.output.text());
+                    assert_eq!(end.output.text(), "executed");
+                    saw_mut_end = true;
+                }
+                EventMsg::TurnComplete(_) => break,
+                EventMsg::TurnAborted(aborted) => panic!("unexpected abort: {aborted:?}"),
+                _ => {}
+            }
+        }
+        assert!(saw_read_end);
+        assert_eq!(approval_requests, 1);
+        assert!(saw_mut_end);
+    })
+    .await
+    .expect("code mode approval test finishes");
+}
