@@ -145,7 +145,7 @@ fn validate_workspace_boundaries(
 pub(crate) fn workspace_id(path: &Path) -> String {
     use sha2::{Digest as _, Sha256};
     let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
-    format!("path-v1:{digest:x}")
+    format!("path-v1:{}", crate::hex_lower(&digest))
 }
 
 pub(crate) fn local_user_name() -> Option<String> {

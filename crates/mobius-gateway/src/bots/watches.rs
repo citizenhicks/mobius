@@ -526,7 +526,7 @@ fn replay_receipt(
 pub(crate) fn payload_digest(data: &Value) -> Result<[u8; 32]> {
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, data)?;
+    serde_json::to_writer(crate::HashWriter(&mut hash), data)?;
     Ok(hash.finalize().into())
 }
 

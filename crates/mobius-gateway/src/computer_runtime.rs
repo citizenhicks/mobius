@@ -141,7 +141,7 @@ fn managed_directory_for(state_dir: &Path, config: &ComputerConfig) -> PathBuf {
         }
         hash.update([0]);
     }
-    let revision = format!("{:x}", hash.finalize());
+    let revision = crate::hex_lower(&hash.finalize());
     crate::config::resource_directory(state_dir, "-runtimes")
         .join("computer-control")
         .join(revision)
@@ -539,7 +539,7 @@ async fn download(
         hash.update(&chunk);
         file.write_all(&chunk).await?;
     }
-    if format!("{:x}", hash.finalize()) != checksum {
+    if crate::hex_lower(&hash.finalize()) != checksum {
         return Err(Error::Internal(
             "Node runtime checksum did not match".into(),
         ));

@@ -17,8 +17,8 @@ pub(super) struct Resources {
 
 #[derive(Default)]
 struct Sampler {
-    system: System,
-    disks: Disks,
+    system: Option<System>,
+    disks: Option<Disks>,
     previous: Option<Instant>,
 }
 
@@ -54,19 +54,33 @@ impl Resources {
 
 impl Sampler {
     fn sample(&mut self) -> Value {
+        let system = match self.system.as_mut() {
+            Some(system) => system,
+            None => match System::new() {
+                Ok(system) => self.system.insert(system),
+                Err(_) => return unavailable("system_unavailable"),
+            },
+        };
+        let disks = match self.disks.as_mut() {
+            Some(disks) => Some(disks),
+            None => match Disks::new() {
+                Ok(disks) => Some(self.disks.insert(disks)),
+                Err(_) => None,
+            },
+        };
         let now = Instant::now();
         let interval = self.previous.map(|previous| now.duration_since(previous));
         // Manual sends can be closer together than the OS CPU sampling window.
         let ready = interval.is_some_and(|elapsed| elapsed >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         if interval.is_none() || ready {
-            self.system.refresh_cpu_usage();
+            system.refresh_cpu_usage();
             self.previous = Some(now);
         }
-        self.system.refresh_memory();
+        system.refresh_memory();
         let pid = sysinfo::get_current_pid().ok();
         let updated = if let Some(pid) = pid {
             if interval.is_none() || ready {
-                self.system.refresh_processes_specifics(
+                system.refresh_processes_specifics(
                     ProcessesToUpdate::Some(&[pid]),
                     true,
                     ProcessRefreshKind::nothing()
@@ -78,16 +92,14 @@ impl Sampler {
             } else {
                 // Even a non-CPU sysinfo refresh advances Linux process CPU
                 // baselines. Reuse process counters during the short CPU window.
-                self.system.process(pid).is_some()
+                system.process(pid).is_some()
             }
         } else {
             false
         };
-        self.disks
-            .refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage());
         let gateway = pid
             .filter(|_| updated)
-            .and_then(|pid| self.system.process(pid))
+            .and_then(|pid| system.process(pid))
             .map(|process| {
                 let io = process.disk_usage();
                 json!({
@@ -98,25 +110,35 @@ impl Sampler {
                     "written_bytes_total": io.total_written_bytes,
                 })
             });
-        let mut seen = std::collections::BTreeSet::new();
-        let disks: Vec<_> = self.disks.iter().filter(|disk| seen.insert(disk.name())).take(64).map(|disk| {
-            let io = disk.usage();
-            json!({"device": disk.name().to_string_lossy(),
-                "read_bytes_total": io.total_read_bytes, "written_bytes_total": io.total_written_bytes})
-        }).collect();
+        let disks: Vec<_> = if let Some(disks) = disks {
+            disks.refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage());
+            let mut seen = std::collections::BTreeSet::new();
+            disks
+                .iter()
+                .filter(|disk| seen.insert(disk.name()))
+                .take(64)
+                .map(|disk| {
+                    let io = disk.usage();
+                    json!({"device": disk.name().to_string_lossy(),
+                        "read_bytes_total": io.total_read_bytes, "written_bytes_total": io.total_written_bytes})
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         json!({
             "version": 1,
             "status": "ok",
             "measured_at_ms": chrono::Utc::now().timestamp_millis(),
             "sample_interval_ms": interval.map(|elapsed| elapsed.as_millis()),
             "host": {
-                "cpu_percent": ready.then(|| self.system.global_cpu_usage()),
-                "logical_cpus": self.system.cpus().len(),
-                "memory_total_bytes": self.system.total_memory(),
-                "memory_available_bytes": self.system.available_memory(),
-                "swap_total_bytes": self.system.total_swap(),
-                "swap_used_bytes": self.system.used_swap(),
-                "uptime_seconds": System::uptime(),
+                "cpu_percent": ready.then(|| system.global_cpu_usage()),
+                "logical_cpus": system.cpus().len(),
+                "memory_total_bytes": system.total_memory(),
+                "memory_available_bytes": system.available_memory(),
+                "swap_total_bytes": system.total_swap(),
+                "swap_used_bytes": system.used_swap(),
+                "uptime_seconds": System::uptime().ok(),
                 "disks": disks,
             },
             "gateway": gateway,

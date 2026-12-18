@@ -967,7 +967,7 @@ pub(crate) fn stable_id(prefix: &str, first: &str, second: &str) -> String {
     hash.update((first.len() as u64).to_be_bytes());
     hash.update(first.as_bytes());
     hash.update(second.as_bytes());
-    format!("{prefix}-{:x}", hash.finalize())
+    format!("{prefix}-{}", crate::hex_lower(&hash.finalize()))
 }
 
 const PENDING_TELEMETRY: &str = "WHERE events.rowid > ?1 AND json_extract(events.event_json,'$.data.type') IN (SELECT value FROM json_each(?2))";

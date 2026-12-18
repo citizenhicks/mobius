@@ -1,9 +1,10 @@
 // Modified by Longbridge for gpui-fast.
-// Modified for gpui-fast releases: bundle cbindgen inputs inside this package.
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "src/fast/rounded_clip_shader.rs"]
 mod fast_rounded_clip_shader;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "src/fast/motion_build.rs"]
 mod fast_motion_build;
 
@@ -12,8 +13,25 @@ fn main() {
     println!("cargo:rerun-if-changed=src/fast/motion.patch");
     println!("cargo:rerun-if-changed=src/fast/motion_build.rs");
     println!("cargo:rerun-if-changed=src/fast/rounded_clip_shader.rs");
+    // docs.rs builds Apple targets on a Linux host, which has no Metal compiler.
+    // Rustdoc only needs the files that `metal_renderer` includes to exist.
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    if std::env::var_os("DOCS_RS").is_some() {
+        write_placeholder_shaders();
+        return;
+    }
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple_build::run();
+}
+
+fn write_placeholder_shaders() {
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set"));
+    for name in ["shaders.metallib", "stitched_shaders.metal"] {
+        let path = out_dir.join(name);
+        std::fs::write(&path, [])
+            .unwrap_or_else(|error| panic!("failed to write {}: {error}", path.display()));
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -27,7 +45,7 @@ mod apple_build {
 
     use cbindgen::Config;
 
-    pub fn run() {
+    pub(super) fn run() {
         let header_path = generate_shader_bindings();
 
         #[cfg(feature = "runtime_shaders")]
@@ -87,6 +105,7 @@ mod apple_build {
         // Source files from gpui that define types used in shaders
         let gpui_src_paths = [
             gpui_dir.join("src/scene.rs"),
+            gpui_dir.join("src/fast/motion.rs"),
             gpui_dir.join("src/geometry.rs"),
             gpui_dir.join("src/color.rs"),
             gpui_dir.join("src/window.rs"),
@@ -110,11 +129,19 @@ mod apple_build {
         output_path
     }
 
-    /// Locate the gpui crate directory relative to this crate. Resolved at
-    /// build-script runtime against this crate's manifest dir, so no checkout
-    /// path is baked into a compiled artifact (which corgi rejects).
+    /// Returns the source directory of the `gpui` package that Cargo resolved,
+    /// including one replaced with `[patch]`.
+    ///
+    /// `gpui` declares `links = "gpui"`, and its build script passes its
+    /// manifest directory as `root` metadata, which Cargo exposes here as
+    /// `DEP_GPUI_ROOT`. A build script must not run `cargo metadata` instead:
+    /// the outer Cargo holds the package cache lock that the nested command
+    /// waits for.
     fn find_gpui_crate_dir() -> PathBuf {
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/fast/release_gpui")
+        println!("cargo::rerun-if-env-changed=DEP_GPUI_ROOT");
+        let root = env::var_os("DEP_GPUI_ROOT")
+            .expect("gpui's build script passes its source directory as `root` metadata");
+        PathBuf::from(root)
     }
 
     /// To enable runtime compilation, we need to "stitch" the shaders file with the generated header

@@ -1,7 +1,7 @@
 // Modified by Longbridge for gpui-fast.
 //! Pixel tests of scroll layers on Metal: the same content drawn directly and
 //! through layer tiles must come out byte for byte the same. They follow
-//! `gpui_wgpu`'s `fast::layers::tests`.
+//! `gpui_renderer_wgpu`'s `fast::layers::tests`.
 //!
 //! [`Harness`] draws scenes with a headless `MetalRenderer`, through
 //! `render_frame` as a window's frames are drawn, into a texture it reads
@@ -761,7 +761,7 @@ fn add_content(
     });
     scene.insert_primitive(Underline {
         order: 0,
-        pad: 0,
+        wave_thickness: ScaledPixels(1.),
         bounds: at(50., 505., 900., 8.),
         content_mask: mask(clip),
         color: Hsla::from(rgba(0xffcc00ff)),
@@ -770,7 +770,7 @@ fn add_content(
     });
     scene.insert_primitive(Underline {
         order: 0,
-        pad: 0,
+        wave_thickness: ScaledPixels(1.),
         bounds: at(60., 530., 700., 2.),
         content_mask: mask(clip),
         color: Hsla::from(rgba(0x114411ff)),
@@ -1010,5 +1010,5 @@ impl Harness {
     }
 }
 
-#[path = "../../../../gpui_linux/src/fast/composition/occluders.rs"]
+#[path = "../../../../gpui_platform_linux/src/fast/composition/occluders.rs"]
 mod x11_occluder_tests;

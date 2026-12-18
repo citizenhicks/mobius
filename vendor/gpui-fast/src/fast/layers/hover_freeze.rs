@@ -47,7 +47,7 @@
 //! without the freeze tells those no longer under the pointer. See
 //! [`HoveredListener`].
 
-use scheduler::Instant;
+use gpui_scheduler::Instant;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use crate::{
@@ -104,6 +104,8 @@ impl Fingers {
         let moved = match delta {
             ScrollDelta::Pixels(delta) => delta.x != Pixels::ZERO || delta.y != Pixels::ZERO,
             ScrollDelta::Lines(delta) => delta.x != 0. || delta.y != 0.,
+            // Page ticks never belong to a continuous trackpad gesture.
+            ScrollDelta::Pages(_) => return Self::Lifted,
         };
         match phase {
             TouchPhase::Started if moved => Self::Scrolling,

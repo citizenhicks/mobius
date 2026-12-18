@@ -11,7 +11,7 @@ pub fn shader(input: &std::path::Path) -> String {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
         });
     assert_eq!(
-        hash, 0x281b122f2d8b77a3,
+        hash, 0x61d1e7401978c168,
         "upstream shader changed; reconcile {PATCH}"
     );
     let source = std::str::from_utf8(&upstream).expect("the upstream Metal shader is UTF-8");

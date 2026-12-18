@@ -1257,7 +1257,7 @@ fn catalog_revision(tools: &BTreeSet<RegisteredTool>) -> String {
             tool.definition.parameters.to_string().as_bytes(),
         );
     }
-    format!("{:x}", hasher.finalize())
+    crate::hex_lower(&hasher.finalize())
 }
 
 fn hash_field(hasher: &mut Sha256, value: &[u8]) {
@@ -1691,7 +1691,7 @@ pub fn async_tool_result(
     use sha2::Digest as _;
     // Fit even a maximum-length provider call ID in the durable submission receipt.
     let receipt = sha2::Sha256::digest(call.id().as_bytes());
-    let receipt: Arc<str> = format!("tool-result:{receipt:x}").into();
+    let receipt: Arc<str> = format!("tool-result:{}", crate::hex_lower(&receipt)).into();
     crate::protocol::Submission {
         id: Arc::clone(&receipt),
         op: crate::protocol::Op::Message {
