@@ -42,6 +42,10 @@ const DEFAULT_BOT_HANDLE: &str = "@mobius";
     about = "Terminal client for a möbius gateway"
 )]
 pub struct Cli {
+    /// Render chat inline in the primary buffer instead of the alternate screen.
+    #[arg(long, global = true)]
+    pub no_alt_screen: bool,
+
     /// Command to run; omit it to open the terminal interface.
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -91,6 +95,7 @@ impl Cli {
     /// # Errors
     /// Returns input, gateway connection, authentication, or frontend failures.
     pub async fn run(self) -> anyhow::Result<()> {
+        frontend::configure_screen_mode(self.no_alt_screen);
         match self.command {
             None => run_interactive(None).await?,
             Some(Command::Resume { chat: Some(chat) }) => run_interactive(Some(chat)).await?,
@@ -1085,5 +1090,24 @@ mod tests {
 
         assert_eq!(output_text(routine_output, true), "task: reset[2J.md");
         assert_eq!(output_text(routine_output, false), routine_output);
+    }
+
+    #[test]
+    fn no_alt_screen_flag_parses_globally_and_after_subcommands() {
+        let default = Cli::try_parse_from(["mobius"]).expect("default cli");
+        assert!(!default.no_alt_screen);
+
+        let root = Cli::try_parse_from(["mobius", "--no-alt-screen"]).expect("root flag");
+        assert!(root.no_alt_screen);
+
+        let before =
+            Cli::try_parse_from(["mobius", "--no-alt-screen", "resume"]).expect("before subcmd");
+        assert!(before.no_alt_screen);
+        assert!(matches!(before.command, Some(Command::Resume { .. })));
+
+        let after =
+            Cli::try_parse_from(["mobius", "resume", "--no-alt-screen"]).expect("after subcmd");
+        assert!(after.no_alt_screen);
+        assert!(matches!(after.command, Some(Command::Resume { .. })));
     }
 }

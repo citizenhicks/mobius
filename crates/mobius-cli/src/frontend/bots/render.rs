@@ -189,18 +189,29 @@ fn render_form(frame: &mut ratatui::Frame<'_>, area: Rect, form: &Form) {
     }
     let block = panel(title, area);
     let inner = block.inner(area);
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let cursor_line = match form {
+        Form::Bot(bot) if bot.row < 2 => Some(bot.row),
+        Form::Bot(bot) if bot.row == 2 && bot.prompt.is_some() => Some(
+            lines
+                .len()
+                .saturating_sub(if error.is_some() { 4 } else { 2 }),
+        ),
+        Form::Routine(routine) if matches!(routine.row, 0 | 1 | 3..=6) => Some(routine.row),
+        _ => None,
+    };
     let scroll = if matches!(form, Form::Bot(bot) if bot.row >= 2) {
-        paragraph
-            .line_count(inner.width.max(1))
-            .saturating_sub(usize::from(inner.height))
+        layout::wrapped_line_count(&lines, inner.width.max(1)).saturating_sub(inner.height)
     } else {
         0
     };
+    if let Some(target_line) = cursor_line {
+        layout::set_paragraph_line_end_cursor(frame, inner, &lines, target_line, scroll);
+    }
     frame.render_widget(
-        paragraph
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
             .block(block)
-            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+            .scroll((scroll, 0)),
         area,
     );
 }

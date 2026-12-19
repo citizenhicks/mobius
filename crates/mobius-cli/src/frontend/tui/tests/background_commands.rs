@@ -102,7 +102,8 @@ fn popup_tracks_live_updates_without_scrolling_or_editing_the_chat() {
     let popup = screen(&mut state, 52, 20);
     assert!(popup.contains("Background commands"));
     assert!(popup.contains("Running · handle-0"));
-    assert!(popup.contains("draft█ stays"));
+    assert!(popup.contains("draft stays"));
+    assert!(!popup.contains('█'));
     assert!(!popup.contains("handle-8"));
     let wheel = MouseEvent {
         kind: MouseEventKind::ScrollDown,

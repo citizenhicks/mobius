@@ -88,19 +88,16 @@ async fn text_input(
     loop {
         terminal.draw(|frame| {
             let area = page_canvas(frame, PAGE_WIDTH_COMPACT);
-            frame.render_widget(
-                Paragraph::new(vec![
-                    brand_header(title),
-                    Line::from(text.value.as_str()),
-                    Line::from(""),
-                    key_legend_indented(&[
-                        ("enter", "apply"),
-                        ("ctrl+u", "clear"),
-                        ("esc", "cancel"),
-                    ]),
-                ]),
-                area,
-            );
+            let (visible, cursor_col) =
+                crate::frontend::layout::visible_input_tail(&text.value, area.width);
+            let lines = vec![
+                brand_header(title),
+                Line::from(visible),
+                Line::from(""),
+                key_legend_indented(&[("enter", "apply"), ("ctrl+u", "clear"), ("esc", "cancel")]),
+            ];
+            frame.render_widget(Paragraph::new(lines), area);
+            crate::frontend::layout::set_line_cursor(frame, area, 1, cursor_col);
         })?;
         for event in next_input_batch().await {
             if let Some(accepted) = text.input(event?) {

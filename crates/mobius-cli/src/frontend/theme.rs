@@ -45,9 +45,6 @@ pub(crate) const LOGO_LINE: &str = "⢕⡷";
 /// Selection marker glyphs.
 pub(crate) const CHEVRON: &str = "›";
 pub(crate) const CHEVRON_PREFIX: &str = "› ";
-/// Text input cursor glyphs.
-pub(crate) const CURSOR_BLOCK: &str = "█";
-pub(crate) const CURSOR_CARET: &str = "▏";
 /// Hairline rule glyphs for horizontal and vertical dividers.
 pub(crate) const RULE_H: &str = "─";
 pub(crate) const RULE_V: &str = "│";

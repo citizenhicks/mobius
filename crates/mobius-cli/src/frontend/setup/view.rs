@@ -15,7 +15,7 @@ use super::{
 use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::terminal::{Screen, terminal_text};
 use crate::frontend::theme::{
-    CHEVRON, CURSOR_CARET, PAGE_WIDTH_COMPACT, Role, brand_header, current, key_legend_indented,
+    CHEVRON, PAGE_WIDTH_COMPACT, Role, brand_header, current, key_legend_indented,
 };
 
 #[derive(Clone, Copy)]
@@ -107,6 +107,21 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &SetupState) {
     }
     if !body_area.is_empty() {
         let scroll = selection_scroll(&body_lines, body_area);
+        let cursor_line = matches!(state.page, Page::Authentication)
+            .then(|| {
+                let selection = theme.style(Role::Selection);
+                body_lines.iter().position(|line| line.style == selection)
+            })
+            .flatten();
+        if let Some(target_line) = cursor_line {
+            layout::set_paragraph_line_end_cursor(
+                frame,
+                body_area,
+                &body_lines,
+                target_line,
+                scroll,
+            );
+        }
         frame.render_widget(
             Paragraph::new(body_lines)
                 .style(theme.style(Role::Canvas))
@@ -265,7 +280,7 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
     let focused = state.auth_field == AuthField::Label;
     lines.push(Line::styled(
         format!(
-            "{} Name (optional)  {}{CURSOR_CARET}",
+            "{} Name (optional)  {}",
             if focused { CHEVRON } else { " " },
             terminal_text(&state.label)
         ),
@@ -285,7 +300,7 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
             let focused = state.auth_field == AuthField::Credential;
             lines.push(Line::styled(
                 format!(
-                    "{} API key  {}{CURSOR_CARET}",
+                    "{} API key  {}",
                     if focused { CHEVRON } else { " " },
                     masked_credential(&state.credential, 32)
                 ),
@@ -315,7 +330,7 @@ fn render_authentication_page(lines: &mut Vec<Line<'static>>, state: &SetupState
         lines.push(Line::from(""));
         lines.push(Line::styled(
             format!(
-                "{} Base URL  {}{CURSOR_CARET}",
+                "{} Base URL  {}",
                 if focused { CHEVRON } else { " " },
                 terminal_text(&state.endpoint)
             ),

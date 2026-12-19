@@ -530,6 +530,23 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &Rea
     if !prompt.is_empty()
         && let Some((text, role)) = prompt_content
     {
+        if let Mode::Install(source) = &state.mode {
+            let clean_source = terminal_text(source);
+            let source_line = format!("source: {clean_source}");
+            let wrapped = layout::wrap_input(&source_line, source_line.len(), prompt.width);
+            let prefix_rows = layout::wrapped_line_count(
+                &[Line::raw(
+                    "Install from a PQ-capable HTTPS Git URL or GitHub tree URL",
+                )],
+                prompt.width,
+            );
+            layout::set_line_cursor(
+                frame,
+                prompt,
+                prefix_rows.saturating_add(wrapped.cursor_row),
+                wrapped.cursor_col,
+            );
+        }
         frame.render_widget(
             Paragraph::new(text)
                 .style(theme.style(role))
@@ -743,7 +760,7 @@ fn prompt_content(state: &ExtensionsState) -> Option<(String, Role)> {
     match &state.mode {
         Mode::Install(source) => Some((
             format!(
-                "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {}▏ · Enter install · Esc cancel",
+                "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {} · Enter install · Esc cancel",
                 terminal_text(source)
             ),
             Role::Text,

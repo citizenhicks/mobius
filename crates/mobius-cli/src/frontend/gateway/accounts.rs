@@ -16,8 +16,7 @@ use crate::frontend::terminal::{
 };
 use crate::frontend::terminal_text;
 use crate::frontend::theme::{
-    CHEVRON, CURSOR_CARET, PAGE_WIDTH_COMPACT, Role, STATUS_ACTIVE, brand_header, current,
-    key_legend_indented,
+    CHEVRON, PAGE_WIDTH_COMPACT, Role, STATUS_ACTIVE, brand_header, current, key_legend_indented,
 };
 use crate::gateway_error;
 use mobius_gateway::gateway_accounts::{GatewayAccounts, environment_override_message};
@@ -355,16 +354,22 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &State) {
         Line::styled(format!("Page {page} of 2"), theme.style(Role::Muted)),
         Line::from(""),
     ];
-    match state.page {
-        Page::Accounts => render_accounts(&mut lines, state),
+    let cursor_line = match state.page {
+        Page::Accounts => {
+            render_accounts(&mut lines, state);
+            None
+        }
         Page::Add => render_add(&mut lines, state),
-    }
+    };
     if let Some(error) = &state.error {
         lines.push(Line::from(""));
         lines.push(Line::styled(
             format!("  {}", terminal_text(error)),
             theme.style(Role::Error),
         ));
+    }
+    if let Some(target_line) = cursor_line {
+        crate::frontend::layout::set_paragraph_line_end_cursor(frame, area, &lines, target_line, 0);
     }
     frame.render_widget(
         Paragraph::new(lines)
@@ -439,7 +444,7 @@ fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
     });
 }
 
-fn render_add(lines: &mut Vec<Line<'static>>, state: &State) {
+fn render_add(lines: &mut Vec<Line<'static>>, state: &State) -> Option<usize> {
     let theme = current();
     lines.push(Line::styled("  Add gateway", theme.heading()));
     lines.push(Line::styled(
@@ -447,13 +452,13 @@ fn render_add(lines: &mut Vec<Line<'static>>, state: &State) {
         theme.style(Role::Muted),
     ));
     lines.push(Line::from(""));
-    field(
+    let endpoint_row = field(
         lines,
         "Endpoint",
         &terminal_text(&state.endpoint.value),
         state.field == Field::Endpoint,
     );
-    field(
+    let code_row = field(
         lines,
         "One-time code",
         &masked(&state.pairing_code.value, 32),
@@ -470,9 +475,13 @@ fn render_add(lines: &mut Vec<Line<'static>>, state: &State) {
             ("ctrl-c", "return"),
         ]));
     }
+    (!state.pairing).then_some(match state.field {
+        Field::Endpoint => endpoint_row,
+        Field::PairingCode => code_row,
+    })
 }
 
-fn field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, selected: bool) {
+fn field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, selected: bool) -> usize {
     let theme = current();
     lines.push(Line::styled(
         format!("{} {label}", if selected { CHEVRON } else { " " }),
@@ -482,8 +491,10 @@ fn field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, selected: boo
             Role::Text
         }),
     ));
+    let value_row = lines.len();
     lines.push(Line::styled(
-        format!("    {value}{}", if selected { CURSOR_CARET } else { "" }),
+        format!("    {value}"),
         theme.style(if selected { Role::Info } else { Role::Muted }),
     ));
+    value_row
 }
