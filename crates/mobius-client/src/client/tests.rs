@@ -124,3 +124,50 @@ fn only_certain_failed_sends_release_their_own_draft_and_attachment_protection()
     assert!(client.failed_request("create", false));
     assert!(!client.failed_request("old-create", false));
 }
+
+#[test]
+fn stability_tracker_follows_interruption_slowness_no_network_and_quiet_recovery() {
+    use super::{ConnectionStability, Duration, StabilityTracker, looks_like_no_network};
+    let mut tracker = StabilityTracker::default();
+    assert_eq!(tracker.stability(), ConnectionStability::Stable);
+
+    // First transient interruption stays quiet.
+    assert_eq!(tracker.record_interruption(false), None);
+    assert_eq!(tracker.stability(), ConnectionStability::Stable);
+
+    // Second interruption marks the link Unstable.
+    assert_eq!(
+        tracker.record_interruption(false),
+        Some(ConnectionStability::Unstable)
+    );
+    assert_eq!(tracker.stability(), ConnectionStability::Unstable);
+
+    // No-network dominates over Unstable.
+    assert_eq!(
+        tracker.record_interruption(true),
+        Some(ConnectionStability::NoNetwork)
+    );
+    assert_eq!(tracker.stability(), ConnectionStability::NoNetwork);
+
+    // Reconnecting clears NoNetwork, keeping Unstable until a 30s quiet window elapses.
+    assert_eq!(
+        tracker.record_ready(Duration::from_millis(120)),
+        Some(ConnectionStability::Unstable)
+    );
+    assert_eq!(
+        tracker.record_quiet_window(),
+        Some(ConnectionStability::Stable)
+    );
+
+    // Two consecutive slow ready handshakes mark Unstable; reset clears immediately.
+    assert_eq!(tracker.record_ready(Duration::from_secs(3)), None);
+    assert_eq!(
+        tracker.record_ready(Duration::from_secs(3)),
+        Some(ConnectionStability::Unstable)
+    );
+    assert_eq!(tracker.reset(), Some(ConnectionStability::Stable));
+
+    assert!(looks_like_no_network("DNS error: failed to lookup address"));
+    assert!(looks_like_no_network("Network is unreachable"));
+    assert!(!looks_like_no_network("Connection reset by peer"));
+}

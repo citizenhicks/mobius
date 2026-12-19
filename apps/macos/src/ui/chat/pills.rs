@@ -7,6 +7,10 @@ use super::{
     Typography, Window, Workspace, div, height, known_symbol_icon, pill, space,
 };
 use crate::numeric::ToFloat;
+use crate::ui::primitives::width;
+use gpui::prelude::FluentBuilder;
+use gpui::{Anchor, WeakEntity};
+use gpui_component::popover::Popover;
 use mobius::SessionId;
 use mobius::protocol::{FrontendListItemState, FrontendWidget, FrontendWidgetContent};
 use std::collections::BTreeMap;
@@ -30,14 +34,29 @@ impl Workspace {
     /// Every chat pill opens directly beside the chat; the Session pill toggles its card.
     pub(super) fn composer_pills(&self, cx: &Context<Self>) -> AnyElement {
         if self.draft_selected() {
-            return self.draft_pickers(cx);
+            let pickers = self.draft_pickers(cx);
+            if let Some(badge) = self.connection_pill(cx) {
+                return div()
+                    .flex()
+                    .items_end()
+                    .gap(space::S)
+                    .child(pickers)
+                    .child(div().flex_1())
+                    .child(badge)
+                    .into_any_element();
+            }
+            return pickers;
         }
         let session = self.client.state.selected_session_id.as_ref();
         let (added, removed) = session
             .and_then(|session| self.chat_ui.changes.totals(session))
             .unwrap_or_default();
         let p = self.palette;
-        let mut pills = self.footer_widgets(cx);
+        let mut pills = Vec::new();
+        if let Some(badge) = self.connection_pill(cx) {
+            pills.push(badge);
+        }
+        pills.extend(self.footer_widgets(cx));
         if added + removed > 0 {
             pills.push(
                 pill("chat-changes")
@@ -81,6 +100,68 @@ impl Workspace {
                     .map(|pill| div().flex_shrink_0().pill_corners().bg(p.sheet).child(pill)),
             )
             .into_any_element()
+    }
+
+    /// Compact icon-only gateway connection pill shown only when degraded/reconnecting;
+    /// clicking opens the minimal 2-line status popover matching iOS `GatewayConnectionBadge`.
+    fn connection_pill(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let indicator = self.connection_indicator();
+        if !indicator.shows_in_chat {
+            return None;
+        }
+        let p = self.palette;
+        let mark = indicator.mark(&p);
+        let label = indicator.summary();
+        let trigger = pill("gateway-connection")
+            .button(cx)
+            .accessibility_label(SharedString::clone(&label))
+            .tooltip(label)
+            .child(mark);
+        let title = SharedString::from(indicator.menu_title);
+        let detail = indicator.menu_detail.map(SharedString::from);
+        let can_reconnect = indicator.shows_reconnect;
+        let view: WeakEntity<Self> = cx.entity().downgrade();
+        let row = div()
+            .id("gateway-connection-action")
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .px(space::S)
+            .py(space::S)
+            .control_corners()
+            .when(can_reconnect, |row| {
+                row.cursor_pointer()
+                    .hover(|row| row.bg(p.hover))
+                    .on_click(move |_, _, cx| {
+                        if let Err(error) = view.update(cx, Self::reconnect_current_gateway) {
+                            tracing::debug!(%error, "workspace closed before gateway reconnect");
+                        }
+                    })
+            })
+            .child(
+                div()
+                    .typography(Type::BodyMedium)
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .children(detail.map(|detail| {
+                div()
+                    .typography(Type::Caption)
+                    .text_color(p.muted)
+                    .child(detail)
+            }));
+        Some(
+            Popover::new("gateway-connection-popover")
+                .anchor(Anchor::BottomLeft)
+                .trigger(trigger)
+                .w(width::POPOVER)
+                .p(space::S)
+                .tile_corners()
+                .bg(p.control)
+                .on_open_change(cx.listener(|this, open, _, cx| this.overlay_changed(*open, cx)))
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     /// A click handler that opens `detail` (`open_chat_detail`).

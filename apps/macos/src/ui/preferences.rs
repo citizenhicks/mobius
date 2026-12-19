@@ -49,6 +49,8 @@ impl GatewayDetails {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    /// Fresh installs default to Dark; older files without the key keep following macOS.
+    #[serde(default = "Appearance::legacy_default")]
     pub appearance: Appearance,
     pub accent: Accent,
     /// The hues the tints take everywhere.
@@ -93,7 +95,7 @@ const fn shown() -> bool {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            appearance: Appearance::default(),
+            appearance: Appearance::initial_default(),
             accent: Accent::default(),
             tint_palette: TintPalette::default(),
             font_set: FontSet::default(),
@@ -230,6 +232,17 @@ mod tests {
         json.as_object_mut().unwrap().remove("welcome_completed");
         let older: Preferences = serde_json::from_value(json).unwrap();
         assert!(older.welcome_completed);
+    }
+
+    #[test]
+    fn fresh_installs_default_to_dark_while_older_files_keep_system() {
+        assert_eq!(Preferences::default().appearance, Appearance::Dark);
+        let mut json = serde_json::to_value(Preferences::default()).unwrap();
+        let fresh: Preferences = serde_json::from_value(json.clone()).unwrap(); // rules-allow: the value is decoded again below without the key
+        assert_eq!(fresh.appearance, Appearance::Dark);
+        json.as_object_mut().unwrap().remove("appearance");
+        let older: Preferences = serde_json::from_value(json).unwrap();
+        assert_eq!(older.appearance, Appearance::System);
     }
 
     #[test]

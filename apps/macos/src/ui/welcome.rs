@@ -3,7 +3,26 @@
 
 use super::*;
 use crate::numeric::ToFloat;
+use crate::ui::primitives::{WaveField, WaveOrigin, wave_field};
 use mobius_gateway::wire::BotShape;
+
+impl Scene {
+    /// Wave origin and relative scale in the 320 × 200 artboard (`SetupArtwork.assemblyBase`).
+    const fn wave_base(self) -> (f32, f32, f32) {
+        match self {
+            Self::Gateway => (104.22, 140.52, 1.31),
+            Self::Provider => (160., 146.48, 1.15),
+            Self::Bot | Self::Chat => (160., 142.55, 1.24),
+        }
+    }
+
+    const fn landing_phase(self) -> f32 {
+        match self {
+            Self::Chat => 0.37,
+            Self::Gateway | Self::Provider | Self::Bot => 0.21,
+        }
+    }
+}
 
 /// A scene's frame in the dialog: its 320 by 200 artboard at `SCALE`.
 const SCENE_WIDTH: Pixels = px(400.);
@@ -41,7 +60,7 @@ const STEPS: [Step; 4] = [
         glyph: "hi.hardDrives",
         current_glyph: "hi.hardDrives",
         title: "Start on this Mac.",
-        body: "Your Mac runs a gateway that keeps your bots and chats together. Have a gateway on another computer? You can pair it here.",
+        body: "Your Mac runs a gateway for your bots, or pair another computer or möbius Cloud.",
         scene: Scene::Gateway,
     },
     Step {
@@ -49,7 +68,7 @@ const STEPS: [Step; 4] = [
         glyph: "hi.plugsConnected",
         current_glyph: "hi.plugsConnected.fill",
         title: "Connect a provider.",
-        body: "A provider gives your bot access to a model. In Providers, choose Add provider and follow the instructions for the service you use.",
+        body: "Choose the AI models your bots can use.",
         scene: Scene::Provider,
     },
     Step {
@@ -57,7 +76,7 @@ const STEPS: [Step; 4] = [
         glyph: "bot.face.line",
         current_glyph: "bot.face",
         title: "Give your bot a job.",
-        body: "In Bots, choose New bot. Give it a name and describe what you want it to do. In its settings, check the model and choose which tools it can use.",
+        body: "Name your bot, describe its job and pick its tools.",
         scene: Scene::Bot,
     },
     Step {
@@ -65,7 +84,7 @@ const STEPS: [Step; 4] = [
         glyph: "hi.note01",
         current_glyph: "hi.note01.fill",
         title: "Start your first chat.",
-        body: "Open New chat, choose your bot and pick a folder. Try asking, “What’s in this folder, and where should I start?”",
+        body: "Choose a bot and a folder, then send a message.",
         scene: Scene::Chat,
     },
 ];
@@ -103,7 +122,7 @@ impl Welcome {
     }
 
     /// Full-colour SVG layers share a 320 × 200 artboard. Only the loose part moves.
-    fn scene(scene: Scene, t: f32, window: &mut Window, cx: &mut App) -> Div {
+    fn scene(scene: Scene, t: f32, animating: bool, window: &mut Window, cx: &mut App) -> Div {
         let p = palette(cx);
         let layer = |name: &str, y: f32| {
             let variant = if p.is_dark() { ".dark" } else { "" };
@@ -114,11 +133,25 @@ impl Welcome {
                 .w(SCENE_WIDTH)
                 .h(SCENE_HEIGHT)
         };
+        let (bx, by, bscale) = scene.wave_base();
+        let wave_phase =
+            animating.then(|| (t + 1. - scene.landing_phase() + 2.5 / 15.).rem_euclid(1.));
         let frame = div()
             .relative()
             .w(SCENE_WIDTH)
             .h(SCENE_HEIGHT)
-            .flex_shrink_0();
+            .overflow_hidden()
+            .tile_corners()
+            .flex_shrink_0()
+            .child(wave_field(WaveField {
+                center: WaveOrigin::Fixed(bx * SCALE, by * SCALE),
+                scale: SCALE * 0.85 * bscale,
+                color: p.accent,
+                time: wave_phase,
+                moat: false,
+                glow_radius: Some(126.),
+                fade_edges: true,
+            }));
         let lift = 1. - hold(t, 0.05, 0.21);
         match scene {
             Scene::Gateway => frame
@@ -228,7 +261,8 @@ impl Render for Welcome {
         let last = self.step == STEPS.len() - 1;
         // ponytail: the loop renders this small view each frame while the welcome is open; move
         // it to GPU motion only if a profile of the first launch ever shows it.
-        let t = if motion::is_animating(window, cx) {
+        let animating = motion::is_animating(window, cx);
+        let t = if animating {
             window.request_animation_frame();
             (motion::seconds(motion::now()).rem_euclid(LOOP) / LOOP).to_f32()
         } else {
@@ -275,7 +309,7 @@ impl Render for Welcome {
                 div()
                     .flex()
                     .justify_center()
-                    .child(Self::scene(step.scene, t, window, cx)),
+                    .child(Self::scene(step.scene, t, animating, window, cx)),
             )
             .child(heading(step.title))
             .child(
@@ -369,6 +403,20 @@ mod tests {
                     resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).unwrap();
                 assert_eq!(tree.size().width(), 400.);
                 assert_eq!(tree.size().height(), 250.);
+                assert!(!tree.root().children().is_empty(), "{path}");
+            }
+        }
+        for name in ["plate", "dial"] {
+            for suffix in ["", ".dark"] {
+                let path = format!("icons/setup.{name}{suffix}.svg");
+                let bytes = crate::assets::Assets
+                    .load(&path)
+                    .unwrap()
+                    .expect("missing Cloud dial layer");
+                let tree =
+                    resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).unwrap();
+                assert_eq!(tree.size().width(), 400.);
+                assert!((tree.size().height() - 132.5).abs() < 0.01);
                 assert!(!tree.root().children().is_empty(), "{path}");
             }
         }

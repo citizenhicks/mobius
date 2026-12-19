@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, Div, Hsla, Motion, SharedString, StyleRefinement, Window, div, px, relative,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Info,
     Success,

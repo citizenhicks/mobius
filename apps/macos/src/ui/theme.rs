@@ -17,6 +17,16 @@ pub enum Appearance {
 impl Appearance {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
+    /// Fresh installs start in dark mode, matching iOS (`ThemePreference.initialDefault`).
+    pub const fn initial_default() -> Self {
+        Self::Dark
+    }
+
+    /// Older preferences files without an explicit `"appearance"` key keep following macOS.
+    pub const fn legacy_default() -> Self {
+        Self::System
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::System => "System",
@@ -32,6 +42,37 @@ impl Appearance {
             Self::Dark => true,
         }
     }
+}
+
+/// Cloud subscription tiers and their shared accent palette (`MobiusPalette.tier(_:)`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloudTier {
+    Cloud,
+    CloudPlus,
+}
+
+impl CloudTier {
+    pub fn from_plan_name(plan: Option<&str>) -> Self {
+        if plan == Some("Cloud Plus") {
+            Self::CloudPlus
+        } else {
+            Self::Cloud
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cloud => "Cloud",
+            Self::CloudPlus => "Cloud Plus",
+        }
+    }
+}
+
+/// Visual tokens for one Cloud subscription tier.
+#[derive(Clone, Copy, Debug)]
+pub struct TierPalette {
+    pub accent: Hsla,
+    pub backdrop_wash: Hsla,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -478,6 +519,18 @@ impl Palette {
 
     pub fn is_dark(&self) -> bool {
         self.is_dark
+    }
+
+    /// Tier accents for möbius Cloud surfaces, matching iOS `MobiusPalette.tier(_:)`.
+    pub fn tier(&self, tier: CloudTier) -> TierPalette {
+        let accent: Hsla = match tier {
+            CloudTier::Cloud => rgb(if self.is_dark { 0x0a_84_ff } else { 0x00_7a_ff }).into(),
+            CloudTier::CloudPlus => rgb(0xff_ba_2e).into(),
+        };
+        TierPalette {
+            accent,
+            backdrop_wash: accent.opacity(0.045),
+        }
     }
 
     /// Unselected SVG glyphs: monochrome, about halfway from the page to the foreground

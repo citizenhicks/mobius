@@ -46,6 +46,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     ("bg-plain", |this, window, cx| {
         chat_over(Source::None, this, window, cx);
     }),
+    ("bg-waves", |this, window, cx| {
+        chat_over(Source::Waves, this, window, cx);
+    }),
     ("bg-kanazawa", |this, window, cx| {
         chat_over(Source::Kanazawa, this, window, cx);
     }),

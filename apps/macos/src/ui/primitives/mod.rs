@@ -21,6 +21,7 @@ mod shimmer;
 mod spinner;
 mod text;
 mod tokens;
+mod waves;
 
 #[cfg(feature = "snapshot")]
 pub(crate) use bot_face::glide_parity;
@@ -37,8 +38,11 @@ pub(crate) use list::*;
 pub(crate) use moon::ThinkingMark;
 pub(crate) use morph::morph_icon;
 pub(crate) use navigation::*;
-pub(crate) use shape::{Shape, pill_quad};
+pub(crate) use shape::{Shape, chrome_edge, pill_quad};
 pub(crate) use shimmer::Shimmer;
 pub(crate) use spinner::Spinner;
 pub(crate) use text::*;
 pub(crate) use tokens::{alpha, face, glyph, height, inset, radius, space, width};
+pub(crate) use waves::{
+    WaveField, WaveOrigin, cloud_dial, cloud_dial_scale, render_waves_backdrop, wave_field,
+};

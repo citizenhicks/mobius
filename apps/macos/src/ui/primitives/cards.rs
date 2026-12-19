@@ -295,6 +295,9 @@ impl RenderOnce for Card {
             .p(inset::CARD)
             .border_1()
             .border_color(if self.accent { p.accent } else { p.separator })
+            .when(!self.accent, |card| {
+                card.child(super::chrome_edge(super::radius::TILE, &p))
+            })
             .child(
                 // Room for a two-line title, so every card is the same height.
                 div()
