@@ -86,12 +86,7 @@ impl Workspace {
 
     /// The connection's state in a word, as the Gateway card's mark and its page say it.
     pub(in crate::ui) fn link_word(&self) -> &'static str {
-        match self.client.link {
-            runtime::Link::Ready => "Ready",
-            runtime::Link::Connecting(_) => "Connecting",
-            runtime::Link::Reconnecting { .. } => "Reconnecting",
-            runtime::Link::Failed(_) => "Not connected",
-        }
+        self.connection_indicator().label
     }
 
     /// The connected gateway's name and state.

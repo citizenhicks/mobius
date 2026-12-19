@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::numeric::{Saturating, ToFloat};
+use crate::ui::primitives::render_waves_backdrop;
 use anyhow::Context as _;
 use image::{ImageReader, RgbaImage, imageops};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -16,6 +17,7 @@ use theme::Veil;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
+    Waves,
     Transparent,
     Kanazawa,
     Ishiyama,
@@ -31,8 +33,9 @@ pub enum Source {
 
 impl Source {
     /// The picker's choices before the person's own picture.
-    pub const CHOICES: [Self; 6] = [
+    pub const CHOICES: [Self; 7] = [
         Self::None,
+        Self::Waves,
         Self::Transparent,
         Self::Kanazawa,
         Self::Ishiyama,
@@ -63,13 +66,14 @@ impl Source {
                 "backgrounds/tama-moon.jpg",
                 "Autumn Moon on the Tama River, ca. 1838",
             ),
-            Self::None | Self::Transparent | Self::Custom => return None,
+            Self::None | Self::Waves | Self::Transparent | Self::Custom => return None,
         })
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
+            Self::Waves => "Möbius waves",
             Self::Transparent => "Transparent",
             Self::Custom => "Your picture",
             scene => scene.scene().map_or("None", |(label, ..)| label),
@@ -229,8 +233,13 @@ impl Background {
         self.source.is_picture()
     }
 
-    fn picture(&self) -> Option<Picture> {
+    fn picture(&self, palette: &Palette) -> Option<Picture> {
         match self.source {
+            Source::Waves => Some(Picture::Waves {
+                is_dark: palette.is_dark(),
+                accent: palette.accent,
+                paper: palette.canvas,
+            }),
             Source::Custom => self
                 .image
                 .as_ref()
@@ -245,6 +254,11 @@ impl Background {
 enum Picture {
     Bundled(&'static str),
     File(Arc<Path>),
+    Waves {
+        is_dark: bool,
+        accent: Hsla,
+        paper: Hsla,
+    },
 }
 
 /// A loaded picture: graded from sharp at the top into frost lower down, its dot matrix,
@@ -326,21 +340,31 @@ fn dot_matrix(image: &RgbaImage) -> RgbaImage {
     dotted
 }
 
-fn decode(picture: &Picture) -> anyhow::Result<Pictures> {
-    let image = match picture {
-        Picture::Bundled(file) => image::load_from_memory(
-            &crate::assets::Backgrounds::get(file)
-                .with_context(|| format!("{file} is not bundled"))?
-                .data,
-        )?,
-        Picture::File(path) => ImageReader::open(path)?.with_guessed_format()?.decode()?,
-    };
-    let image = if image.width().max(image.height()) > LONGEST_SIDE {
+fn resize_to_longest_side(image: image::DynamicImage) -> RgbaImage {
+    if image.width().max(image.height()) > LONGEST_SIDE {
         image.resize(LONGEST_SIDE, LONGEST_SIDE, imageops::FilterType::Triangle)
     } else {
         image
+    }
+    .into_rgba8()
+}
+
+fn decode(picture: &Picture) -> anyhow::Result<Pictures> {
+    let image = match picture {
+        Picture::Bundled(file) => resize_to_longest_side(image::load_from_memory(
+            &crate::assets::Backgrounds::get(file)
+                .with_context(|| format!("{file} is not bundled"))?
+                .data,
+        )?),
+        Picture::File(path) => {
+            resize_to_longest_side(ImageReader::open(path)?.with_guessed_format()?.decode()?)
+        }
+        Picture::Waves {
+            is_dark,
+            accent,
+            paper,
+        } => render_waves_backdrop(1920, 1200, *is_dark, *accent, *paper),
     };
-    let image = image.into_rgba8();
     let height = (FROST_WIDTH * image.height() / image.width().max(1)).max(1);
     let frosted = imageops::fast_blur(
         &imageops::thumbnail(&image, FROST_WIDTH, height),
@@ -465,7 +489,7 @@ impl Workspace {
             background.frosted,
             background.texture,
         );
-        let picture = background.picture().filter(|_| !reduce);
+        let picture = background.picture(&palette).filter(|_| !reduce);
         match picture {
             None => {
                 if let Some((_, pictures)) = self.config.backdrop.shown.take() {
@@ -544,7 +568,7 @@ impl Workspace {
         }
         match decoded {
             Ok(pictures) => {
-                if self.background().picture().as_ref() == Some(&picture) {
+                if self.background().picture(&self.palette).as_ref() == Some(&picture) {
                     let shown = self
                         .config
                         .backdrop
@@ -557,11 +581,12 @@ impl Workspace {
             }
             Err(error) => {
                 // A missing or unreadable picture leaves a plain window, once.
+                let palette = self.palette;
                 for background in [
                     &mut self.config.backdrop.dark,
                     &mut self.config.backdrop.light,
                 ] {
-                    if background.picture().as_ref() == Some(&picture) {
+                    if background.picture(&palette).as_ref() == Some(&picture) {
                         background.source = Source::None;
                         if matches!(picture, Picture::File(_)) {
                             background.image = None;

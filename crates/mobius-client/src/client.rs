@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mobius::SessionId;
 use mobius::protocol::{EventMsg, FrontendEvent, MessageReply, Op, SessionFileReference};
@@ -33,6 +34,104 @@ impl Link {
     pub fn is_loading(&self) -> bool {
         matches!(self, Self::Connecting(_) | Self::Reconnecting { .. })
     }
+}
+
+/// Stability qualifier for the gateway link, mirroring iOS `GatewayLifecycle.ConnectionStability`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ConnectionStability {
+    #[default]
+    Stable,
+    Unstable,
+    NoNetwork,
+}
+
+/// Pure connection-stability state machine shared by the transport actor and unit tests.
+/// Matches the thresholds proved in iOS `formal/Gateway.lean`.
+#[derive(Debug, Default)]
+pub(crate) struct StabilityTracker {
+    interruptions: u32,
+    slow_responses: u32,
+    no_network: bool,
+    reported: ConnectionStability,
+}
+
+impl StabilityTracker {
+    pub(crate) const UNSTABLE_INTERRUPTION_THRESHOLD: u32 = 2;
+    pub(crate) const UNSTABLE_SLOW_THRESHOLD: u32 = 2;
+    pub(crate) const SLOW_RESPONSE_THRESHOLD: Duration = Duration::from_secs(2);
+    pub(crate) const QUIET_RESET_DURATION: Duration = Duration::from_secs(30);
+
+    #[must_use]
+    pub(crate) const fn stability(&self) -> ConnectionStability {
+        if self.no_network {
+            ConnectionStability::NoNetwork
+        } else if self.interruptions >= Self::UNSTABLE_INTERRUPTION_THRESHOLD
+            || self.slow_responses >= Self::UNSTABLE_SLOW_THRESHOLD
+        {
+            ConnectionStability::Unstable
+        } else {
+            ConnectionStability::Stable
+        }
+    }
+
+    /// Resets all stability counters when the user explicitly switches gateways.
+    pub(crate) fn reset(&mut self) -> Option<ConnectionStability> {
+        self.interruptions = 0;
+        self.slow_responses = 0;
+        self.no_network = false;
+        self.transition()
+    }
+
+    /// Records an unexpected disconnect or retryable dial failure.
+    pub(crate) fn record_interruption(&mut self, no_network: bool) -> Option<ConnectionStability> {
+        if no_network {
+            self.no_network = true;
+        } else {
+            self.no_network = false;
+            self.interruptions = self.interruptions.saturating_add(1);
+        }
+        self.transition()
+    }
+
+    /// Records that the socket reached the gateway and completed handshake/ready.
+    pub(crate) fn record_ready(&mut self, elapsed: Duration) -> Option<ConnectionStability> {
+        self.no_network = false;
+        if elapsed >= Self::SLOW_RESPONSE_THRESHOLD {
+            self.slow_responses = self.slow_responses.saturating_add(1);
+        } else {
+            self.slow_responses = 0;
+        }
+        self.transition()
+    }
+
+    /// Clears transient instability after 30 seconds of uninterrupted healthy `Ready`.
+    pub(crate) fn record_quiet_window(&mut self) -> Option<ConnectionStability> {
+        self.reset()
+    }
+
+    fn transition(&mut self) -> Option<ConnectionStability> {
+        let next = self.stability();
+        if next == self.reported {
+            None
+        } else {
+            self.reported = next;
+            Some(next)
+        }
+    }
+}
+
+/// Whether a transport failure indicates the host currently has no network path.
+pub(crate) fn looks_like_no_network(message: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "network is unreachable",
+        "no route to host",
+        "not connected to the internet",
+        "failed to lookup address",
+        "dns error",
+        "network down",
+    ];
+    let lower = message.to_ascii_lowercase();
+    PATTERNS.iter().any(|pattern| lower.contains(pattern))
 }
 
 /// The open or create request whose answer becomes the selected chat.
@@ -71,6 +170,7 @@ pub enum Arrival {
 pub struct Client {
     pub gateway: Option<Gateway>,
     pub link: Link,
+    pub stability: ConnectionStability,
     pub state: GatewayState,
     pub storage: Storage,
     /// The endpoint of the gateway this window is connected to, or connecting to.
@@ -93,6 +193,7 @@ impl Default for Client {
         Self {
             gateway: None,
             link: Link::Connecting(String::new()),
+            stability: ConnectionStability::Stable,
             state: GatewayState::default(),
             storage: Storage::default(),
             endpoint: String::new(),
@@ -143,6 +244,9 @@ impl Client {
             .connect(connection)
             .map_err(|error| super::describe(&error))?;
         self.epoch += 1;
+        if !current {
+            self.stability = ConnectionStability::Stable;
+        }
         self.local_gateway = local;
         self.pairing = pairing;
         Ok(true)

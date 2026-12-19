@@ -510,7 +510,7 @@ impl EditorPane {
     }
 
     /// Draws the editor pane header, live VT100 buffer, and footer legend into `area`.
-    pub(super) fn render(&mut self, frame: &mut Frame<'_>, area: Rect) {
+    pub(super) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, show_cursor: bool) {
         self.area = area;
         self.close_button = Rect::default();
         self.content_area = Rect::default();
@@ -535,7 +535,7 @@ impl EditorPane {
             self.canvas_bg = dominant_canvas_bg(self.parser.screen(), content_area);
         }
         self.sync_size(content_area.height, content_area.width);
-        self.render_screen(frame, content_area);
+        self.render_screen(frame, content_area, show_cursor);
         self.render_footer(frame, footer_area);
     }
 
@@ -631,14 +631,18 @@ impl EditorPane {
         frame.render_widget(Paragraph::new(line), area);
     }
 
-    fn render_screen(&self, frame: &mut Frame<'_>, area: Rect) {
-        render_vt_screen(
-            self.parser.screen(),
-            area,
-            self.focused,
-            self.canvas_bg,
-            frame.buffer_mut(),
-        );
+    fn render_screen(&self, frame: &mut Frame<'_>, area: Rect, show_cursor: bool) {
+        let screen = self.parser.screen();
+        render_vt_screen(screen, area, self.canvas_bg, frame.buffer_mut());
+        if show_cursor && !screen.hide_cursor() {
+            let (cursor_row, cursor_col) = screen.cursor_position();
+            if cursor_row < area.height && cursor_col < area.width {
+                frame.set_cursor_position(ratatui::layout::Position::new(
+                    area.x.saturating_add(cursor_col),
+                    area.y.saturating_add(cursor_row),
+                ));
+            }
+        }
     }
 
     fn sync_size(&mut self, rows: u16, cols: u16) {
@@ -765,12 +769,9 @@ fn dominant_canvas_bg(screen: &vt100::Screen, area: Rect) -> Option<Color> {
 fn render_vt_screen(
     screen: &vt100::Screen,
     area: Rect,
-    focused: bool,
     canvas_bg: Option<Color>,
     buffer: &mut ratatui::buffer::Buffer,
 ) {
-    let (cursor_row, cursor_col) = screen.cursor_position();
-    let show_cursor = focused && !screen.hide_cursor();
     for row in 0..area.height {
         for col in 0..area.width {
             let x = area.x.saturating_add(col);
@@ -794,14 +795,7 @@ fn render_vt_screen(
             } else {
                 " "
             };
-            let mut style = vt_cell_style(vt_cell, canvas_bg);
-            if show_cursor && row == cursor_row && col == cursor_col {
-                style = if vt_cell.inverse() {
-                    style.remove_modifier(Modifier::REVERSED)
-                } else {
-                    style.add_modifier(Modifier::REVERSED)
-                };
-            }
+            let style = vt_cell_style(vt_cell, canvas_bg);
             target.reset();
             target.set_symbol(symbol);
             target.set_style(style);
@@ -1265,7 +1259,7 @@ mod tests {
         parser.set_size(NonZeroU16::new(7).unwrap(), NonZeroU16::new(28).unwrap());
         let resized_area = Rect::new(0, 0, 28, 7);
         let mut buffer = ratatui::buffer::Buffer::empty(resized_area);
-        render_vt_screen(parser.screen(), resized_area, false, canvas_bg, &mut buffer);
+        render_vt_screen(parser.screen(), resized_area, canvas_bg, &mut buffer);
 
         let expected_bg = Color::Rgb(20, 22, 27);
         let status_bg = Color::Rgb(79, 82, 88);
@@ -1299,7 +1293,7 @@ mod tests {
         assert_eq!(canvas_bg, None);
 
         let mut buffer = ratatui::buffer::Buffer::empty(area);
-        render_vt_screen(parser.screen(), area, false, canvas_bg, &mut buffer);
+        render_vt_screen(parser.screen(), area, canvas_bg, &mut buffer);
         assert_eq!(buffer[(15, 0)].bg, Color::Reset);
         assert_eq!(buffer[(10, 2)].bg, Color::Reset);
         assert_eq!(buffer[(0, 5)].bg, Color::Rgb(79, 82, 88));
@@ -1361,7 +1355,7 @@ mod tests {
         assert!(exit.success);
         let mut terminal = Terminal::new(TestBackend::new(48, 12)).expect("terminal");
         terminal
-            .draw(|frame| pane.render(frame, frame.area()))
+            .draw(|frame| pane.render(frame, frame.area(), true))
             .expect("render");
         let rendered = terminal.backend().to_string();
         assert!(rendered.contains("demo.md"));

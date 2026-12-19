@@ -11,7 +11,7 @@ use super::*;
 pub(in crate::ui) use crate::gateway::Link;
 use crate::gateway::{self, Arrival, Connection, PendingMessage, Update};
 pub(super) use attachments::DraftAttachment;
-pub(super) use link::LinkTone;
+pub(in crate::ui) use link::ConnectionIndicator;
 use mobius::protocol::{EventMsg, Op};
 use mobius_gateway::wire::{ClientMessage, ServerMessage};
 pub(super) use native::DictationDraft;
@@ -208,6 +208,7 @@ impl Workspace {
                 message,
             } => self.reconnecting(endpoint, attempt, message, cx),
             Update::Connected(endpoint) => self.connected(endpoint, window, cx),
+            Update::Stability(stability) => self.client.stability = stability,
             Update::Resuming(request_id, session_id) => self.resuming(request_id, session_id),
             Update::Message(message) => self.receive(*message, window, cx),
             Update::Error(error) => {
@@ -612,7 +613,10 @@ impl Workspace {
 /// Whether a gateway update can change the menu bar usage summary.
 pub(in crate::ui) fn update_affects_usage(update: &Update) -> bool {
     match update {
-        Update::Connected(_) | Update::Reconnecting { .. } | Update::Error(_) => true,
+        Update::Connected(_)
+        | Update::Stability(_)
+        | Update::Reconnecting { .. }
+        | Update::Error(_) => true,
         Update::Message(message) => matches!(
             message.as_ref(),
             ServerMessage::Ready { .. }

@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once, OnceLock};
 use std::thread::ThreadId;
 
@@ -26,10 +27,63 @@ pub(super) fn exit_key(key: ratatui::crossterm::event::KeyEvent) -> bool {
 
 const MAX_INPUT_BATCH: usize = 64;
 const INPUT_CHANNEL_CAPACITY: usize = 256;
-static ACTIVE_GUARD_OWNER: StdMutex<Option<(ThreadId, usize)>> = StdMutex::new(None);
+static ACTIVE_GUARD_OWNER: StdMutex<Option<(ThreadId, usize, bool)>> = StdMutex::new(None);
 static PANIC_HOOK: Once = Once::new();
+static SCREEN_MODE: AtomicU8 = AtomicU8::new(0);
 /// Terminal input cap for gateway and provider endpoint fields.
 pub(super) const MAX_ENDPOINT_BYTES: usize = 4 * 1024;
+
+/// Whether interactive chat renders in the alternate screen buffer or inline in the primary buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScreenMode {
+    #[default]
+    Alternate,
+    Inline,
+}
+
+/// Resolves the screen mode from the CLI `--no-alt-screen` flag, `MOBIUS_ALT_SCREEN`, and
+/// terminal multiplexer environment (matching Codex's Zellij inline default).
+pub(super) fn resolve_screen_mode(
+    no_alt_screen: bool,
+    env_alt_screen: Option<&str>,
+    in_zellij: bool,
+) -> ScreenMode {
+    if no_alt_screen {
+        return ScreenMode::Inline;
+    }
+    match env_alt_screen.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(ref value) if matches!(value.as_str(), "never" | "0" | "false" | "off") => {
+            ScreenMode::Inline
+        }
+        Some(ref value) if matches!(value.as_str(), "always" | "1" | "true" | "on") => {
+            ScreenMode::Alternate
+        }
+        _ if in_zellij => ScreenMode::Inline,
+        _ => ScreenMode::Alternate,
+    }
+}
+
+/// Configures the process-wide screen mode for interactive chat sessions.
+pub fn configure_screen_mode(no_alt_screen: bool) {
+    let env_value = std::env::var("MOBIUS_ALT_SCREEN").ok();
+    let in_zellij = std::env::var_os("ZELLIJ").is_some();
+    let mode = resolve_screen_mode(no_alt_screen, env_value.as_deref(), in_zellij);
+    SCREEN_MODE.store(
+        match mode {
+            ScreenMode::Alternate => 0,
+            ScreenMode::Inline => 1,
+        },
+        Ordering::Release,
+    );
+}
+
+pub(super) fn screen_mode() -> ScreenMode {
+    if SCREEN_MODE.load(Ordering::Acquire) == 1 {
+        ScreenMode::Inline
+    } else {
+        ScreenMode::Alternate
+    }
+}
 
 /// Returns the terminal text.
 pub fn terminal_text(value: &str) -> String {
@@ -265,19 +319,22 @@ pub(super) async fn next_input_batch() -> Vec<Result<Event>> {
     batch
 }
 
-fn register_guard_owner() {
+fn register_guard_owner(alternate: bool) {
     if let Ok(mut slot) = ACTIVE_GUARD_OWNER.lock() {
         let current = std::thread::current().id();
         match slot.as_mut() {
-            Some((owner, depth)) if *owner == current => *depth += 1,
-            _ => *slot = Some((current, 1)),
+            Some((owner, depth, alt)) if *owner == current => {
+                *depth += 1;
+                *alt |= alternate;
+            }
+            _ => *slot = Some((current, 1, alternate)),
         }
     }
 }
 
 fn unregister_guard_owner() {
     if let Ok(mut slot) = ACTIVE_GUARD_OWNER.lock()
-        && let Some((_, depth)) = slot.as_mut()
+        && let Some((_, depth, _)) = slot.as_mut()
     {
         *depth = depth.saturating_sub(1);
         if *depth == 0 {
@@ -286,26 +343,38 @@ fn unregister_guard_owner() {
     }
 }
 
-fn should_restore_terminal_on_current_thread() -> bool {
-    ACTIVE_GUARD_OWNER.try_lock().is_ok_and(|slot| {
-        slot.is_some_and(|(owner, depth)| depth > 0 && owner == std::thread::current().id())
+fn active_guard_restore_mode() -> Option<bool> {
+    ACTIVE_GUARD_OWNER.try_lock().ok().and_then(|slot| {
+        slot.and_then(|(owner, depth, alternate)| {
+            (depth > 0 && owner == std::thread::current().id()).then_some(alternate)
+        })
     })
+}
+
+fn restore_terminal(alternate: bool, disable_mouse: bool) -> io::Result<()> {
+    execute!(
+        io::stdout(),
+        Print("\x1b[r"),
+        Print(super::terminal_status::CLEAR_SEQUENCES),
+        Show,
+        DisableBracketedPaste
+    )?;
+    if disable_mouse {
+        execute!(io::stdout(), DisableMouseCapture)?;
+    }
+    if alternate {
+        execute!(io::stdout(), LeaveAlternateScreen)?;
+    }
+    Ok(())
 }
 
 fn install_panic_hook() {
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if should_restore_terminal_on_current_thread() {
+            if let Some(alternate) = active_guard_restore_mode() {
                 drop(disable_raw_mode());
-                drop(execute!(
-                    io::stdout(),
-                    Print(super::terminal_status::CLEAR_SEQUENCES),
-                    Show,
-                    DisableMouseCapture,
-                    DisableBracketedPaste,
-                    LeaveAlternateScreen
-                ));
+                drop(restore_terminal(alternate, true));
             }
             previous(info);
         }));
@@ -313,33 +382,49 @@ fn install_panic_hook() {
 }
 
 pub(super) struct TerminalGuard {
+    alternate: bool,
     mouse_capture: bool,
 }
 
 impl TerminalGuard {
     pub(super) fn alternate() -> Result<Self> {
+        Self::enter(true)
+    }
+
+    /// Enters raw mode on the primary terminal buffer without alternate screen or mouse capture,
+    /// preserving native scrollback, touch scrolling, and text selection.
+    pub(super) fn inline() -> Result<Self> {
+        Self::enter(false)
+    }
+
+    fn enter(alternate: bool) -> Result<Self> {
         install_panic_hook();
         enable_raw_mode()?;
-        register_guard_owner();
+        register_guard_owner(alternate);
         let guard = Self {
-            mouse_capture: true,
+            alternate,
+            mouse_capture: alternate,
         };
         let initial_status = super::terminal_status::initial_sequences_for_cwd(
             std::env::current_dir().ok().as_deref(),
         );
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste,
-            Hide,
-            Print(initial_status)
-        )?;
+        if alternate {
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                EnableBracketedPaste,
+                Hide,
+                Print(initial_status)
+            )?;
+        } else {
+            execute!(io::stdout(), EnableBracketedPaste, Print(initial_status))?;
+        }
         Ok(guard)
     }
 
     pub(super) fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
-        if self.mouse_capture == enabled {
+        if !self.alternate || self.mouse_capture == enabled {
             return Ok(());
         }
         if enabled {
@@ -362,14 +447,7 @@ impl Drop for TerminalGuard {
         if let Err(error) = disable_raw_mode() {
             eprintln!("could not leave terminal raw mode: {error}");
         }
-        if let Err(error) = execute!(
-            io::stdout(),
-            Print(super::terminal_status::CLEAR_SEQUENCES),
-            Show,
-            DisableMouseCapture,
-            DisableBracketedPaste,
-            LeaveAlternateScreen
-        ) {
+        if let Err(error) = restore_terminal(self.alternate, self.alternate) {
             eprintln!("could not restore the terminal screen: {error}");
         }
     }
@@ -568,22 +646,48 @@ mod tests {
 
     #[test]
     fn panic_restore_only_applies_to_guard_owning_thread() {
-        register_guard_owner();
-        assert!(
-            should_restore_terminal_on_current_thread(),
+        register_guard_owner(true);
+        assert_eq!(
+            active_guard_restore_mode(),
+            Some(true),
             "owning thread should restore terminal on panic"
         );
-        let background = std::thread::spawn(should_restore_terminal_on_current_thread)
+        let background = std::thread::spawn(active_guard_restore_mode)
             .join()
             .expect("background thread join");
         assert!(
-            !background,
+            background.is_none(),
             "background thread panic must not tear down the active TUI terminal"
         );
         unregister_guard_owner();
         assert!(
-            !should_restore_terminal_on_current_thread(),
+            active_guard_restore_mode().is_none(),
             "released guard should no longer trigger panic restore"
+        );
+    }
+
+    #[test]
+    fn screen_mode_respects_flag_env_override_and_zellij_auto_detection() {
+        assert_eq!(resolve_screen_mode(true, None, false), ScreenMode::Inline);
+        assert_eq!(
+            resolve_screen_mode(true, Some("always"), false),
+            ScreenMode::Inline
+        );
+        assert_eq!(
+            resolve_screen_mode(false, Some("never"), false),
+            ScreenMode::Inline
+        );
+        assert_eq!(
+            resolve_screen_mode(false, Some("always"), true),
+            ScreenMode::Alternate
+        );
+        assert_eq!(
+            resolve_screen_mode(false, Some("auto"), true),
+            ScreenMode::Inline
+        );
+        assert_eq!(
+            resolve_screen_mode(false, None, false),
+            ScreenMode::Alternate
         );
     }
 

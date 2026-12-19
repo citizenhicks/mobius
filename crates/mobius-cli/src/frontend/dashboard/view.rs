@@ -147,21 +147,24 @@ pub(in crate::frontend) fn render_capability_overlay(
 }
 
 pub(super) fn render_action_input(frame: &mut ratatui::Frame<'_>, area: Rect, input: &ActionInput) {
-    let (before, after) = input
-        .text
-        .split_at_checked(input.cursor)
-        .unwrap_or((&input.text, ""));
-    let value = format!("{before}█{after}");
-    frame.render_widget(
-        Paragraph::new(value)
-            .style(current().style(Role::Text))
-            .block(
-                Block::bordered()
-                    .border_style(current().style(Role::Border))
-                    .title(" Edit "),
-            )
-            .wrap(Wrap { trim: false }),
-        area,
+    let block = Block::bordered()
+        .border_style(current().style(Role::Border))
+        .title(" Edit ");
+    let inner = block.inner(area);
+    let target = if inner.is_empty() {
+        area
+    } else {
+        frame.render_widget(block, area);
+        inner
+    };
+    let wrapped = layout::wrap_input(&input.text, input.cursor, target.width);
+    layout::render_wrapped_input(
+        frame,
+        target,
+        &input.text,
+        &wrapped,
+        current().style(Role::Text),
+        true,
     );
 }
 

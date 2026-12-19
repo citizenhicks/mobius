@@ -21,7 +21,7 @@ pub mod storage;
 mod transcript;
 mod upload;
 
-pub use client::{Arrival, Client, Link, PendingMessage};
+pub use client::{Arrival, Client, ConnectionStability, Link, PendingMessage};
 pub use connection::{Connection, Gateway, Update, run_embedded, saved_endpoints, set_admission};
 pub use desktop::{DesktopEvent, DesktopViewer};
 pub use preview::{PreviewData, PreviewRequest};

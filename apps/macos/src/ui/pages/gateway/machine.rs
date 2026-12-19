@@ -109,21 +109,19 @@ impl Workspace {
         let p = self.palette;
         let mut group = Group::new();
         if active {
-            let color = match self.client.link {
-                runtime::Link::Ready => p.signal,
-                runtime::Link::Failed(_) => p.danger,
-                runtime::Link::Connecting(_) | runtime::Link::Reconnecting { .. } => p.warning,
-            };
+            let indicator = self.connection_indicator();
+            let color = indicator.tone.color(&p);
             let status = Row::new("gateway-status", "Status").control(status_label(
                 color,
-                self.link_word(),
+                indicator.label,
                 cx,
             ));
-            // A failure's reason is long; it reads under the title instead of beside it.
-            group = group.child(if self.client.link.is_ready() {
-                status
-            } else {
-                status.subtitle(self.link_label())
+            let subtitle = indicator
+                .detail
+                .or_else(|| (!self.client.link.is_ready()).then(|| self.link_label()));
+            group = group.child(match subtitle {
+                Some(subtitle) => status.subtitle(subtitle),
+                None => status,
             });
         }
         if let Some(endpoint) = endpoint {

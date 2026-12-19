@@ -1,3 +1,5 @@
+use ratatui::layout::Position;
+
 use super::support::*;
 use super::*;
 
@@ -13,8 +15,12 @@ fn composer_leaves_horizontal_inset_and_stays_compact_vertically() {
     let buffer = terminal.backend().buffer();
     let row = |y| (0..16).map(|x| buffer[(x, y)].symbol()).collect::<String>();
     assert!(row(12).starts_with('⢰') && row(12).ends_with('⡆'));
-    assert_eq!(row(13), "⢸ » 123456789█ ⡇");
+    assert_eq!(row(13), "⢸ » 123456789  ⡇");
     assert_eq!(row(14), format!("⠸{}⠇", "⠄".repeat(14)));
+    assert_eq!(
+        terminal.get_cursor_position().expect("cursor"),
+        Position::new(13, 13)
+    );
 }
 
 #[test]
@@ -26,7 +32,10 @@ fn compact_composer_drops_padding_before_hiding_the_cursor() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(1, 3)].symbol(), "»");
-    assert_eq!(buffer[(3, 3)].symbol(), "█");
+    assert_eq!(
+        terminal.get_cursor_position().expect("cursor"),
+        Position::new(3, 3)
+    );
 }
 
 #[test]
@@ -42,7 +51,17 @@ fn capped_composer_keeps_a_wide_wrapped_cursor_visible() {
         .draw(|frame| view::render(frame, &mut state, &catalog))
         .expect("draw");
 
-    assert!(terminal.backend().to_string().contains('█'));
+    let screen = terminal.backend().to_string();
+    assert!(!screen.contains('█'));
+    let cursor = terminal.get_cursor_position().expect("cursor");
+    assert!(
+        cursor.x >= 2 && cursor.x < 18 && cursor.y >= 1 && cursor.y < 9,
+        "wide wrapped cursor {cursor:?} out of composer bounds:\n{screen}"
+    );
+    assert!(
+        screen.contains('界'),
+        "expected wide characters in capped composer:\n{screen}"
+    );
 }
 
 #[test]
@@ -161,7 +180,7 @@ async fn split_editor_pane_routes_focus_keys_mouse_and_narrow_fallback() {
                 pane.process_output(&bytes);
                 let mut check = Terminal::new(TestBackend::new(48, 14)).expect("term");
                 check
-                    .draw(|frame| pane.render(frame, frame.area()))
+                    .draw(|frame| pane.render(frame, frame.area(), true))
                     .unwrap();
                 if check
                     .backend()
@@ -268,6 +287,7 @@ fn small_screens_keep_composer_and_top_welcome_visible_with_menus_and_long_paths
         terminal
             .draw(|frame| view::render(frame, &mut state, &catalog))
             .expect("draw short welcome");
+        let cursor = terminal.get_cursor_position().expect("cursor");
         let buffer = terminal.backend().buffer();
         let top_row: String = (0..width).map(|x| buffer[(x, 0)].symbol()).collect();
         let screen = terminal.backend().to_string();
@@ -276,8 +296,11 @@ fn small_screens_keep_composer_and_top_welcome_visible_with_menus_and_long_paths
             "top row clipped on {width}x{height}:\n{screen}"
         );
         assert!(
-            screen.contains("» █"),
-            "composer missing on {width}x{height}:\n{screen}"
+            !screen.contains('█')
+                && cursor.x >= 2
+                && cursor.y < height
+                && buffer[(cursor.x - 2, cursor.y)].symbol() == "»",
+            "composer cursor misplaced ({cursor:?}) on {width}x{height}:\n{screen}"
         );
     }
 
@@ -289,10 +312,16 @@ fn small_screens_keep_composer_and_top_welcome_visible_with_menus_and_long_paths
         terminal
             .draw(|frame| view::render(frame, &mut state, &catalog))
             .expect("draw short menu");
+        let cursor = terminal.get_cursor_position().expect("cursor");
+        let buffer = terminal.backend().buffer();
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains("» /█"),
-            "composer pushed off by slash menu on {width}x{height}:\n{screen}"
+            screen.contains("» /")
+                && !screen.contains('█')
+                && cursor.x >= 1
+                && cursor.y < height
+                && buffer[(cursor.x - 1, cursor.y)].symbol() == "/",
+            "composer pushed off or cursor misplaced ({cursor:?}) by slash menu on {width}x{height}:\n{screen}"
         );
     }
 
@@ -302,10 +331,16 @@ fn small_screens_keep_composer_and_top_welcome_visible_with_menus_and_long_paths
         terminal
             .draw(|frame| view::render(frame, &mut state, &catalog))
             .expect("draw ultra-short");
+        let cursor = terminal.get_cursor_position().expect("cursor");
+        let buffer = terminal.backend().buffer();
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains("» /█"),
-            "composer missing on ultra-short {width}x{height}:\n{screen}"
+            screen.contains("» /")
+                && !screen.contains('█')
+                && cursor.x >= 1
+                && cursor.y < height
+                && buffer[(cursor.x - 1, cursor.y)].symbol() == "/",
+            "composer missing or cursor misplaced ({cursor:?}) on ultra-short {width}x{height}:\n{screen}"
         );
     }
 }
@@ -326,14 +361,19 @@ fn multiline_draft_caps_composer_height_to_preserve_transcript_on_small_screens(
     terminal
         .draw(|frame| view::render(frame, &mut state, &catalog))
         .expect("draw multiline small");
+    let cursor = terminal.get_cursor_position().expect("cursor");
+    let buffer = terminal.backend().buffer();
     let screen = terminal.backend().to_string();
+    let cursor_row: String = (0..cursor.x)
+        .map(|x| buffer[(x, cursor.y)].symbol())
+        .collect();
     assert!(
         screen.contains("important transcript line"),
         "multiline composer crushed transcript on 60x12:\n{screen}"
     );
     assert!(
-        screen.contains("draft line 11█"),
-        "active cursor line hidden on 60x12:\n{screen}"
+        cursor_row.ends_with("draft line 11") && !screen.contains('█'),
+        "active cursor line hidden or misplaced ({cursor:?}, row={cursor_row:?}) on 60x12:\n{screen}"
     );
 }
 
@@ -374,6 +414,8 @@ fn approval_and_question_cards_fit_inside_short_viewports_with_composer() {
         terminal
             .draw(|frame| view::render(frame, &mut state, &catalog))
             .expect("draw approval small");
+        let cursor = terminal.get_cursor_position().expect("cursor");
+        let buffer = terminal.backend().buffer();
         let screen = terminal.backend().to_string();
         assert!(
             screen.contains("ALLOW") && screen.contains("Bash · cargo test"),
@@ -384,8 +426,11 @@ fn approval_and_question_cards_fit_inside_short_viewports_with_composer() {
             "approval choices clipped on {width}x{height}:\n{screen}"
         );
         assert!(
-            screen.contains("» █"),
-            "composer missing under approval on {width}x{height}:\n{screen}"
+            !screen.contains('█')
+                && cursor.x >= 2
+                && cursor.y < height
+                && buffer[(cursor.x - 2, cursor.y)].symbol() == "»",
+            "composer cursor missing ({cursor:?}) under approval on {width}x{height}:\n{screen}"
         );
     }
 
@@ -448,15 +493,142 @@ fn approval_and_question_cards_fit_inside_short_viewports_with_composer() {
     terminal
         .draw(|frame| view::render(frame, &mut state, &catalog))
         .expect("draw question small");
+    let cursor = terminal.get_cursor_position().expect("cursor");
+    let buffer = terminal.backend().buffer();
     let screen = terminal.backend().to_string();
     assert!(
         screen.contains("ASK") && screen.contains("Deploy now?") && screen.contains("1 Yes"),
         "question card clipped on 60x9:\n{screen}"
     );
     assert!(
-        screen.contains("» █"),
-        "composer missing under question on 60x9:\n{screen}"
+        !screen.contains('█')
+            && cursor.x >= 2
+            && cursor.y < 9
+            && buffer[(cursor.x - 2, cursor.y)].symbol() == "»",
+        "composer cursor missing ({cursor:?}) under question on 60x9:\n{screen}"
     );
+}
+
+#[test]
+fn compact_mobile_picker_expands_and_positions_hardware_cursor() {
+    let catalog = default_catalog();
+    let mut state = state();
+    state.open_session_files(vec![
+        mobius::protocol::SessionFileRecord {
+            origin: mobius::protocol::SessionFileOrigin::Agent,
+            file: mobius::protocol::SessionFileReference {
+                id: "f1".into(),
+                name: "architecture.md".into(),
+                size: 120,
+                media_type: "text/markdown".into(),
+            },
+            modified_at_ms: 0,
+        },
+        mobius::protocol::SessionFileRecord {
+            origin: mobius::protocol::SessionFileOrigin::Agent,
+            file: mobius::protocol::SessionFileReference {
+                id: "f2".into(),
+                name: "report.txt".into(),
+                size: 42,
+                media_type: "text/plain".into(),
+            },
+            modified_at_ms: 0,
+        },
+    ]);
+    for ch in "rep".chars() {
+        state.handle_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &catalog,
+        );
+    }
+
+    for (width, height) in [(40, 8), (36, 6)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| view::render(frame, &mut state, &catalog))
+            .expect("draw compact picker");
+        let cursor = terminal.get_cursor_position().expect("cursor");
+        let buffer = terminal.backend().buffer();
+        let screen = terminal.backend().to_string();
+        let cursor_row: String = (0..cursor.x)
+            .map(|x| buffer[(x, cursor.y)].symbol())
+            .collect();
+        assert!(
+            screen.contains("report.txt"),
+            "matching picker item hidden on {width}x{height}:\n{screen}"
+        );
+        assert!(
+            cursor_row.ends_with("rep"),
+            "picker search cursor misplaced ({cursor:?}, row={cursor_row:?}) on {width}x{height}:\n{screen}"
+        );
+        // Compact popup expands to use the full width/height with outer frame borders at edge 0.
+        assert_eq!(buffer[(0, 0)].symbol(), "┌");
+        assert_eq!(buffer[(width - 1, height - 1)].symbol(), "┘");
+    }
+}
+
+#[test]
+fn inline_viewport_height_collapses_after_commit_and_tracks_live_streaming_and_modals() {
+    let catalog = default_catalog();
+    let mut state = state();
+    state.transcript.clear();
+
+    // Empty fresh session reserves compact room for welcome + composer + footer.
+    let initial_h = view::inline_desired_height(&mut state, &catalog, 42, 20, 0);
+    assert!(
+        (7..=12).contains(&initial_h),
+        "unexpected initial inline height: {initial_h}"
+    );
+
+    // Once all transcript entries have been committed to native scrollback, the inline viewport
+    // collapses to just the composer + footer (4 rows on a tall mobile screen).
+    state.push("committed reply", TranscriptTone::Assistant);
+    let committed = state.transcript.back().expect("entry").serial;
+    let idle_h = view::inline_desired_height(&mut state, &catalog, 42, 20, committed);
+    assert_eq!(idle_h, 4);
+
+    let mut terminal = Terminal::new(TestBackend::new(42, idle_h)).expect("terminal");
+    terminal
+        .draw(|frame| view::render_inline(frame, &mut state, &catalog, committed))
+        .expect("draw compact inline");
+    let cursor = terminal.get_cursor_position().expect("cursor");
+    let buffer = terminal.backend().buffer();
+    let screen = terminal.backend().to_string();
+    assert!(
+        !screen.contains("committed reply"),
+        "committed entry should not duplicate inside inline viewport:\n{screen}"
+    );
+    assert_eq!(buffer[(cursor.x - 2, cursor.y)].symbol(), "»");
+
+    // An uncommitted streaming entry expands the inline viewport above the composer.
+    state.push("live streaming delta", TranscriptTone::Assistant);
+    let streaming_h = view::inline_desired_height(&mut state, &catalog, 42, 20, committed);
+    assert!(
+        streaming_h > idle_h,
+        "streaming entry should expand inline viewport ({streaming_h} vs {idle_h})"
+    );
+
+    // Opening a modal picker temporarily expands inline mode to the full terminal height.
+    state.open_session_files(vec![mobius::protocol::SessionFileRecord {
+        origin: mobius::protocol::SessionFileOrigin::Agent,
+        file: mobius::protocol::SessionFileReference {
+            id: "f1".into(),
+            name: "notes.md".into(),
+            size: 16,
+            media_type: "text/markdown".into(),
+        },
+        modified_at_ms: 0,
+    }]);
+    let modal_h = view::inline_desired_height(&mut state, &catalog, 42, 20, committed);
+    assert_eq!(modal_h, 20);
+
+    // Committing a follow-up entry with `leading_blank = true` inserts exactly one blank
+    // separator row (never doubled by `Cell::append_rows`).
+    let second = state.transcript.back().expect("second entry");
+    let scrollback = reader::render_entry_for_scrollback(second, 42, true);
+    assert_eq!(scrollback.len(), 2);
+    assert!(scrollback[0].spans.is_empty());
+    assert!(scrollback[1].to_string().contains("live streaming delta"));
 }
 
 #[test]

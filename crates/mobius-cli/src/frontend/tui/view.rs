@@ -20,10 +20,10 @@ use crate::frontend::layout::{self, VerticalBudget};
 use crate::frontend::popup;
 use crate::frontend::terminal::{borrow_line, terminal_text, truncate_width};
 use crate::frontend::theme::{
-    CHEVRON_PREFIX, CURSOR_BLOCK, CURSOR_CARET, DOTTED_BORDER, LOGO_LINE, MESSAGE_INSET,
-    POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT, PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, RULE_V,
-    Role, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_SPLIT_WIDTH, SIDEBAR_MIN_WIDTH, current, key_legend,
-    pad_line, page_title, render_vertical_rule, rule_line, rule_with_counter,
+    CHEVRON_PREFIX, DOTTED_BORDER, LOGO_LINE, MESSAGE_INSET, POPUP_HEIGHT_PCT, POPUP_WIDTH_PCT,
+    PREVIEW_POPUP_HEIGHT_PCT, PREVIEW_POPUP_WIDTH_PCT, RULE_V, Role, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_SPLIT_WIDTH, SIDEBAR_MIN_WIDTH, current, key_legend, pad_line, page_title,
+    render_vertical_rule, rule_line, rule_with_counter,
 };
 use mobius::protocol::{
     ActiveMessageDelivery, FrontendBlockFormat, FrontendBlockRole, FrontendSlot, FrontendTone,
@@ -47,6 +47,121 @@ const LOADER_COLUMNS: u16 = 8;
 const MIN_ACTIVITY_LABEL_WIDTH: usize = 12;
 
 pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCatalog) {
+    render_with_floor(frame, state, catalog, 0, false);
+}
+
+pub(super) fn render_inline(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    catalog: &UiCatalog,
+    committed_serial: u64,
+) {
+    render_with_floor(frame, state, catalog, committed_serial, true);
+}
+
+/// Computes the compact inline viewport height needed for the live composer, active menus/cards,
+/// and any uncommitted streaming entries (expanding to full screen while a modal overlay is open).
+pub(super) fn inline_desired_height(
+    state: &mut TuiState,
+    catalog: &UiCatalog,
+    width: u16,
+    max_height: u16,
+    committed_serial: u64,
+) -> u16 {
+    let max_h = max_height.max(1);
+    if state.picker.is_some()
+        || state.preview.is_some()
+        || state.capability_overlay.is_some()
+        || state.tasks_centre.open
+        || state.editor.is_some()
+    {
+        return max_h;
+    }
+
+    let sample_area = Rect::new(0, 0, width.max(1), max_h);
+    let sample_block = composer_block(state, sample_area);
+    let border_v = layout::block_vertical_overhead(&sample_block);
+    let (input_text, cursor_byte) = composer_text(state);
+    let inner_width = sample_block.inner(sample_area).width.max(1);
+    let wrapped = layout::wrap_input(&input_text, cursor_byte, inner_width);
+    let composer_h = 1_u16
+        .saturating_add(if max_h >= 4 { border_v } else { 0 })
+        .saturating_add(wrapped.line_count().saturating_sub(1).min(max_h / 3));
+
+    let active_header = u16::from(has_active_header(state));
+    let footer_h = u16::from(max_h >= 7);
+
+    let reference_suggestions = state
+        .reference_suggestions(catalog)
+        .map(|(_, matches)| matches.len());
+    let slash_suggestions = reference_suggestions
+        .is_none()
+        .then(|| state.slash_suggestions(catalog))
+        .flatten();
+    let menu_h = reference_suggestions
+        .or_else(|| slash_suggestions.as_ref().map(Vec::len))
+        .map_or(0, |len| {
+            u16::try_from(len.clamp(1, MAX_MENU_ROWS)).unwrap_or(0)
+        });
+
+    let card_h = if let Some(request) = state.approval() {
+        layout::line_count(&cards::approval_card_lines(
+            state,
+            request,
+            width,
+            max_h / 2,
+        ))
+    } else if let Some(question) = state.inline_question() {
+        layout::line_count(&cards::question_card_lines(
+            state,
+            question,
+            width,
+            max_h / 2,
+        ))
+    } else {
+        0
+    };
+
+    let live_entries = state
+        .transcript
+        .iter()
+        .filter(|entry| entry.serial > committed_serial)
+        .count();
+    let mut live_tail = Vec::new();
+    append_live_decorations(&mut live_tail, state, live_entries > 0);
+    let live_rows = if live_entries > 0 || !live_tail.is_empty() {
+        let mut count = layout::wrapped_line_count(&live_tail, width);
+        for entry in state
+            .transcript
+            .iter()
+            .filter(|entry| entry.serial > committed_serial)
+        {
+            count = count.saturating_add(state.reader.entry_row_count(entry, width));
+        }
+        count.min((max_h / 2).max(2))
+    } else if committed_serial == 0 && state.transcript.is_empty() {
+        let welcome_h = layout::line_count(&welcome_lines(state, width, max_h.min(6)));
+        welcome_h.min(max_h.saturating_sub(composer_h + footer_h))
+    } else {
+        0
+    };
+
+    live_rows
+        .saturating_add(card_h)
+        .saturating_add(menu_h)
+        .saturating_add(active_header)
+        .saturating_add(composer_h)
+        .saturating_add(footer_h)
+        .clamp(1, max_h)
+}
+
+fn render_with_floor(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    catalog: &UiCatalog,
+    committed_serial: u64,
+    inline_mode: bool,
+) {
     const TRANSCRIPT: usize = 0;
     const CARD: usize = 1;
     const MENU: usize = 2;
@@ -62,50 +177,8 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
     );
     let modal_open =
         state.picker.is_some() || state.preview.is_some() || state.capability_overlay.is_some();
-    let chat_area = if state.tasks_centre.open {
-        if let Some(editor) = state.editor.as_mut() {
-            editor.area = Rect::default();
-        }
-        if total_area.width >= SIDEBAR_MIN_SPLIT_WIDTH {
-            let sidebar_width = (total_area.width / 3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-            let [sidebar_area, divider_area, right_area] = Layout::horizontal([
-                Constraint::Length(sidebar_width),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .areas(total_area);
-            super::tasks_centre::render(frame, sidebar_area, &mut state.tasks_centre);
-            render_vertical_rule(frame, divider_area);
-            right_area
-        } else {
-            super::tasks_centre::render(frame, total_area, &mut state.tasks_centre);
-            return;
-        }
-    } else if let Some(editor) = state.editor.as_mut() {
-        if total_area.width >= super::editor_pane::EDITOR_MIN_SPLIT_WIDTH {
-            let left_width = total_area.width.saturating_sub(1) / 2;
-            let [left_area, divider_area, editor_area] = Layout::horizontal([
-                Constraint::Length(left_width),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .areas(total_area);
-            let divider_style = theme.border(editor.focused && !modal_open);
-            let divider_lines: Vec<Line<'static>> = (0..divider_area.height)
-                .map(|_| Line::styled(RULE_V, divider_style))
-                .collect();
-            frame.render_widget(Paragraph::new(divider_lines), divider_area);
-            editor.render(frame, editor_area);
-            left_area
-        } else if editor.focused && !modal_open {
-            editor.render(frame, total_area);
-            return;
-        } else {
-            editor.area = Rect::default();
-            total_area
-        }
-    } else {
-        total_area
+    let Some(chat_area) = resolve_chat_area(frame, state, total_area, modal_open) else {
+        return;
     };
     let editor_focused = state.editor_focused() && !modal_open;
     let reference_suggestions =
@@ -131,7 +204,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         .map_or(0, |length| {
             u16::try_from(length.clamp(1, MAX_MENU_ROWS)).unwrap_or(0)
         });
-    let (input, cursor_end) = marked_input(state);
+    let (input_text, cursor_byte) = composer_text(state);
     let sample_block = composer_block(state, chat_area);
     let border_v = layout::block_vertical_overhead(&sample_block);
     let mut budget = VerticalBudget::<6>::new(total_h);
@@ -140,8 +213,20 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
     budget.grant(COMPOSER, 1);
     let composer_bordered = budget.grant_all(COMPOSER, border_v);
 
-    // 2. Reserve at least 1 transcript row above the composer.
-    budget.grant(TRANSCRIPT, 1);
+    // 2. Reserve at least 1 transcript row above the composer (skipped in compact inline mode
+    //    once all prior messages have already been committed into native terminal scrollback).
+    let has_uncommitted = state
+        .transcript
+        .iter()
+        .any(|entry| entry.serial > committed_serial);
+    let needs_inline_welcome = inline_mode && committed_serial == 0 && state.transcript.is_empty();
+    let has_live_tails = state
+        .visible_transcript_tails(std::time::Instant::now())
+        .next()
+        .is_some();
+    if !inline_mode || has_uncommitted || has_live_tails || needs_inline_welcome {
+        budget.grant(TRANSCRIPT, 1);
+    }
 
     // 3. Reserve essential rows for active decision cards or completion menus before optional
     //    single-line chrome so interactive prompts stay usable on short terminals.
@@ -153,26 +238,30 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
         budget.grant(MENU, 1);
     }
 
-    // 4. Single-line status header and key footer around the composer.
-    budget.grant(HEADER, 1);
-    budget.grant(FOOTER, 1);
+    // 4. Urgent status headers (working, approval, disconnect, warning) always take a row;
+    //    the idle hint header and footer yield rows back to the transcript on short viewports
+    //    (such as mobile screens with an on-screen keyboard open).
+    let active_header = has_active_header(state);
+    if active_header {
+        budget.grant(HEADER, 1);
+    }
+    if budget.remaining() >= 2 {
+        budget.grant(FOOTER, 1);
+    }
+    if !active_header && !inline_mode && budget.remaining() >= 7 {
+        budget.grant(HEADER, 1);
+    }
 
-    // 5. Measure wrapped draft lines against the real inner width and cap multiline growth at
-    //    half of the remaining viewport so drafts scroll instead of crushing the transcript.
+    // 5. Wrap draft text once against the real inner width so rendered glyphs and the hardware
+    //    cursor position stay cell-exact, capping multiline growth at half of remaining space.
     let composer_measure = Rect::new(0, 0, chat_area.width, budget.granted(COMPOSER));
     let inner_width = if composer_bordered {
         sample_block.inner(composer_measure).width
     } else {
         composer_measure.width
     };
-    let input_row = input_cursor_row(input.get(..cursor_end).unwrap_or(&input), inner_width);
-    let input = Paragraph::new(input)
-        .style(theme.style(Role::Text))
-        .wrap(Wrap { trim: false });
-    let draft_lines = u16::try_from(input.line_count(inner_width.max(1)))
-        .unwrap_or(u16::MAX)
-        .max(1);
-    let extra_draft = draft_lines.saturating_sub(1);
+    let wrapped_input = layout::wrap_input(&input_text, cursor_byte, inner_width);
+    let extra_draft = wrapped_input.line_count().saturating_sub(1);
     budget.grant(COMPOSER, extra_draft.min(budget.remaining() / 2));
 
     // 6. Expand completion menus and active decision cards up to their measured content heights,
@@ -213,7 +302,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
     ] = budget.split(chat_area);
     let block = composer_bordered.then_some(sample_block);
 
-    render_transcript(frame, state, transcript_area);
+    render_transcript(frame, state, transcript_area, committed_serial);
     if !card_area.is_empty() {
         frame.render_widget(Paragraph::new(card_lines), card_area);
     }
@@ -244,14 +333,27 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, catalog: &UiCa
             header_area,
         );
     }
+    let show_composer_cursor = !editor_focused && !modal_open && !state.tasks_centre.open;
     if let Some(block) = block {
         let body = block.inner(composer_area);
         frame.render_widget(block, composer_area);
-        let scroll = input_row.saturating_sub(body.height.saturating_sub(1));
-        frame.render_widget(input.scroll((scroll, 0)), body);
+        layout::render_wrapped_input(
+            frame,
+            body,
+            &input_text,
+            &wrapped_input,
+            theme.style(Role::Text),
+            show_composer_cursor,
+        );
     } else if !composer_area.is_empty() {
-        let scroll = input_row.saturating_sub(composer_area.height.saturating_sub(1));
-        frame.render_widget(input.scroll((scroll, 0)), composer_area);
+        layout::render_wrapped_input(
+            frame,
+            composer_area,
+            &input_text,
+            &wrapped_input,
+            theme.style(Role::Text),
+            show_composer_cursor,
+        );
     }
     if !footer_area.is_empty() {
         render_footer(frame, state, footer_area);
@@ -289,20 +391,84 @@ fn composer_block(state: &TuiState, budget: Rect) -> Block<'static> {
     block.padding(Padding::horizontal(horizontal))
 }
 
-fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect) {
+fn render_transcript(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    committed_serial: u64,
+) {
+    let has_uncommitted = state
+        .transcript
+        .iter()
+        .any(|entry| entry.serial > committed_serial);
     let mut tail = Vec::new();
-    append_live_decorations(&mut tail, state, !state.transcript.is_empty());
-    if state.transcript.is_empty() && tail.is_empty() {
+    append_live_decorations(&mut tail, state, has_uncommitted);
+    if committed_serial == 0 && state.transcript.is_empty() && tail.is_empty() {
         tail = welcome_lines(state, area.width, area.height);
     }
-    state.reader.render(
+    state.reader.render_since(
         frame,
         area,
-        &state.transcript,
         &mut state.transcript_viewport,
-        tail,
-        motion::enabled(),
+        super::reader::TranscriptPass {
+            entries: &state.transcript,
+            tail,
+            animated: motion::enabled(),
+            min_serial: committed_serial,
+        },
     );
+}
+
+fn resolve_chat_area(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    total_area: Rect,
+    modal_open: bool,
+) -> Option<Rect> {
+    if state.tasks_centre.open {
+        if let Some(editor) = state.editor.as_mut() {
+            editor.area = Rect::default();
+        }
+        if total_area.width >= SIDEBAR_MIN_SPLIT_WIDTH {
+            let sidebar_width = (total_area.width / 3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+            let [sidebar_area, divider_area, right_area] = Layout::horizontal([
+                Constraint::Length(sidebar_width),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(total_area);
+            super::tasks_centre::render(frame, sidebar_area, &mut state.tasks_centre);
+            render_vertical_rule(frame, divider_area);
+            return Some(right_area);
+        }
+        super::tasks_centre::render(frame, total_area, &mut state.tasks_centre);
+        return None;
+    }
+    if let Some(editor) = state.editor.as_mut() {
+        if total_area.width >= super::editor_pane::EDITOR_MIN_SPLIT_WIDTH {
+            let theme = current();
+            let left_width = total_area.width.saturating_sub(1) / 2;
+            let [left_area, divider_area, editor_area] = Layout::horizontal([
+                Constraint::Length(left_width),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(total_area);
+            let divider_style = theme.border(editor.focused && !modal_open);
+            let divider_lines: Vec<Line<'static>> = (0..divider_area.height)
+                .map(|_| Line::styled(RULE_V, divider_style))
+                .collect();
+            frame.render_widget(Paragraph::new(divider_lines), divider_area);
+            editor.render(frame, editor_area, editor.focused && !modal_open);
+            return Some(left_area);
+        }
+        if editor.focused && !modal_open {
+            editor.render(frame, total_area, true);
+            return None;
+        }
+        editor.area = Rect::default();
+    }
+    Some(total_area)
 }
 
 fn append_live_decorations(lines: &mut Vec<Line<'static>>, state: &TuiState, has_content: bool) {
@@ -1346,33 +1512,34 @@ const fn tone_role(tone: FrontendTone) -> Role {
     }
 }
 
-fn marked_input(state: &TuiState) -> (String, usize) {
-    let (mut input, cursor) = state.visible_input();
-    let show_cursor = !state.editor_focused();
-    if show_cursor {
-        input.insert(cursor, '█');
-    }
-    let mut marked = state
+fn composer_text(state: &TuiState) -> (String, usize) {
+    let (input, cursor) = state.visible_input();
+    let mut text = state
         .composer
         .attachments
         .iter()
         .map(attachment_label)
         .collect::<Vec<_>>()
         .join(" · ");
-    if !marked.is_empty() {
-        marked.push('\n');
+    if !text.is_empty() {
+        text.push('\n');
     }
-    marked.push_str(COMPOSER_PROMPT);
-    let cursor_end = marked.len() + cursor + if show_cursor { '█'.len_utf8() } else { 0 };
-    marked.push_str(&input);
-    (marked, cursor_end)
+    text.push_str(COMPOSER_PROMPT);
+    let cursor_byte = text.len() + cursor;
+    text.push_str(&input);
+    (text, cursor_byte)
 }
 
-fn input_cursor_row(input_through_cursor: &str, width: u16) -> u16 {
-    let rows = Paragraph::new(input_through_cursor)
-        .wrap(Wrap { trim: false })
-        .line_count(width.max(1));
-    u16::try_from(rows.saturating_sub(1)).unwrap_or(u16::MAX)
+fn has_active_header(state: &TuiState) -> bool {
+    state.approval().is_some()
+        || state.input_limit_reached
+        || state.background_approval_count > 0
+        || state.disconnected
+        || state.is_working()
+        || state.question_answer.is_some()
+        || !widget_line(&state.widgets, FrontendSlot::ComposerHeader)
+            .spans
+            .is_empty()
 }
 
 fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect) {
@@ -1518,7 +1685,14 @@ fn composer_title(state: &TuiState, width: u16) -> Line<'static> {
     } else {
         ("ready", Role::Accent)
     };
-    let mut title = Line::styled(format!(" möbius · {status} "), theme.style(role));
+    let mut title = Line::styled(
+        if width < 26 {
+            format!(" {status} ")
+        } else {
+            format!(" möbius · {status} ")
+        },
+        theme.style(role),
+    );
     let room = usize::from(width.saturating_sub(2)).saturating_sub(title.width());
     let open = state
         .preview
@@ -1665,75 +1839,80 @@ pub(super) fn widget_status(widgets: &[(Arc<str>, Arc<FrontendWidget>)]) -> Stri
 }
 
 fn render_picker_menu(frame: &mut Frame<'_>, area: Rect, picker: &super::PickerState) {
-    let theme = current();
-    if area.height < 5 {
-        let items = picker_menu_items(picker);
-        render_menu(frame, area, &items, picker.selected, true);
+    const TITLE: usize = 0;
+    const SEARCH: usize = 1;
+    const MENU: usize = 2;
+    const DIVIDER: usize = 3;
+    const FOOTER: usize = 4;
+
+    if area.is_empty() {
         return;
     }
-    let padded = Rect::new(
-        area.x.saturating_add(1),
-        area.y,
-        area.width.saturating_sub(2),
-        area.height,
-    );
+    let theme = current();
+    let padded = layout::horizontal_inset(area, 1, 16);
+    let mut budget = VerticalBudget::<5>::new(padded.height);
+    budget.grant(SEARCH, 1);
+    budget.grant(MENU, 1);
+    budget.grant(TITLE, 1);
+    budget.grant(FOOTER, 1);
+    budget.grant(DIVIDER, 1);
+    budget.fill(MENU);
     let [
         title_area,
         search_area,
         menu_area,
         divider_area,
         footer_area,
-    ] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(padded);
+    ] = budget.split(padded);
 
-    frame.render_widget(Paragraph::new(page_title(&picker.title)), title_area);
-    let search_line = if picker.query.is_empty() {
-        Line::from(vec![
-            Span::styled(CURSOR_CARET, theme.style(Role::Accent)),
-            Span::styled("Type to filter", theme.style(Role::Muted)),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(terminal_text(&picker.query), theme.style(Role::Text)),
-            Span::styled(CURSOR_BLOCK, theme.style(Role::Accent)),
-        ])
-    };
-    frame.render_widget(Paragraph::new(search_line), search_area);
+    if !title_area.is_empty() {
+        frame.render_widget(Paragraph::new(page_title(&picker.title)), title_area);
+    }
+    if !search_area.is_empty() {
+        let query = terminal_text(&picker.query);
+        layout::render_single_line_input(
+            frame,
+            search_area,
+            &query,
+            "Type to filter",
+            theme.style(Role::Text),
+            theme.style(Role::Muted),
+            true,
+        );
+    }
 
     let items = picker_menu_items(picker);
-    render_menu(frame, menu_area, &items, picker.selected, true);
-
-    frame.render_widget(
-        Paragraph::new(rule_with_counter(
-            divider_area.width,
-            None,
-            picker.selected,
-            items.len(),
-        )),
-        divider_area,
-    );
-
-    let esc_label = if picker.query.is_empty() {
-        "close"
-    } else {
-        "clear"
-    };
-    let mut keys = vec![("enter", "open")];
-    if picker
-        .selected_option()
-        .is_some_and(|option| option.secondary.is_some())
-    {
-        keys.push(("del", "delete"));
+    if !menu_area.is_empty() {
+        render_menu(frame, menu_area, &items, picker.selected, true);
     }
-    keys.push(("esc", esc_label));
-    keys.push(("↑/↓", "select"));
-    frame.render_widget(Paragraph::new(key_legend(&keys)), footer_area);
+    if !divider_area.is_empty() {
+        frame.render_widget(
+            Paragraph::new(rule_with_counter(
+                divider_area.width,
+                None,
+                picker.selected,
+                items.len(),
+            )),
+            divider_area,
+        );
+    }
+    if !footer_area.is_empty() {
+        let esc_label = if picker.query.is_empty() {
+            "close"
+        } else {
+            "clear"
+        };
+        let mut keys = vec![("enter", "open")];
+        if picker
+            .selected_option()
+            .is_some_and(|option| option.secondary.is_some())
+        {
+            keys.push(("del", "delete"));
+        }
+        keys.push(("esc", esc_label));
+        keys.push(("↑/↓", "select"));
+        frame.render_widget(Paragraph::new(key_legend(&keys)), footer_area);
+    }
 }
 
 fn picker_menu_items(picker: &super::PickerState) -> Vec<MenuItem> {

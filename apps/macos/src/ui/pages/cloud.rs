@@ -5,9 +5,17 @@ use super::*;
 use crate::host::platform::{
     CloudAction, CloudAge, CloudErrorKind, CloudStage, CloudStatus, cloud_config,
 };
+use crate::numeric::ToFloat;
+use crate::ui::primitives::{
+    WaveField, WaveOrigin, chrome_edge, cloud_dial, cloud_dial_scale, wave_field,
+};
+use crate::ui::theme::CloudTier;
 use mobius_gateway::client::Endpoint;
 
-/// Apple's subscription management; purchases stay in the iPhone and iPad app.
+/// Seconds one Cloud Dial wave & sweep loop takes (`SetupArtwork.swift`).
+const DIAL_LOOP: f64 = 6.;
+
+/// Apple's subscription management; purchases stay in the iPhone app.
 pub(in crate::ui) const SUBSCRIPTIONS: &str = "https://apps.apple.com/account/subscriptions";
 
 /// What sets a plan apart, in words rather than machine specs.
@@ -173,7 +181,7 @@ impl Workspace {
         self.forget_saved_gateway(&saved_key(endpoint), cx);
     }
 
-    pub(super) fn cloud_section(&self, cx: &Context<Self>) -> Section {
+    pub(super) fn cloud_section(&self, window: &Window, cx: &Context<Self>) -> Section {
         let status = &self.config.cloud;
         // Until the account is read, rows the size of a signed-in account stand in.
         let loading = !self.config.cloud_loaded
@@ -181,14 +189,112 @@ impl Workspace {
                 && status.name.is_none()
                 && status.email.is_none()
                 && !status.subscribed);
-        let group = if loading {
-            cloud_loading_rows()
-        } else if status.signed_in {
-            self.cloud_account_rows(status, cx)
+        let tier = if status.signed_in && status.subscribed {
+            CloudTier::from_plan_name(status.plan.as_deref())
         } else {
-            self.cloud_offer_rows()
+            CloudTier::Cloud
         };
-        Section::new("möbius Cloud").child(group)
+        let hero = self.cloud_hero(tier, status, loading, window, cx);
+        let mut section = Section::new("möbius Cloud").child(hero);
+        if loading {
+            section = section.child(cloud_loading_rows());
+        } else if status.signed_in {
+            section = section.child(self.cloud_account_rows(status, cx));
+        } else {
+            section = section.child(self.cloud_offer_rows());
+        }
+        section
+    }
+
+    /// Machined Cloud Dial hero tinted with the active tier (`Cloud` blue or `Cloud Plus` gold).
+    fn cloud_hero(
+        &self,
+        tier: CloudTier,
+        status: &CloudStatus,
+        loading: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let tier_palette = p.tier(tier);
+        let t = if motion::is_animating(window, cx) {
+            window.request_animation_frame();
+            Some((motion::seconds(motion::now()).rem_euclid(DIAL_LOOP) / DIAL_LOOP).to_f32())
+        } else {
+            None
+        };
+        let dial_w = px(360.);
+        let dial_h = px(120.);
+        let dial_scale = cloud_dial_scale(dial_w, dial_h);
+        let dial = cloud_dial(tier, &p, t, dial_w, dial_h);
+        let caption = if loading {
+            "Checking your möbius Cloud account…".to_owned()
+        } else if status.signed_in && status.subscribed {
+            format!(
+                "möbius {} · {}",
+                tier.name(),
+                plan_summary(status.plan.as_deref().unwrap_or_else(|| tier.name()))
+            )
+        } else if status.signed_in {
+            "Subscribe in the möbius app on iPhone to start your private gateway.".to_owned()
+        } else {
+            "Your private gateway, provisioned, secured and maintained by möbius.".to_owned()
+        };
+        crate::ui::backdrop::surface(div().relative(), p.card, cx)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(space::S)
+            .p(inset::CARD)
+            .border_1()
+            .border_color(p.separator)
+            .overflow_hidden()
+            .child(div().absolute().inset_0().bg(tier_palette.backdrop_wash))
+            .child(wave_field(WaveField {
+                center: WaveOrigin::CenteredX(
+                    f32::from(inset::CARD) + f32::from(dial_h) * 0.5 - 3. * dial_scale,
+                ),
+                scale: dial_scale,
+                color: tier_palette.accent,
+                time: t,
+                moat: true,
+                glow_radius: Some(115.),
+                fade_edges: false,
+            }))
+            .child(dial)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S)
+                    .child(
+                        div()
+                            .relative()
+                            .size(glyph::INLINE)
+                            .child(
+                                div().absolute().inset_0().child(
+                                    icon("MobiusLogoRibbon", &p)
+                                        .text_color(tier_palette.accent)
+                                        .size_full(),
+                                ),
+                            )
+                            .child(
+                                div().absolute().inset_0().child(
+                                    icon("MobiusLogoFold", &p).text_color(p.ink).size_full(),
+                                ),
+                            ),
+                    )
+                    .child(heading("möbius Cloud")),
+            )
+            .child(
+                div()
+                    .typography(Type::Caption)
+                    .text_color(p.muted)
+                    .text_center()
+                    .child(caption),
+            )
+            .child(chrome_edge(radius::TILE, &p))
+            .into_any_element()
     }
 
     /// Sign out, or Pair with a code then one sign-in button per configured provider.
@@ -243,13 +349,13 @@ impl Workspace {
     fn cloud_offer_rows(&self) -> Group {
         Group::new()
             .footer(match cloud_config().and_then(|cloud| cloud.age_gate) {
-                Some(age) => format!("For adults aged {age} and over: after you sign in, Apple asks whether to share your age range. Bots are AI agents and can make mistakes."),
-                None => "Bots are AI agents and can make mistakes.".to_owned(),
+                Some(age) => format!("For adults aged {age} and over: after you sign in, Apple asks whether to share your age range. Cloud AI uses OpenRouter and OpenAI for hosted chat, images, dictation and Live voice. Bots are AI agents and can make mistakes."),
+                None => "Cloud AI uses OpenRouter and OpenAI for hosted chat, images, dictation and Live voice. Bots are AI agents and can make mistakes.".to_owned(),
             })
             .child(
-                Row::new("cloud", "Your private gateway, managed by möbius")
+                Row::new("cloud", "Learn more about möbius Cloud")
                     .leading(Leading::glyph("hi.cloudServer"))
-                    .subtitle("Provisioned, secured and maintained for your account.")
+                    .subtitle("Subscribe in the möbius app on iPhone, then sign in here.")
                     .external()
                     .on_click(|_, _, cx| {
                         if let Some(site) = super::settings::site() {
@@ -316,16 +422,17 @@ impl Workspace {
             {
                 format!("Subscriptions require age {gate} or over.")
             } else {
-                "Subscribe in the möbius app on iPhone or iPad.".to_owned()
+                "Subscribe in the möbius app on iPhone.".to_owned()
             };
             return row
                 .subtitle(subtitle)
                 .status(self.palette.muted, "No subscription");
         }
         let plan = status.plan.as_deref().unwrap_or("Cloud");
+        let tier = CloudTier::from_plan_name(status.plan.as_deref());
         let active = status.subscription.as_deref().is_none_or(|s| s == "Active");
         let tone = if active {
-            self.palette.signal
+            self.palette.tier(tier).accent
         } else {
             self.palette.warning
         };

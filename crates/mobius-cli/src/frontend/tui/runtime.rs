@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::Event as TerminalEvent;
+use ratatui::crossterm::event::{DisableMouseCapture, Event as TerminalEvent};
 use ratatui::crossterm::event::{KeyCode, KeyEventKind};
 use ratatui::crossterm::style::Print;
-use ratatui::crossterm::terminal::{Clear, ClearType};
+use ratatui::crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{SynchronizedUpdate, execute};
+use ratatui::{TerminalOptions, Viewport as RatatuiViewport};
 use tempfile::{NamedTempFile, TempPath};
 use tokio::io::AsyncWriteExt as _;
 use tokio::time::MissedTickBehavior;
@@ -29,7 +30,8 @@ use super::{
 };
 use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
-use crate::frontend::terminal::{Screen, TerminalGuard, next_input_batch};
+use crate::frontend::inline::InlineViewport;
+use crate::frontend::terminal::{Screen, ScreenMode, TerminalGuard, next_input_batch, screen_mode};
 use crate::frontend::terminal_status::TerminalStatusReporter;
 use crate::frontend::{FrontendExit, bots, extensions, gateway, resume, setup};
 use mobius::backend::checkpoint::ExecutionOutcome;
@@ -90,10 +92,127 @@ async fn recv_editor_event(editor: &mut Option<EditorPane>) -> Option<EditorEven
     }
 }
 
-fn terminal_dimensions(terminal: &Screen) -> (u16, u16) {
-    terminal
-        .size()
-        .map_or((80, 24), |size| (size.width, size.height))
+/// Owns either an alternate-screen fullscreen terminal or an inline primary-screen viewport.
+enum ChatTerminal {
+    Alternate {
+        terminal: Screen,
+        guard: TerminalGuard,
+    },
+    Inline {
+        terminal: Screen,
+        viewport: InlineViewport,
+        _guard: TerminalGuard,
+    },
+}
+
+impl ChatTerminal {
+    fn open(mouse_capture: bool) -> Result<Self> {
+        match screen_mode() {
+            ScreenMode::Alternate => {
+                let mut guard = TerminalGuard::alternate()?;
+                guard.set_mouse_capture(mouse_capture)?;
+                let terminal = Screen::new(CrosstermBackend::new(io::stdout()))?;
+                // The input reader already owns terminal replies when entering from a draft.
+                // Clearing this fresh fullscreen buffer needs no cursor-position query.
+                execute!(io::stdout(), Clear(ClearType::All))?;
+                Ok(Self::Alternate { terminal, guard })
+            }
+            ScreenMode::Inline => {
+                let guard = TerminalGuard::inline()?;
+                let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
+                let viewport = InlineViewport::new(cols, rows, 5);
+                let terminal = Screen::with_options(
+                    CrosstermBackend::new(io::stdout()),
+                    TerminalOptions {
+                        viewport: RatatuiViewport::Fixed(viewport.area()),
+                    },
+                )?;
+                Ok(Self::Inline {
+                    terminal,
+                    viewport,
+                    _guard: guard,
+                })
+            }
+        }
+    }
+
+    fn dimensions(&self) -> (u16, u16) {
+        match self {
+            Self::Alternate { terminal, .. } => terminal
+                .size()
+                .map_or((80, 24), |size| (size.width, size.height)),
+            Self::Inline { .. } => ratatui::crossterm::terminal::size().unwrap_or((80, 24)),
+        }
+    }
+
+    fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
+        match self {
+            Self::Alternate { guard, .. } => guard.set_mouse_capture(enabled),
+            Self::Inline { .. } => Ok(()),
+        }
+    }
+
+    /// Borrows a fullscreen `Screen` for modal sub-views (`/resume`, `/bots`, `/extensions`,
+    /// `/gateway`, `/setup`), temporarily entering alternate screen in inline mode so primary
+    /// scrollback is restored intact on return.
+    fn subscreen(&mut self) -> Result<Subscreen<'_>> {
+        match self {
+            Self::Alternate { .. } => Ok(Subscreen {
+                parent: self,
+                temporary: None,
+            }),
+            Self::Inline { .. } => {
+                execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
+                let screen = Screen::new(CrosstermBackend::new(io::stdout()))?;
+                Ok(Subscreen {
+                    parent: self,
+                    temporary: Some(screen),
+                })
+            }
+        }
+    }
+}
+
+impl Drop for ChatTerminal {
+    fn drop(&mut self) {
+        if let Self::Inline { viewport, .. } = self {
+            drop(viewport.clear_for_exit(&mut io::stdout()));
+        }
+    }
+}
+
+struct Subscreen<'a> {
+    parent: &'a mut ChatTerminal,
+    temporary: Option<Screen>,
+}
+
+impl Subscreen<'_> {
+    fn screen(&mut self) -> &mut Screen {
+        if let Some(screen) = self.temporary.as_mut() {
+            return screen;
+        }
+        match self.parent {
+            ChatTerminal::Alternate { terminal, .. } | ChatTerminal::Inline { terminal, .. } => {
+                terminal
+            }
+        }
+    }
+}
+
+impl Drop for Subscreen<'_> {
+    fn drop(&mut self) {
+        if self.temporary.take().is_some() {
+            drop(execute!(
+                io::stdout(),
+                Print("\x1b[r"),
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            ));
+            if let ChatTerminal::Inline { viewport, .. } = self.parent {
+                viewport.force_redraw();
+            }
+        }
+    }
 }
 
 fn warm_highlighter_once() {
@@ -249,11 +368,7 @@ pub(in crate::frontend) async fn run(
     opening: crate::frontend::Opening,
 ) -> Result<(FrontendExit, GatewaySender, GatewayEvents)> {
     warm_highlighter_once();
-    let mut guard = TerminalGuard::alternate()?;
-    let mut terminal = Screen::new(CrosstermBackend::new(io::stdout()))?;
-    // The input reader already owns terminal replies when entering from a draft.
-    // Clearing this fresh fullscreen buffer needs no cursor-position query.
-    execute!(io::stdout(), Clear(ClearType::All))?;
+    let mut terminal = ChatTerminal::open(true)?;
     let mut state = TuiState::new(
         &catalog,
         catalog.workspace().map(std::path::Path::to_path_buf),
@@ -276,7 +391,7 @@ pub(in crate::frontend) async fn run(
     let mut pending_session_creation = None;
     let mut clipboard_preparation = None;
     let mut workspace_reference_open = false;
-    let mut last_size = terminal_dimensions(&terminal);
+    let mut last_size = terminal.dimensions();
     let mut terminal_status = TerminalStatusReporter::default();
     // Show the composer immediately while historical events hydrate in order.
     draw(
@@ -310,7 +425,7 @@ pub(in crate::frontend) async fn run(
                 if let Some((next_exit, should_clear)) = handle_gateway_event_stream(
                     event,
                     &sender,
-                    terminal_dimensions(&terminal),
+                    terminal.dimensions(),
                     gateway,
                     session,
                     &mut catalog,
@@ -399,11 +514,10 @@ pub(in crate::frontend) async fn run(
                 }
             }
         }
-        guard.set_mouse_capture(captures_mouse(&state))?;
+        terminal.set_mouse_capture(captures_mouse(&state))?;
     }
     drop(clipboard_preparation);
     drop(terminal);
-    drop(guard);
     if clear_on_exit {
         execute!(io::stdout(), Print(CLEAR_SCREEN_AND_SCROLLBACK))?;
     }
@@ -430,7 +544,7 @@ pub(crate) async fn compose_new_chat(
     mut explicit_workspace: bool,
 ) -> Result<Option<NewChatOutcome>> {
     use mobius_gateway::wire::RouteTarget;
-    let (_guard, mut terminal) = crate::frontend::terminal::open_screen()?;
+    let mut terminal = ChatTerminal::open(false)?;
     let mut catalog = UiCatalog::for_new_chat(&workspace)?;
     let mut state = TuiState::default();
     let mut explicit_bot = false;
@@ -448,7 +562,7 @@ pub(crate) async fn compose_new_chat(
     {
         state.open_bot_picker(&gateway.bots, Some(&workspace), &bot_id, false);
     }
-    let mut last_size = terminal_dimensions(&terminal);
+    let mut last_size = terminal.dimensions();
     let mut terminal_status = TerminalStatusReporter::default();
     loop {
         let targets = &gateway.agent_catalog.auto_routing.targets;
@@ -514,7 +628,10 @@ pub(crate) async fn compose_new_chat(
                         current_workspace_id: None,
                         current_cwd: Some(workspace.display().to_string()),
                     };
-                    match resume::run(&mut terminal, sender, events, gateway, context).await {
+                    let mut sub = terminal.subscreen()?;
+                    let result = resume::run(sub.screen(), sender, events, gateway, context).await;
+                    drop(sub);
+                    match result {
                         Ok(Some(chosen)) => return Ok(Some(NewChatOutcome::Resume(chosen))),
                         Ok(None) => {
                             state
@@ -548,16 +665,18 @@ pub(crate) async fn compose_new_chat(
                     }
                 }
                 UiAction::GatewaySettings => {
-                    if open_gateway_settings(
-                        &mut terminal,
+                    let mut sub = terminal.subscreen()?;
+                    let changed = open_gateway_settings(
+                        sub.screen(),
                         endpoint,
                         &mut state,
                         sender,
                         events,
                         gateway,
                     )
-                    .await
-                    {
+                    .await;
+                    drop(sub);
+                    if changed {
                         return Err(Error::Stopped(
                             "gateway changed while composing a new chat".into(),
                         ));
@@ -750,7 +869,7 @@ fn refresh_workspace_inventory(
 )]
 async fn handle_terminal_input(
     batch: Vec<Result<TerminalEvent>>,
-    terminal: &mut Screen,
+    terminal: &mut ChatTerminal,
     sender: &GatewaySender,
     events: &mut GatewayEvents,
     gateway: &mut ReadyPayload,
@@ -842,9 +961,11 @@ async fn handle_terminal_input(
             }
             UiAction::Resume(session_id) => return Ok(Some(FrontendExit::Resume(session_id))),
             UiAction::ResumePicker => {
-                if let Some(exit) =
-                    open_resume_picker(terminal, sender, events, gateway, session, state).await
-                {
+                let mut sub = terminal.subscreen()?;
+                let exit =
+                    open_resume_picker(sub.screen(), sender, events, gateway, session, state).await;
+                drop(sub);
+                if let Some(exit) = exit {
                     return Ok(Some(exit));
                 }
                 *dirty = true;
@@ -898,9 +1019,18 @@ async fn handle_terminal_input(
                 request_earlier_history(sender, &session.session.session_id, state).await;
             }
             UiAction::GatewaySettings => {
-                if open_gateway_settings(terminal, gateway_endpoint, state, sender, events, gateway)
-                    .await
-                {
+                let mut sub = terminal.subscreen()?;
+                let changed = open_gateway_settings(
+                    sub.screen(),
+                    gateway_endpoint,
+                    state,
+                    sender,
+                    events,
+                    gateway,
+                )
+                .await;
+                drop(sub);
+                if changed {
                     return Ok(Some(FrontendExit::Reconnect {
                         draft: Some(std::mem::take(&mut state.composer.text))
                             .filter(|draft| !draft.is_empty()),
@@ -909,20 +1039,24 @@ async fn handle_terminal_input(
                 *dirty = true;
             }
             UiAction::Extensions => {
-                open_extensions(terminal, sender, events, gateway, session, state).await;
+                let mut sub = terminal.subscreen()?;
+                open_extensions(sub.screen(), sender, events, gateway, session, state).await;
+                drop(sub);
                 *dirty = true;
             }
             UiAction::Bots => {
-                if let Some(exit) =
-                    open_bots(terminal, sender, events, gateway, session, state).await
-                {
+                let mut sub = terminal.subscreen()?;
+                let exit = open_bots(sub.screen(), sender, events, gateway, session, state).await;
+                drop(sub);
+                if let Some(exit) = exit {
                     return Ok(Some(exit));
                 }
                 *dirty = true;
             }
             UiAction::Setup { mode, provider } => {
+                let mut sub = terminal.subscreen()?;
                 let result = setup::run_bot(
-                    terminal,
+                    sub.screen(),
                     mode,
                     provider.as_deref(),
                     sender,
@@ -931,6 +1065,7 @@ async fn handle_terminal_input(
                     &session.session.context.owner_id,
                 )
                 .await;
+                drop(sub);
                 refresh_session_info(state, session, gateway);
                 if let Err(error) = result {
                     state.push(error.to_string(), TranscriptTone::Error);
@@ -1087,7 +1222,7 @@ fn mark_dirty(dirty: &mut bool, replaying: bool, next_frame: &mut super::frames:
     reason = "frame pacing and terminal status updates share explicit render state"
 )]
 fn draw_if_dirty(
-    terminal: &mut Screen,
+    terminal: &mut ChatTerminal,
     state: &mut TuiState,
     catalog: &UiCatalog,
     dirty: &mut bool,
@@ -1109,24 +1244,81 @@ fn draw_if_dirty(
 }
 
 fn draw(
-    terminal: &mut Screen,
+    terminal: &mut ChatTerminal,
     state: &mut TuiState,
     catalog: &UiCatalog,
     last_size: &mut (u16, u16),
     terminal_status: &mut TerminalStatusReporter,
 ) -> Result<()> {
-    let size = terminal_dimensions(terminal);
+    let size = terminal.dimensions();
     let resized = size != *last_size;
-    io::stdout().sync_update(|stdout| -> Result<()> {
-        if resized {
-            crate::frontend::terminal::redraw_screen(terminal)?;
+    match terminal {
+        ChatTerminal::Alternate { terminal, .. } => {
+            io::stdout().sync_update(|stdout| -> Result<()> {
+                if resized {
+                    crate::frontend::terminal::redraw_screen(terminal)?;
+                }
+                terminal.draw(|frame| super::view::render(frame, state, catalog))?;
+                let status = state.tab_status();
+                terminal_status.sync(stdout, status, &state.cwd)?;
+                Ok(())
+            })??;
         }
-        terminal.draw(|frame| super::view::render(frame, state, catalog))?;
+        ChatTerminal::Inline {
+            terminal, viewport, ..
+        } => {
+            draw_inline(terminal, viewport, size, state, catalog, terminal_status)?;
+        }
+    }
+    *last_size = size;
+    Ok(())
+}
+
+fn draw_inline(
+    terminal: &mut Screen,
+    viewport: &mut InlineViewport,
+    (cols, rows): (u16, u16),
+    state: &mut TuiState,
+    catalog: &UiCatalog,
+    terminal_status: &mut TerminalStatusReporter,
+) -> Result<()> {
+    let mut post_commit_serial = viewport.committed_serial();
+    for entry in &state.transcript {
+        if entry.serial <= post_commit_serial {
+            continue;
+        }
+        if entry.pending {
+            break;
+        }
+        post_commit_serial = entry.serial;
+    }
+    let desired_h =
+        super::view::inline_desired_height(state, catalog, cols, rows, post_commit_serial);
+    io::stdout().sync_update(|stdout| -> Result<()> {
+        if viewport.sync_geometry(stdout, cols, rows, desired_h)? {
+            terminal.resize(viewport.area())?;
+        }
+        for entry in &state.transcript {
+            if entry.serial <= viewport.committed_serial() {
+                continue;
+            }
+            if entry.pending {
+                break;
+            }
+            let lines =
+                super::reader::render_entry_for_scrollback(entry, cols, viewport.has_committed());
+            if viewport.commit_lines(stdout, &lines)? {
+                viewport.mark_committed(entry.serial);
+            } else {
+                break;
+            }
+        }
+        let committed = viewport.committed_serial();
+        terminal.draw(|frame| super::view::render_inline(frame, state, catalog, committed))?;
         let status = state.tab_status();
         terminal_status.sync(stdout, status, &state.cwd)?;
         Ok(())
     })??;
-    *last_size = size;
     Ok(())
 }
 
@@ -1820,7 +2012,7 @@ fn fail_file_download(state: &mut TuiState, message: &str) {
 
 async fn open_transcript_link(
     href: &str,
-    terminal: &Screen,
+    terminal: &ChatTerminal,
     sender: &GatewaySender,
     session: &SessionReadyPayload,
     gateway_endpoint: &str,
@@ -1857,7 +2049,7 @@ async fn open_transcript_link(
                         title: display_name,
                         line,
                         column,
-                        initial_size: initial_editor_size(terminal_dimensions(terminal)),
+                        initial_size: initial_editor_size(terminal.dimensions()),
                     };
                     open_editor_pane(request, state);
                 }

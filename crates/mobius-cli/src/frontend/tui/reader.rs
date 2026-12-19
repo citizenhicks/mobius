@@ -647,6 +647,14 @@ fn toggle(set: &mut BTreeSet<u64>, id: u64) {
     }
 }
 
+/// Inputs for a single `Reader::render_since` pass.
+pub(super) struct TranscriptPass<'a> {
+    pub(super) entries: &'a VecDeque<TranscriptEntry>,
+    pub(super) tail: Vec<Line<'static>>,
+    pub(super) animated: bool,
+    pub(super) min_serial: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     cells: Vec<Arc<Cell>>,
@@ -1106,6 +1114,7 @@ impl Reader {
         self.copy()
     }
 
+    #[cfg(test)]
     pub(super) fn render(
         &mut self,
         frame: &mut Frame<'_>,
@@ -1115,6 +1124,26 @@ impl Reader {
         tail: Vec<Line<'static>>,
         animated: bool,
     ) {
+        self.render_since(
+            frame,
+            area,
+            viewport,
+            TranscriptPass {
+                entries,
+                tail,
+                animated,
+                min_serial: 0,
+            },
+        );
+    }
+
+    pub(super) fn render_since(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        viewport: &mut Viewport,
+        pass: TranscriptPass<'_>,
+    ) {
         if area.is_empty() {
             self.area = area;
             return;
@@ -1123,10 +1152,10 @@ impl Reader {
         let anchor = self.capture_anchor(viewport, following);
         self.anchor = anchor;
         self.area = area;
-        self.sync_cells(entries, area.width);
-        self.build_rows(tail);
+        self.sync_cells(pass.entries, area.width, pass.min_serial);
+        self.build_rows(pass.tail);
         self.restore_scroll(viewport, area.height, following, anchor);
-        self.paint_rows(frame, area, animated);
+        self.paint_rows(frame, area, pass.animated);
         self.paint_latest_badge(frame, area, viewport);
     }
 
@@ -1144,34 +1173,50 @@ impl Reader {
             .map(|row| ScrollAnchor::from_row(row))
     }
 
-    fn sync_cells(&mut self, entries: &VecDeque<TranscriptEntry>, width: u16) {
+    /// Measures the rendered row count of one transcript entry at `width`, reusing the incremental
+    /// cell and markdown stream caches so inline viewport sizing stays O(1) on unchanged frames.
+    pub(super) fn entry_row_count(&mut self, entry: &TranscriptEntry, width: u16) -> u16 {
+        let cell = self.resolve_cell(entry, width.max(1));
+        let expanded = self.expanded.contains(&entry.serial);
+        let rows = if cell.tool && !expanded {
+            1
+        } else {
+            cell.rows.len().saturating_add(usize::from(cell.tool))
+        };
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+
+    fn resolve_cell(&mut self, entry: &TranscriptEntry, width: u16) -> Arc<Cell> {
+        let previous = self.cache.get(&entry.serial);
+        let expanded = self.expanded.contains(&entry.serial);
+        if let Some(cell) = previous
+            && (cell.body_ready || !expanded)
+            && cell.matches(entry, width)
+        {
+            return Arc::clone(cell);
+        }
+        let cell = Arc::new(Cell::build(
+            entry,
+            width,
+            expanded,
+            previous.map(Arc::as_ref),
+            &mut self.streams,
+        ));
+        self.cache.insert(entry.serial, Arc::clone(&cell));
+        cell
+    }
+
+    fn sync_cells(&mut self, entries: &VecDeque<TranscriptEntry>, width: u16, min_serial: u64) {
         if let Some(selection) = &self.selection {
             self.cells = selection.cells.iter().map(Arc::clone).collect();
         } else {
             let mut active = HashSet::with_capacity(entries.len());
             let cells: Vec<_> = entries
                 .iter()
+                .filter(|entry| entry.serial > min_serial)
                 .map(|entry| {
                     active.insert(entry.serial);
-                    let cell = {
-                        let previous = self.cache.get(&entry.serial);
-                        let expanded = self.expanded.contains(&entry.serial);
-                        if let Some(cell) = previous
-                            && (cell.body_ready || !expanded)
-                            && cell.matches(entry, width)
-                        {
-                            return Arc::clone(cell);
-                        }
-                        Arc::new(Cell::build(
-                            entry,
-                            width,
-                            expanded,
-                            previous.map(Arc::as_ref),
-                            &mut self.streams,
-                        ))
-                    };
-                    self.cache.insert(entry.serial, Arc::clone(&cell));
-                    cell
+                    self.resolve_cell(entry, width)
                 })
                 .collect();
             self.cache.retain(|id, _| active.contains(id));
@@ -1362,6 +1407,70 @@ impl Reader {
             ),
         );
     }
+}
+
+/// Renders one finalized transcript entry into wrapped, styled terminal lines suitable for
+/// committing into the host terminal's native scrollback buffer in inline mode.
+pub(super) fn render_entry_for_scrollback(
+    entry: &TranscriptEntry,
+    width: u16,
+    leading_blank: bool,
+) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut streams = HashMap::new();
+    let cell = Cell::build(entry, width, false, None, &mut streams);
+    let mut raw_rows = Vec::new();
+    cell.append_rows(&mut raw_rows, Rect::new(0, 0, width, 1), false);
+    let tone = cell.tone;
+    let tool = cell.tool;
+    let first_marker = cell.marker(false);
+    // Drop `cell` before unwrapping `raw_rows` so each `Arc<Row>` has a unique owner and its
+    // `Line<'static>` spans move directly into the scrollback buffer without re-allocating.
+    drop(cell);
+
+    let columns = CellColumns::new(tone, width);
+    let mut lines = Vec::with_capacity(raw_rows.len().saturating_add(usize::from(leading_blank)));
+    if leading_blank && !tool {
+        lines.push(Line::default());
+    }
+    let mut marker = Some(first_marker);
+    for row in raw_rows {
+        let (kind, range_start, line_style, row_spans) = match Arc::try_unwrap(row) {
+            Ok(owned) => (
+                owned.kind,
+                owned.range.start,
+                owned.line.style,
+                owned.line.spans,
+            ),
+            Err(shared) => (
+                shared.kind,
+                shared.range.start,
+                shared.line.style,
+                shared
+                    .line
+                    .spans
+                    .iter()
+                    .map(|span| Span::styled(span.content.as_ref().to_owned(), span.style))
+                    .collect(),
+            ),
+        };
+        let mut spans = Vec::with_capacity(row_spans.len().saturating_add(1));
+        if kind == RowKind::Text && columns.marker != 0 {
+            spans.push(if range_start == 0 {
+                marker.take().unwrap_or_else(|| Span::raw("  "))
+            } else {
+                Span::raw("  ")
+            });
+        }
+        spans.extend(row_spans);
+        let base = if tone == TranscriptTone::User && kind == RowKind::Text {
+            current().style(Role::UserMessage)
+        } else {
+            line_style
+        };
+        lines.push(Line::from(spans).style(base));
+    }
+    lines
 }
 
 fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
