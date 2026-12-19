@@ -242,6 +242,7 @@ impl RenderOnce for Group {
             }
             card = card.child(row);
         }
+        card = card.child(super::chrome_edge(super::radius::TILE, &p));
         div()
             .flex()
             .flex_col()

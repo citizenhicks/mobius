@@ -27,7 +27,7 @@ impl Workspace {
             "hi.pencilSimple",
             move |this, window, cx| this.rename_gateway_dialog(Rc::clone(&rename), window, cx),
         )];
-        if !active || !self.client.link.is_ready() {
+        if !active || self.connection_indicator().shows_reconnect {
             let target = Rc::clone(&gateway_ref);
             let (label, glyph) = if active {
                 ("Reconnect", "hi.refresh03")
@@ -35,7 +35,11 @@ impl Workspace {
                 ("Connect", "hi.plugsConnected")
             };
             actions.push(bots::MenuAction::new(label, glyph, move |this, _, cx| {
-                this.connect(Self::connection(&target), cx);
+                if active {
+                    this.reconnect_current_gateway(cx);
+                } else {
+                    this.connect(Self::connection(&target), cx);
+                }
             }));
         } else if !self.pairing_code_valid() {
             actions.push(bots::MenuAction::new(

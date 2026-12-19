@@ -2,25 +2,220 @@
 //! user connects, automatic reconnects that keep the workspace, and gateway switches.
 
 use super::*;
+use crate::gateway::ConnectionStability;
 use mobius::SessionId;
 
-/// How the interface colours each link state.
-pub(in crate::ui) trait LinkTone {
-    fn tone(&self) -> Tone;
+/// Unified gateway connection state presented across chat, sidebar and Settings
+/// (matching iOS `GatewayLifecycle.IndicatorKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::ui) enum IndicatorKind {
+    Ready,
+    Unstable,
+    Connecting,
+    Starting,
+    Reconnecting,
+    NoNetwork,
+    Failed,
 }
 
-impl LinkTone for Link {
-    fn tone(&self) -> Tone {
-        match self {
-            Self::Connecting(_) => Tone::Info,
-            Self::Ready => Tone::Success,
-            Self::Reconnecting { .. } => Tone::Warning,
-            Self::Failed(_) => Tone::Error,
+/// Single source of truth for connection dots, spinners, badges and popovers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct ConnectionIndicator {
+    pub kind: IndicatorKind,
+    pub stability: ConnectionStability,
+    pub tone: Tone,
+    pub label: &'static str,
+    pub detail: Option<String>,
+    pub is_loading: bool,
+    pub shows_in_chat: bool,
+    pub shows_reconnect: bool,
+    pub menu_title: &'static str,
+    pub menu_detail: Option<String>,
+}
+
+impl ConnectionIndicator {
+    pub(in crate::ui) fn derive(
+        link: &Link,
+        stability: ConnectionStability,
+        local_gateway: bool,
+    ) -> Self {
+        match link {
+            Link::Ready => Self::from_ready(stability),
+            Link::Connecting(_) => Self::from_connecting(stability, local_gateway),
+            Link::Reconnecting { message, .. } => Self::from_reconnecting(stability, message),
+            Link::Failed(message) => Self::from_failed(stability, message),
+        }
+    }
+
+    fn from_ready(stability: ConnectionStability) -> Self {
+        match stability {
+            ConnectionStability::Stable => Self {
+                kind: IndicatorKind::Ready,
+                stability,
+                tone: Tone::Success,
+                label: "Ready",
+                detail: None,
+                is_loading: false,
+                shows_in_chat: false,
+                shows_reconnect: false,
+                menu_title: "Ready",
+                menu_detail: None,
+            },
+            ConnectionStability::Unstable => Self {
+                kind: IndicatorKind::Unstable,
+                stability,
+                tone: Tone::Warning,
+                label: "Unstable",
+                detail: Some("Connection is unstable.".into()),
+                is_loading: false,
+                shows_in_chat: true,
+                shows_reconnect: true,
+                menu_title: "Ready",
+                menu_detail: Some("Connection is unstable".into()),
+            },
+            ConnectionStability::NoNetwork => Self::offline(stability),
+        }
+    }
+
+    fn from_connecting(stability: ConnectionStability, local_gateway: bool) -> Self {
+        if local_gateway {
+            return Self {
+                kind: IndicatorKind::Starting,
+                stability,
+                tone: Tone::Warning,
+                label: "Starting",
+                detail: Some("Starting the local gateway.".into()),
+                is_loading: true,
+                shows_in_chat: true,
+                shows_reconnect: true,
+                menu_title: "Starting",
+                menu_detail: Some("Starting the local gateway".into()),
+            };
+        }
+        let unstable = stability == ConnectionStability::Unstable;
+        Self {
+            kind: IndicatorKind::Connecting,
+            stability,
+            tone: Tone::Warning,
+            label: "Connecting",
+            detail: unstable.then(|| "Connection is unstable.".into()),
+            is_loading: true,
+            shows_in_chat: unstable,
+            shows_reconnect: true,
+            menu_title: "Connecting",
+            menu_detail: unstable.then(|| "Connection is unstable".into()),
+        }
+    }
+
+    fn from_reconnecting(stability: ConnectionStability, message: &str) -> Self {
+        if message == crate::gateway::GATEWAY_STARTING {
+            return Self {
+                kind: IndicatorKind::Starting,
+                stability,
+                tone: Tone::Warning,
+                label: "Starting",
+                detail: Some("Your gateway is waking up.".into()),
+                is_loading: true,
+                shows_in_chat: true,
+                shows_reconnect: true,
+                menu_title: "Starting",
+                menu_detail: Some("Your gateway is waking up".into()),
+            };
+        }
+        if stability == ConnectionStability::NoNetwork {
+            return Self::offline(stability);
+        }
+        let unstable = stability == ConnectionStability::Unstable;
+        Self {
+            kind: IndicatorKind::Reconnecting,
+            stability,
+            tone: Tone::Error,
+            label: "Reconnecting",
+            detail: unstable.then(|| "Connection is unstable.".into()),
+            is_loading: true,
+            shows_in_chat: true,
+            shows_reconnect: true,
+            menu_title: "Reconnecting",
+            menu_detail: unstable.then(|| "Connection is unstable".into()),
+        }
+    }
+
+    fn from_failed(stability: ConnectionStability, message: &str) -> Self {
+        let trimmed = message.trim().trim_end_matches('.');
+        let detail = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        Self {
+            kind: IndicatorKind::Failed,
+            stability,
+            tone: Tone::Error,
+            label: "Not connected",
+            detail: detail.as_ref().map(|d| format!("{d}.")),
+            is_loading: false,
+            shows_in_chat: false,
+            shows_reconnect: true,
+            menu_title: "Not connected",
+            menu_detail: detail,
+        }
+    }
+
+    fn offline(stability: ConnectionStability) -> Self {
+        Self {
+            kind: IndicatorKind::NoNetwork,
+            stability,
+            tone: Tone::Error,
+            label: "Offline",
+            detail: Some("No internet connection.".into()),
+            is_loading: false,
+            shows_in_chat: true,
+            shows_reconnect: true,
+            menu_title: "Offline",
+            menu_detail: Some("No internet connection".into()),
+        }
+    }
+    /// Compact status summary (`"Title · Detail"`, or `"Title"` when no detail applies).
+    pub(in crate::ui) fn summary(&self) -> SharedString {
+        match &self.menu_detail {
+            Some(detail) => format!("{} · {detail}", self.menu_title).into(),
+            None => SharedString::new_static(self.menu_title),
+        }
+    }
+
+    /// Unified tone-coloured spinner or dot matching this connection state.
+    pub(in crate::ui) fn mark(&self, p: &Palette) -> AnyElement {
+        let color = self.tone.color(p);
+        if self.is_loading {
+            Spinner::new(glyph::INLINE).color(color).into_any_element()
+        } else {
+            status_dot(color).into_any_element()
         }
     }
 }
 
 impl Workspace {
+    /// Centralized gateway connection presentation shared by chat, sidebar and Settings.
+    pub(in crate::ui) fn connection_indicator(&self) -> ConnectionIndicator {
+        ConnectionIndicator::derive(
+            &self.client.link,
+            self.client.stability,
+            self.client.local_gateway,
+        )
+    }
+
+    /// Reconnects the currently selected gateway (used by status popovers and menus).
+    pub(in crate::ui) fn reconnect_current_gateway(&mut self, cx: &mut Context<Self>) {
+        let target = Self::connection(&self.current_gateway());
+        match self.client.gateway.as_ref() {
+            Some(gateway) => match gateway.connect(target) {
+                Ok(()) => {
+                    self.client.epoch += 1;
+                    self.set_link(Link::Connecting(String::new()), cx);
+                    cx.notify();
+                }
+                Err(error) => self.report(crate::gateway::describe(&error)),
+            },
+            None => self.report("Gateway is unavailable"),
+        }
+    }
+
     /// The single place that changes the connection state and tells the native bridge.
     pub(in crate::ui) fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
         if !link.is_ready() {
@@ -246,5 +441,79 @@ fn gateway_page(page: PageTab) -> PageTab {
         | PageTab::Providers => PageTab::Providers,
         PageTab::Extension(_) | PageTab::Extensions => PageTab::Extensions,
         _ => PageTab::Draft,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indicator_reports_ready_and_stability_qualifiers() {
+        let ready = ConnectionIndicator::derive(&Link::Ready, ConnectionStability::Stable, false);
+        assert_eq!(ready.kind, IndicatorKind::Ready);
+        assert!(!ready.shows_in_chat);
+        assert!(!ready.shows_reconnect);
+        assert_eq!(ready.menu_title, "Ready");
+        assert_eq!(ready.menu_detail, None);
+
+        let unstable =
+            ConnectionIndicator::derive(&Link::Ready, ConnectionStability::Unstable, false);
+        assert_eq!(unstable.kind, IndicatorKind::Unstable);
+        assert_eq!(unstable.tone, Tone::Warning);
+        assert!(unstable.shows_in_chat);
+        assert!(unstable.shows_reconnect);
+        assert_eq!(unstable.menu_title, "Ready");
+        assert_eq!(
+            unstable.menu_detail.as_deref(),
+            Some("Connection is unstable")
+        );
+    }
+
+    #[test]
+    fn indicator_reports_offline_starting_and_failed_states() {
+        let offline = ConnectionIndicator::derive(
+            &Link::Reconnecting {
+                endpoint: None,
+                attempt: 2,
+                message: "network is unreachable".into(),
+            },
+            ConnectionStability::NoNetwork,
+            false,
+        );
+        assert_eq!(offline.kind, IndicatorKind::NoNetwork);
+        assert!(!offline.is_loading);
+        assert!(offline.shows_in_chat);
+        assert_eq!(offline.menu_title, "Offline");
+        assert_eq!(
+            offline.menu_detail.as_deref(),
+            Some("No internet connection")
+        );
+
+        let starting = ConnectionIndicator::derive(
+            &Link::Reconnecting {
+                endpoint: None,
+                attempt: 1,
+                message: crate::gateway::GATEWAY_STARTING.into(),
+            },
+            ConnectionStability::Stable,
+            false,
+        );
+        assert_eq!(starting.kind, IndicatorKind::Starting);
+        assert!(starting.is_loading);
+        assert!(starting.shows_in_chat);
+        assert_eq!(
+            starting.menu_detail.as_deref(),
+            Some("Your gateway is waking up")
+        );
+
+        let failed = ConnectionIndicator::derive(
+            &Link::Failed("Unauthorized.".into()),
+            ConnectionStability::Stable,
+            false,
+        );
+        assert_eq!(failed.kind, IndicatorKind::Failed);
+        assert!(!failed.shows_in_chat);
+        assert_eq!(failed.menu_detail.as_deref(), Some("Unauthorized"));
     }
 }

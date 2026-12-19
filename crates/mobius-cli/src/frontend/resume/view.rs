@@ -15,9 +15,9 @@ use crate::frontend::terminal::{
     truncate_width,
 };
 use crate::frontend::theme::{
-    CHEVRON_PREFIX, CURSOR_BLOCK, CURSOR_CARET, PREVIEW_MIN_SPLIT_WIDTH, Role, STATUS_ACTIVE,
-    STATUS_CURRENT, STATUS_PINNED, current, key_legend, pad_line, page_title, render_vertical_rule,
-    rule_line, rule_with_counter, session_tint,
+    CHEVRON_PREFIX, PREVIEW_MIN_SPLIT_WIDTH, Role, STATUS_ACTIVE, STATUS_CURRENT, STATUS_PINNED,
+    current, key_legend, pad_line, page_title, render_vertical_rule, rule_line, rule_with_counter,
+    session_tint,
 };
 
 const TIME_COL_WIDTH: usize = 9;
@@ -186,24 +186,16 @@ fn render_controls(frame: &mut Frame<'_>, area: Rect, state: &ResumeState) {
 
 fn render_search(frame: &mut Frame<'_>, area: Rect, state: &ResumeState) {
     let theme = current();
-    let line = if state.query.is_empty() {
-        let mut spans = Vec::new();
-        if state.focus == ResumeFocus::Search {
-            spans.push(Span::styled(CURSOR_CARET, theme.style(Role::Accent)));
-        }
-        spans.push(Span::styled("Type to search", theme.style(Role::Muted)));
-        Line::from(spans)
-    } else {
-        let mut spans = vec![Span::styled(
-            terminal_line(&state.query),
-            theme.style(Role::Text),
-        )];
-        if state.focus == ResumeFocus::Search {
-            spans.push(Span::styled(CURSOR_BLOCK, theme.style(Role::Accent)));
-        }
-        Line::from(spans)
-    };
-    frame.render_widget(Paragraph::new(line), area);
+    let query = terminal_line(&state.query);
+    layout::render_single_line_input(
+        frame,
+        area,
+        &query,
+        "Type to search",
+        theme.style(Role::Text),
+        theme.style(Role::Muted),
+        state.focus == ResumeFocus::Search,
+    );
 }
 
 fn render_list(

@@ -52,6 +52,16 @@ pub(in crate::frontend) async fn new_chats(
                 ])
             });
             let scroll = setup::view::selection_scroll(&lines, area);
+            if editing.is_some() {
+                let target_line = 2 + row * 2 + 1;
+                crate::frontend::layout::set_paragraph_line_end_cursor(
+                    frame,
+                    area,
+                    &lines,
+                    target_line,
+                    scroll,
+                );
+            }
             frame.render_widget(
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: false })

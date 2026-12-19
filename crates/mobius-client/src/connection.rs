@@ -18,6 +18,7 @@ use mobius_gateway::wire::{ClientCapabilities, ClientMessage, ReadySection, Serv
 use mobius_gateway::{Error, Result};
 use tokio::sync::mpsc;
 
+use super::client::{ConnectionStability, StabilityTracker, looks_like_no_network};
 use crate::numeric::ToFloat;
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -51,6 +52,8 @@ pub enum Update {
         message: String,
     },
     Connected(String),
+    /// The transport's stability qualifier changed (`Stable`, `Unstable`, `NoNetwork`).
+    Stability(ConnectionStability),
     /// The connection reopens a chat from the last event the window applied:
     /// `(request_id, session_id)`.
     Resuming(Arc<str>, SessionId),
@@ -365,6 +368,7 @@ enum Awaited {
 
 struct Wait {
     phase: Awaited,
+    started: tokio::time::Instant,
     deadline: Pin<Box<tokio::time::Sleep>>,
 }
 
@@ -372,6 +376,7 @@ impl Wait {
     fn new(phase: Awaited) -> Self {
         Self {
             phase,
+            started: tokio::time::Instant::now(),
             deadline: Box::pin(tokio::time::sleep(RESPONSE_TIMEOUT)),
         }
     }
@@ -408,6 +413,8 @@ struct Transport {
     next: ConnectOptions,
     /// The chat open on the connection, which a reconnect resumes.
     open: Option<OpenChat>,
+    stability: StabilityTracker,
+    stability_reset: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 struct OpenChat {
@@ -427,6 +434,7 @@ enum Event {
     Frame(Box<Result<Option<mobius_gateway::wire::ServerFrame>>>),
     WaitTimeout,
     Retry,
+    StabilityReset,
 }
 
 async fn run(commands: mpsc::Receiver<Command>, updates: mpsc::Sender<Update>) -> Sent {
@@ -442,6 +450,7 @@ async fn run_transport(mut commands: mpsc::Receiver<Command>, mut transport: Tra
             frame = next_frame(&mut transport.connection) => Event::Frame(Box::new(frame)),
             () = wait_elapsed(&mut transport.waiting) => Event::WaitTimeout,
             () = elapsed(&mut transport.retry) => Event::Retry,
+            () = elapsed(&mut transport.stability_reset) => Event::StabilityReset,
         };
         match event {
             Event::Command(None) => return Ok(()),
@@ -457,6 +466,12 @@ async fn run_transport(mut commands: mpsc::Receiver<Command>, mut transport: Tra
                 let target = transport.target.clone(); // rules-allow: the dial owns its copy while the transport keeps the target for later retries
                 if let Some(target) = target {
                     transport.dial(target);
+                }
+            }
+            Event::StabilityReset => {
+                transport.stability_reset = None;
+                if let Some(stability) = transport.stability.record_quiet_window() {
+                    transport.emit(Update::Stability(stability)).await?;
                 }
             }
         }
@@ -520,6 +535,8 @@ impl Transport {
             slots: Arc::new(tokio::sync::Semaphore::new(4)),
             next: ConnectOptions::default(),
             open: None,
+            stability: StabilityTracker::default(),
+            stability_reset: None,
         }
     }
 
@@ -537,6 +554,10 @@ impl Transport {
                     self.next = ConnectOptions::default();
                     self.open = None;
                     self.transfers = None;
+                    self.stability_reset = None;
+                    if let Some(stability) = self.stability.reset() {
+                        self.emit(Update::Stability(stability)).await?;
+                    }
                 }
                 self.attempt = 0;
                 self.retry = None;
@@ -712,6 +733,18 @@ impl Transport {
                 match &frame.message {
                     ServerMessage::Ready { .. } => {
                         self.attempt = 0;
+                        let ready_elapsed = self
+                            .waiting
+                            .as_ref()
+                            .map_or(Duration::ZERO, |wait| wait.started.elapsed());
+                        if let Some(stability) = self.stability.record_ready(ready_elapsed) {
+                            self.emit(Update::Stability(stability)).await?;
+                        }
+                        if self.stability.stability() != ConnectionStability::Stable {
+                            self.stability_reset = Some(Box::pin(tokio::time::sleep(
+                                StabilityTracker::QUIET_RESET_DURATION,
+                            )));
+                        }
                         self.waiting = match self.waiting.take() {
                             Some(Wait {
                                 phase: Awaited::Ready { session_request },
@@ -922,6 +955,13 @@ impl Transport {
     async fn lost(&mut self, message: String) -> Sent {
         self.close_desktop();
         self.desktop_target = None;
+        self.stability_reset = None;
+        if let Some(stability) = self
+            .stability
+            .record_interruption(looks_like_no_network(&message))
+        {
+            self.emit(Update::Stability(stability)).await?;
+        }
         self.retry_after(retry_delay(self.attempt, random_unit()), message)
             .await
     }

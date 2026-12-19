@@ -333,7 +333,12 @@ impl Workspace {
                             .flat_map(|gateway| &gateway.bots)
                             .map(|bot| self.bot_mood(&bot.id))
                             .collect::<Vec<_>>(),
-                        (self.appearance, self.accent, self.client.link.is_ready()),
+                        (
+                            self.appearance,
+                            self.accent,
+                            self.client.link.is_ready(),
+                            self.client.stability,
+                        ),
                     ));
                     let style = StyleRefinement::default()
                         .flex()

@@ -63,6 +63,7 @@ impl Workspace {
         let theme = if is_dark { "dark" } else { "light" };
         let description = match source {
             Source::None => format!("A solid window in the {theme} theme."),
+            Source::Waves => "Concentric halftone waves tinted with your accent.".to_owned(),
             Source::Transparent => "The desktop shows through, blurred.".to_owned(),
             Source::Custom => background
                 .image

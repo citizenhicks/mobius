@@ -60,7 +60,6 @@ use router::{
     GatewayPage, GatewayRef, PageTab, ProviderPart, SettingsPage, activate_page, host, is_cloud,
     selected_after_close,
 };
-use runtime::LinkTone;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use theme::{Accent, Appearance, Palette};

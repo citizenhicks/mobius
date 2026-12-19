@@ -303,7 +303,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Page {
         match page {
-            SettingsPage::Account => self.account_settings(cx),
+            SettingsPage::Account => self.account_settings(window, cx),
             SettingsPage::Appearance => self.appearance_settings(window, cx),
             SettingsPage::Security => self.security_settings(cx),
             SettingsPage::Data => self.data_settings(cx),
@@ -313,7 +313,7 @@ impl Workspace {
         }
     }
 
-    fn account_settings(&self, cx: &Context<Self>) -> Page {
+    fn account_settings(&self, window: &Window, cx: &Context<Self>) -> Page {
         let version = format!("möbius v{}", env!("CARGO_PKG_VERSION"));
         let mut about = Group::new().child(Self::version_row(cx));
         if let Some(site) = site() {
@@ -330,7 +330,7 @@ impl Workspace {
         let header =
             PageHeader::new("Account").subtitle(format!("{version} · {}", self.link_label()));
         page("settings-account", header)
-            .child(self.cloud_section(cx))
+            .child(self.cloud_section(window, cx))
             .child(Section::new("About").child(about))
     }
 
@@ -1086,8 +1086,13 @@ impl Workspace {
                 card = card.detail(CardDetail::Subtext(subtext.into()));
             }
             if gateway {
-                let tone = self.client.link.tone().color(&self.palette);
-                card = card.status(CardMark::Dot(tone), self.link_word());
+                let indicator = self.connection_indicator();
+                let mark = if indicator.is_loading {
+                    CardMark::Running
+                } else {
+                    CardMark::Dot(indicator.tone.color(&self.palette))
+                };
+                card = card.status(mark, indicator.label);
             }
             if account {
                 let now = chrono::Utc::now().timestamp();

@@ -66,14 +66,7 @@ impl Workspace {
                 let mention = self.tab_mention(id, cx);
                 DocumentTab::new(id, glyph, title, active == Some(id), window, cx)
                     .when(glyph == desktop::GLYPH, |tab| {
-                        let status = if self.client.link.is_loading() {
-                            Spinner::new(glyph::INLINE)
-                                .color(p.muted)
-                                .into_any_element()
-                        } else {
-                            status_dot(self.client.link.tone().color(&p)).into_any_element()
-                        };
-                        tab.status(status)
+                        tab.status(self.connection_indicator().mark(&p))
                     })
                     .page(index)
                     .on_select(

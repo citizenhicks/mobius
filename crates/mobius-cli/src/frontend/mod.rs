@@ -17,6 +17,7 @@ mod fixtures;
 mod gateway;
 mod gateway_actions;
 mod headless;
+mod inline;
 mod layout;
 mod popup;
 mod reinitialize;
@@ -31,7 +32,7 @@ mod theme;
 mod tui;
 
 pub use headless::run as run_headless;
-pub use terminal::terminal_text;
+pub use terminal::{configure_screen_mode, terminal_text};
 pub(crate) use tui::runtime::{NewChatOutcome, compose_new_chat};
 
 pub use cloudflare_setup::{CloudflareInit, run as run_cloudflare_setup};
