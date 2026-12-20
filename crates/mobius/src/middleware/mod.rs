@@ -459,6 +459,7 @@ pub struct PromptSection {
     title: Option<&'static str>,
     body: String,
     context_kind: crate::protocol::ContextPartKind,
+    portable_compaction: bool,
 }
 
 impl PromptSection {
@@ -469,6 +470,7 @@ impl PromptSection {
             title: None,
             body: body.into(),
             context_kind: crate::protocol::ContextPartKind::Capabilities,
+            portable_compaction: false,
         }
     }
 
@@ -479,6 +481,7 @@ impl PromptSection {
             title: Some(title),
             body: body.into(),
             context_kind: crate::protocol::ContextPartKind::Capabilities,
+            portable_compaction: false,
         }
     }
 
@@ -488,6 +491,21 @@ impl PromptSection {
         self.context_kind = kind;
         self
     }
+
+    /// Controls whether cross-model compaction forwards this section alongside base
+    /// Bot instructions. Actor tool manuals stay excluded by default (`false`).
+    #[must_use]
+    pub const fn with_portable_compaction(mut self, include: bool) -> Self {
+        self.portable_compaction = include;
+        self
+    }
+}
+
+/// Assembled actor and cross-model compaction prompts, plus per-section byte sizes.
+pub(crate) struct AssembledPrompts {
+    pub(crate) actor: String,
+    pub(crate) portable_compaction: String,
+    pub(crate) sizes: Vec<(crate::protocol::ContextPartKind, usize)>,
 }
 
 /// A validated, declaration-ordered middleware pipeline.
@@ -593,15 +611,18 @@ impl MiddlewareStack {
             .unwrap_or(context_window)
     }
 
-    /// The assembled prompt and the bytes each middleware contributed to it; the base prompt
-    /// counts as [`ContextPartKind::Instructions`].
+    /// The assembled prompts and the bytes each middleware contributed to the actor prompt;
+    /// the base prompt counts as [`ContextPartKind::Instructions`].
     pub(crate) fn system_prompt(
         &self,
         base: &str,
         runtime: &RuntimeContext,
-    ) -> Result<(String, Vec<(crate::protocol::ContextPartKind, usize)>)> {
-        let mut prompt = format!("**instructions**\n\n{}", base.trim());
-        let mut sizes = vec![(crate::protocol::ContextPartKind::Instructions, prompt.len())];
+    ) -> Result<AssembledPrompts> {
+        let header = format!("**instructions**\n\n{}", base.trim());
+        let mut actor = String::with_capacity(header.len());
+        actor.push_str(&header);
+        let mut portable_compaction = header;
+        let mut sizes = vec![(crate::protocol::ContextPartKind::Instructions, actor.len())];
         for entry in &self.entries {
             let Some(section) = entry.prompt_section(runtime)? else {
                 continue;
@@ -620,14 +641,24 @@ impl MiddlewareStack {
                     entry.name()
                 )));
             }
-            let start = prompt.len();
-            prompt.push_str("\n\n**");
-            prompt.push_str(title);
-            prompt.push_str("**\n\n");
-            prompt.push_str(body);
-            sizes.push((section.context_kind, prompt.len() - start));
+            let start = actor.len();
+            actor.push_str("\n\n**");
+            actor.push_str(title);
+            actor.push_str("**\n\n");
+            actor.push_str(body);
+            sizes.push((section.context_kind, actor.len() - start));
+            if section.portable_compaction {
+                portable_compaction.push_str("\n\n**");
+                portable_compaction.push_str(title);
+                portable_compaction.push_str("**\n\n");
+                portable_compaction.push_str(body);
+            }
         }
-        Ok((prompt, sizes))
+        Ok(AssembledPrompts {
+            actor,
+            portable_compaction,
+            sizes,
+        })
     }
 
     /// Builds and validates the frontend-neutral capability catalog.

@@ -249,7 +249,16 @@ async fn prepare_checkpoint(
             .model
             .same_context_model(source, context.context_provider)
         {
-            prepare_response(context, policy, source, context.input(), pending, tools).await
+            prepare_response(
+                context,
+                policy,
+                source,
+                context.instructions,
+                context.input(),
+                pending,
+                tools,
+            )
+            .await
         } else {
             prepare_portable_response(context, policy, source, switching, tools).await
         };
@@ -344,6 +353,7 @@ async fn prepare_portable_response(
         context,
         policy,
         route,
+        context.portable_compaction_instructions,
         portable.as_slice().into(),
         pending,
         tools,
@@ -375,6 +385,7 @@ async fn prepare_response(
     context: &ModelContext<'_>,
     policy: &Compaction,
     route: &str,
+    instructions: &str,
     history: ModelInput<'_>,
     pending: usize,
     tools: &[Arc<ToolDefinition>],
@@ -395,8 +406,7 @@ async fn prepare_response(
     let overhead = context
         .token_estimate
         .tokens(
-            context
-                .instructions
+            instructions
                 .len()
                 .saturating_add(crate::serialized_len(&tools)?),
         )
@@ -435,7 +445,7 @@ async fn prepare_response(
             key: &cache_key,
             context_epoch: *context.context_epoch,
         }),
-        instructions: context.instructions,
+        instructions,
         input,
         catalog_revision: context.tools.revision()?,
         tools,

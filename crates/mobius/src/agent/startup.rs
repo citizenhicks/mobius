@@ -212,12 +212,15 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
             })
         }),
     };
-    let (system_prompt, prompt_sizes) = config
+    let assembled_prompts = config
         .middleware
         .system_prompt(&config.system_prompt, &runtime)?;
-    let system_prompt: Arc<str> = system_prompt.into();
-    let prompt_estimate =
-        super::context_estimate::ContextEstimate::prompt(&prompt_sizes, config.token_estimate);
+    let system_prompt: Arc<str> = assembled_prompts.actor.into();
+    let portable_compaction_prompt: Arc<str> = assembled_prompts.portable_compaction.into();
+    let prompt_estimate = super::context_estimate::ContextEstimate::prompt(
+        &assembled_prompts.sizes,
+        config.token_estimate,
+    );
     let catalog = config.middleware.catalog(&runtime)?;
     let frontend = FrontendExtensions::new(Arc::clone(&config.middleware), session_id.share())?;
     let mut state_changed = metadata_changed || state.model_route.as_ref() != Some(&route);
@@ -322,6 +325,7 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
             config,
             runtime: Arc::new(runtime),
             system_prompt,
+            portable_compaction_prompt,
             prompt_estimate,
             context_estimate: None,
             tool_schema_estimate: super::context_estimate::ToolSchemaEstimate::default(),
