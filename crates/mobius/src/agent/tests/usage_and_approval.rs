@@ -1342,3 +1342,166 @@ async fn code_mode_skips_approval_for_read_only_scripts_and_requests_approval_fo
     .await
     .expect("code mode approval test finishes");
 }
+
+#[tokio::test]
+async fn cross_model_compaction_omits_actor_only_prompt_sections_while_same_model_keeps_prefix() {
+    struct CaptureModel {
+        handoff_instructions: Mutex<Vec<String>>,
+        actor_instructions: Mutex<Vec<String>>,
+    }
+
+    impl CaptureModel {
+        fn new() -> Self {
+            Self {
+                handoff_instructions: Mutex::new(Vec::new()),
+                actor_instructions: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Model for CaptureModel {
+        fn respond<'a>(
+            &'a self,
+            request: ModelRequest<'a>,
+            _: ModelEventSink,
+        ) -> BoxFuture<'a, Result<ModelOutput>> {
+            Box::pin(async move {
+                if request.tools.len() == 1 && request.tools[0].name == "write_handoff" {
+                    self.handoff_instructions
+                        .lock()
+                        .unwrap()
+                        .push(request.instructions.to_owned());
+                    return Ok(scripted_handoff("compact checkpoint"));
+                }
+                self.actor_instructions
+                    .lock()
+                    .unwrap()
+                    .push(request.instructions.to_owned());
+                Ok(scripted_message("done"))
+            })
+        }
+    }
+
+    struct ActorOnlyGuide;
+
+    impl Middleware for ActorOnlyGuide {
+        fn name(&self) -> &'static str {
+            "actor_only_guide"
+        }
+
+        fn prompt_section(
+            &self,
+            _: &crate::middleware::RuntimeContext,
+        ) -> Result<Option<crate::middleware::PromptSection>> {
+            Ok(Some(crate::middleware::PromptSection::new(
+                "Actor-only tool guide: invoke execute_code and search_memory.",
+            )))
+        }
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::write(
+            workspace.path().join("AGENTS.md"),
+            "Workspace policy: preserve exact ticket IDs.",
+        )
+        .expect("write AGENTS.md");
+        let instructions_mw = Arc::new(
+            crate::middleware::instructions::Instructions::discover(Some(workspace.path()))
+                .expect("workspace instructions"),
+        );
+
+        // 1. Cross-model compaction: separate `compact` route receives portable instructions only.
+        let main_model = Arc::new(CaptureModel::new());
+        let compact_model = Arc::new(CaptureModel::new());
+        let mut router = ModelRouter::new("main", Arc::clone(&main_model) as Arc<dyn Model>);
+        router
+            .register("compact", Arc::clone(&compact_model) as Arc<dyn Model>)
+            .expect("register compact route");
+        let checkpoints = test_checkpoints(workspace.path());
+        seed_compaction_history(&checkpoints, "cross-model-compaction").await;
+        let mut agent = create_agent(runtime_config(
+            Arc::new(router),
+            test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+            Arc::clone(&checkpoints) as Arc<dyn CheckpointStore>,
+            test_middleware(vec![
+                Arc::clone(&instructions_mw) as Arc<dyn Middleware>,
+                Arc::new(ActorOnlyGuide),
+                Arc::new(Compaction::new(1_000).unwrap().model_route("compact")),
+            ]),
+            "cross-model-compaction",
+        ))
+        .await
+        .expect("create cross-model agent");
+        agent.sender().submit(user_op("compact cross")).unwrap();
+        loop {
+            match agent.next_event().await.unwrap().msg {
+                EventMsg::TurnComplete(_) => break,
+                EventMsg::TurnAborted(aborted) => panic!("unexpected abort: {}", aborted.reason),
+                _ => {}
+            }
+        }
+        {
+            let cross_handoff = compact_model.handoff_instructions.lock().unwrap();
+            assert_eq!(cross_handoff.len(), 1);
+            assert!(cross_handoff[0].contains("test prompt"));
+            assert!(cross_handoff[0].contains("Workspace policy: preserve exact ticket IDs."));
+            assert!(
+                !cross_handoff[0].contains("Actor-only tool guide"),
+                "cross-model compaction must omit actor-only sections: {}",
+                cross_handoff[0]
+            );
+            assert!(
+                !cross_handoff[0].contains("new_context"),
+                "cross-model compaction must omit actor compaction tool guide: {}",
+                cross_handoff[0]
+            );
+            drop(cross_handoff);
+        }
+        {
+            let main_actor = main_model.actor_instructions.lock().unwrap();
+            assert_eq!(main_actor.len(), 1);
+            assert!(main_actor[0].contains("Actor-only tool guide"));
+            assert!(main_actor[0].contains("Workspace policy: preserve exact ticket IDs."));
+            drop(main_actor);
+        }
+
+        // 2. Same-model compaction: keeps full actor instructions to preserve prefix KV caching.
+        let same_model = Arc::new(CaptureModel::new());
+        let same_checkpoints = test_checkpoints(workspace.path());
+        seed_compaction_history(&same_checkpoints, "same-model-compaction").await;
+        let mut same_agent = create_agent(runtime_config(
+            Arc::new(ModelRouter::new(
+                "main",
+                Arc::clone(&same_model) as Arc<dyn Model>,
+            )),
+            test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+            Arc::clone(&same_checkpoints) as Arc<dyn CheckpointStore>,
+            test_middleware(vec![
+                instructions_mw as Arc<dyn Middleware>,
+                Arc::new(ActorOnlyGuide),
+                Arc::new(Compaction::new(1_000).unwrap()),
+            ]),
+            "same-model-compaction",
+        ))
+        .await
+        .expect("create same-model agent");
+        same_agent.sender().submit(user_op("compact same")).unwrap();
+        loop {
+            match same_agent.next_event().await.unwrap().msg {
+                EventMsg::TurnComplete(_) => break,
+                EventMsg::TurnAborted(aborted) => panic!("unexpected abort: {}", aborted.reason),
+                _ => {}
+            }
+        }
+        {
+            let same_handoff = same_model.handoff_instructions.lock().unwrap();
+            assert_eq!(same_handoff.len(), 1);
+            assert!(same_handoff[0].contains("Actor-only tool guide"));
+            assert!(same_handoff[0].contains("Workspace policy: preserve exact ticket IDs."));
+            drop(same_handoff);
+        }
+    })
+    .await
+    .expect("portable compaction prompt test finishes");
+}

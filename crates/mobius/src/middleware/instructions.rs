@@ -71,6 +71,7 @@ impl Instructions {
             .map(|body| {
                 PromptSection::titled(text::DEFINITION.prompt_title.as_str(), body)
                     .with_context_kind(crate::protocol::ContextPartKind::Instructions)
+                    .with_portable_compaction(true)
             })
     }
 }
