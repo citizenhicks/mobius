@@ -30,6 +30,7 @@ pub(super) struct Runner {
     pub(super) config: AgentConfig,
     pub(super) runtime: Arc<RuntimeContext>,
     pub(super) system_prompt: Arc<str>,
+    pub(super) portable_compaction_prompt: Arc<str>,
     /// The system prompt's parts, estimated once when it is assembled.
     pub(super) prompt_estimate: super::context_estimate::ContextEstimate,
     /// The request parts paired with the last model response's usage.

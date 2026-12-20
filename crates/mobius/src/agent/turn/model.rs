@@ -387,6 +387,7 @@ impl Runner {
         let context_provider = self.state.context_model_route.as_ref().map(Arc::clone);
         let session_id = self.runtime.session_id.share();
         let instructions = Arc::clone(&self.system_prompt);
+        let portable_compaction_instructions = Arc::clone(&self.portable_compaction_prompt);
         let last_usage = self.state.last_usage;
         let catalog = Arc::clone(&self.catalog);
         let runtime = Arc::clone(&self.runtime);
@@ -410,6 +411,7 @@ impl Runner {
                     model_step,
                     context_window: self.config.context_window,
                     instructions: &instructions,
+                    portable_compaction_instructions: &portable_compaction_instructions,
                     checkpoint_sequence: self.state.sequence,
                     available_tools: &mut available_tools,
                     durable_input: &mut durable_input,

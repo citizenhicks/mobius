@@ -727,6 +727,7 @@ pub struct ModelContext<'a> {
     pub token_estimate: TokenEstimate,
     /// The instructions.
     pub instructions: &'a str,
+    pub(crate) portable_compaction_instructions: &'a str,
     pub(crate) checkpoint_sequence: u64,
     pub(crate) available_tools: &'a mut BTreeSet<String>,
     pub(crate) durable_input: &'a mut StagedInput,
@@ -796,6 +797,13 @@ impl ModelContext<'_> {
     #[must_use]
     pub const fn approval_pause(&self) -> Option<ApprovalPause> {
         self.approval_pause
+    }
+
+    /// Returns instructions safe to forward to a cross-model compaction writer
+    /// (base Bot instructions plus sections explicitly opted in, omitting actor tool docs).
+    #[must_use]
+    pub const fn portable_compaction_instructions(&self) -> &str {
+        self.portable_compaction_instructions
     }
 
     /// Accounts for a preparation call on its actual model route.
