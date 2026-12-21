@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -5,8 +6,8 @@ use serde_json::Value;
 
 use super::{Compaction, apply_compaction, text};
 use crate::backend::model::{
-    ModelInput, ModelRequest, PromptCacheIdentity, ToolDefinition, internal_user_message,
-    prompt_cache_key, tool_output,
+    ModelInput, ModelRequest, PromptCacheIdentity, TOOL_ERROR_FIELD, ToolDefinition,
+    internal_user_message, prompt_cache_key, tool_output,
 };
 use crate::middleware::tools::{Catalog, Tool, ToolContext, ToolExposure};
 use crate::middleware::{ModelContext, PostToolUseContext};
@@ -18,6 +19,10 @@ use crate::{BoxFuture, Error, Result};
 
 /// Requests for one checkpoint before an unusable response fails the turn.
 const HANDOFF_ATTEMPTS: usize = 2;
+/// Minimum UTF-8 byte length for a stale text tool output to be cleared before compaction.
+const CLEAR_TOOL_OUTPUT_MIN_BYTES: usize = 4_096;
+/// Number of most recent tool outputs preserved verbatim alongside the latest tool batch.
+const KEEP_RECENT_TOOL_OUTPUTS: usize = 2;
 const NOTES: &str = "handoff_notes";
 const REQUEST: &str = "handoff_request";
 
@@ -417,10 +422,12 @@ async fn prepare_response(
             .max(1),
     )
     .unwrap_or(usize::MAX);
+    let cleared = clear_stale_tool_outputs(history, pending)?;
+    let effective = cleared.as_deref().map_or(history, ModelInput::from);
     let mut estimate = overhead;
     let mut fitted = 0;
-    let boundaries = tool_complete_boundaries(history.iter());
-    for (index, item) in history.iter().take(pending).enumerate() {
+    let boundaries = tool_complete_boundaries(effective.iter());
+    for (index, item) in effective.iter().take(pending).enumerate() {
         estimate = estimate.saturating_add(context.token_estimate.item_tokens(item));
         if estimate >= budget {
             break;
@@ -434,7 +441,7 @@ async fn prepare_response(
             text::DEFINITION.message_input_too_large.as_str().into(),
         ));
     }
-    let input = history
+    let input = effective
         .prefix(fitted)
         .with_appended(std::slice::from_ref(&guidance).into())?;
     let cache_key = prompt_cache_key(context.session_id);
@@ -566,6 +573,111 @@ fn retained_input_until(input: ModelInput<'_>, summarized: usize) -> Result<Vec<
             })
         })
         .collect()
+}
+
+fn is_function_call_output(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str) == Some("function_call_output")
+}
+
+fn function_call_name(item: &Value) -> Option<(&str, &str)> {
+    if item.get("type").and_then(Value::as_str) != Some("function_call") {
+        return None;
+    }
+    Some((
+        item.get("call_id").and_then(Value::as_str)?,
+        item.get("name").and_then(Value::as_str)?,
+    ))
+}
+
+fn clearable_text_output(item: &Value) -> Option<(&str, usize)> {
+    if !is_function_call_output(item)
+        || item.get(TOOL_ERROR_FIELD).and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let call_id = item.get("call_id").and_then(Value::as_str)?;
+    let bytes = match item.get("output")? {
+        Value::String(text) => text.len(),
+        Value::Array(parts) => parts.iter().try_fold(0_usize, |total, part| {
+            let text = (part.get("type").and_then(Value::as_str) == Some("input_text"))
+                .then(|| part.get("text").and_then(Value::as_str))
+                .flatten()?;
+            Some(total.saturating_add(text.len()))
+        })?,
+        _ => return None,
+    };
+    (bytes > CLEAR_TOOL_OUTPUT_MIN_BYTES).then_some((call_id, bytes))
+}
+
+fn protected_tool_output_start(slice: ModelInput<'_>) -> usize {
+    let Some(last_output) = slice.iter().rposition(is_function_call_output) else {
+        return 0;
+    };
+    let latest_batch_start = tool_complete_boundaries(slice.iter())
+        .into_iter()
+        .take_while(|boundary| *boundary <= last_output)
+        .last()
+        .unwrap_or(0);
+    let recent_outputs_start = slice
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, item)| is_function_call_output(item))
+        .nth(KEEP_RECENT_TOOL_OUTPUTS.saturating_sub(1))
+        .map_or(0, |(index, _)| index);
+    latest_batch_start.min(recent_outputs_start)
+}
+
+fn cleared_tool_output(call_id: &str, tool_name: Option<&str>, bytes: usize) -> Value {
+    let placeholder = match tool_name {
+        Some(name) => format!(
+            "[Cleared earlier `{name}` tool output ({bytes} bytes); recover with `search_memory` / `read_memory` if needed.]"
+        ),
+        None => format!(
+            "[Cleared earlier tool output ({bytes} bytes); recover with `search_memory` / `read_memory` if needed.]"
+        ),
+    };
+    tool_output(call_id, &placeholder.as_str().into(), false)
+}
+
+/// Replaces stale bulky text tool outputs in the compaction view while keeping durable history intact.
+fn clear_stale_tool_outputs(
+    history: ModelInput<'_>,
+    pending: usize,
+) -> Result<Option<Vec<Arc<Value>>>> {
+    let slice = history.prefix(pending);
+    let protected_from = protected_tool_output_start(slice);
+    if protected_from == 0
+        || !slice
+            .iter()
+            .take(protected_from)
+            .any(|item| clearable_text_output(item).is_some())
+    {
+        return Ok(None);
+    }
+    let call_names = slice
+        .iter()
+        .take(protected_from)
+        .filter_map(function_call_name)
+        .collect::<BTreeMap<_, _>>();
+    let mut cleared = Vec::with_capacity(slice.len());
+    for (index, item) in slice.iter().enumerate() {
+        if index < protected_from
+            && let Some((call_id, bytes)) = clearable_text_output(item)
+        {
+            cleared.push(Arc::new(cleared_tool_output(
+                call_id,
+                call_names.get(call_id).copied(),
+                bytes,
+            )));
+            continue;
+        }
+        let shared = history.shared_item(index).map(Arc::clone).ok_or_else(|| {
+            Error::Checkpoint("checkpoint preparation requires shared history".into())
+        })?;
+        cleared.push(shared);
+    }
+    Ok(Some(cleared))
 }
 
 #[cfg(test)]
