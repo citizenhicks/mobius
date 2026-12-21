@@ -4,8 +4,10 @@
 //! filesystem side is Mobius's own, in the sandbox.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
 
 use diffy::DiffOptions;
 use diffy::Line;
@@ -125,14 +127,51 @@ struct Parser<'patch> {
     line_number: usize,
 }
 
-/// Parses a whole envelope. Markers may carry surrounding whitespace.
+/// Normalizes `.` segments for lexical path identity across patch operations.
+pub(super) fn lexical_path(path: &str) -> PathBuf {
+    Path::new(path)
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .collect()
+}
+
+/// Strips one outer Markdown code fence when it wraps a complete `*** Begin Patch` envelope.
+fn unwrap_fence(input: &str) -> &str {
+    let trimmed = input.trim();
+    let Some((opening, rest)) = trimmed.split_once('\n') else {
+        return trimmed;
+    };
+    let opening = opening.trim_end_matches('\r').trim();
+    if !opening.starts_with("```") || opening.contains(char::is_whitespace) {
+        return trimmed;
+    }
+    let Some((inner, closing)) = rest.trim_end().rsplit_once('\n') else {
+        return trimmed;
+    };
+    if closing.trim() != "```" {
+        return trimmed;
+    }
+    let inner = inner.trim();
+    let first_line = inner
+        .lines()
+        .next()
+        .map(|line| line.trim_end_matches('\r').trim());
+    if first_line == Some(BEGIN_PATCH) {
+        inner
+    } else {
+        trimmed
+    }
+}
+
+/// Parses a whole envelope. Markers may carry surrounding whitespace, and repeated
+/// `*** Update File` operations on the same path are coalesced in order.
 pub(super) fn parse_patch(input: &str) -> Result<PatchDocument<'_>> {
     let mut parser = Parser {
         mode: Mode::NotStarted,
         hunks: Vec::new(),
         line_number: 0,
     };
-    let mut lines = input.trim().lines().peekable();
+    let mut lines = unwrap_fence(input).lines().peekable();
     while let Some(line) = lines.next() {
         parser.line_number += 1;
         let line = line.trim_suffix('\r');
@@ -152,9 +191,59 @@ pub(super) fn parse_patch(input: &str) -> Result<PatchDocument<'_>> {
     if parser.hunks.is_empty() {
         return Err(invalid_patch("the patch contains no file operations"));
     }
-    Ok(PatchDocument {
+    let mut document = PatchDocument {
         hunks: parser.hunks,
-    })
+    };
+    document.coalesce_updates()?;
+    Ok(document)
+}
+
+impl PatchDocument<'_> {
+    /// Merges multiple `*** Update File` hunks targeting the same lexical source path, while
+    /// rejecting conflicting move destinations and leaving non-update conflicts for validation.
+    fn coalesce_updates(&mut self) -> Result<()> {
+        let mut merged = Vec::with_capacity(self.hunks.len());
+        let mut updates: BTreeMap<PathBuf, usize> = BTreeMap::new();
+        for hunk in std::mem::take(&mut self.hunks) {
+            let Hunk::Update {
+                path,
+                move_path,
+                mut chunks,
+            } = hunk
+            else {
+                merged.push(hunk);
+                continue;
+            };
+            let key = lexical_path(path);
+            if let Some(&index) = updates.get(&key)
+                && let Some(Hunk::Update {
+                    move_path: existing_move,
+                    chunks: existing_chunks,
+                    ..
+                }) = merged.get_mut(index)
+            {
+                match (*existing_move, move_path) {
+                    (Some(left), Some(right)) if lexical_path(left) != lexical_path(right) => {
+                        return Err(Error::Tool(format!(
+                            "Patch rejected: {path} moves to more than one destination. No changes were written."
+                        )));
+                    }
+                    (None, Some(destination)) => *existing_move = Some(destination),
+                    _ => {}
+                }
+                existing_chunks.append(&mut chunks);
+                continue;
+            }
+            updates.insert(key, merged.len());
+            merged.push(Hunk::Update {
+                path,
+                move_path,
+                chunks,
+            });
+        }
+        self.hunks = merged;
+        Ok(())
+    }
 }
 
 impl<'patch> Parser<'patch> {
@@ -386,23 +475,11 @@ pub(super) fn apply_chunks(
     let mut line_index = 0;
     let changes = chunks.len();
     for (number, chunk) in (1..).zip(chunks) {
-        if let Some(context) = &chunk.change_context {
-            let found = seek_sequence(
-                lines,
-                std::slice::from_ref(context),
-                line_index,
-                false,
-                work,
-            )?;
-            let Some(index) = found else {
-                return Err(Error::Tool(format!(
-                    "Patch rejected: {path}: change {number} of {changes}: context {:?} was not found after the previous change. No changes were written.",
-                    capped(context, MAX_TOOL_UI_BYTES)
-                )));
-            };
-            line_index = index + 1;
-        }
         if chunk.old_lines.is_empty() {
+            if let Some(context) = &chunk.change_context {
+                line_index =
+                    locate_context(lines, path, number, changes, context, line_index, work)?;
+            }
             replacements.push(Replacement {
                 start: lines.len(),
                 old_len: 0,
@@ -410,28 +487,11 @@ pub(super) fn apply_chunks(
             });
             continue;
         }
-        let mut pattern = chunk.old_lines.as_slice();
-        let mut new_lines = chunk.new_lines.as_slice();
-        let mut found = seek_sequence(lines, pattern, line_index, chunk.is_end_of_file, work)?;
-        // A trailing empty line stands for the final newline, which the source stores as
-        // the previous line's ending.
-        if found.is_none()
-            && let Some((last, shorter)) = pattern.split_last()
-            && last.is_empty()
-        {
-            pattern = shorter;
-            if let Some((last, shorter)) = new_lines.split_last()
-                && last.is_empty()
-            {
-                new_lines = shorter;
-            }
-            found = seek_sequence(lines, pattern, line_index, chunk.is_end_of_file, work)?;
-        }
-        let Some(start) = found else {
-            return Err(unmatched_change(
-                path, number, changes, lines, line_index, pattern, work,
-            ));
-        };
+        let LocatedChunk {
+            start,
+            pattern,
+            new_lines,
+        } = locate_chunk(lines, path, number, changes, chunk, line_index, work)?;
         // Context lines keep their original text and endings: only the runs between them
         // are replaced.
         let (mut old_start, mut new_start) = (0, 0);
@@ -460,6 +520,142 @@ pub(super) fn apply_chunks(
     }
     replacements.sort_by_key(|replacement| replacement.start);
     source.apply(&replacements)
+}
+
+struct LocatedChunk<'chunk> {
+    start: usize,
+    pattern: &'chunk [&'chunk str],
+    new_lines: &'chunk [&'chunk str],
+}
+
+fn locate_context(
+    lines: &[&str],
+    path: &str,
+    number: usize,
+    changes: usize,
+    context: &str,
+    line_index: usize,
+    work: &mut usize,
+) -> Result<usize> {
+    if let Some(index) = seek_sequence(
+        lines,
+        std::slice::from_ref(&context),
+        line_index,
+        false,
+        work,
+    )? {
+        return Ok(index + 1);
+    }
+    if line_index > 0
+        && let Some(index) = seek_unique(
+            lines.get(..line_index).unwrap_or_default(),
+            std::slice::from_ref(&context),
+            0,
+            false,
+            work,
+        )?
+    {
+        return Ok(index + 1);
+    }
+    Err(Error::Tool(format!(
+        "Patch rejected: {path}: change {number} of {changes}: context {:?} was not found after the previous change. No changes were written.",
+        capped(context, MAX_TOOL_UI_BYTES)
+    )))
+}
+
+fn locate_chunk<'chunk>(
+    lines: &[&str],
+    path: &str,
+    number: usize,
+    changes: usize,
+    chunk: &'chunk Chunk<'chunk>,
+    line_index: usize,
+    work: &mut usize,
+) -> Result<LocatedChunk<'chunk>> {
+    let search_from = match &chunk.change_context {
+        Some(context) => locate_context(lines, path, number, changes, context, line_index, work)?,
+        None => line_index,
+    };
+    if let Some(located) = seek_pattern_at(lines, chunk, search_from, work)? {
+        return Ok(located);
+    }
+    // Fall back to a unique match earlier in the file when chunks arrive out of file order.
+    if chunk.change_context.is_none()
+        && !chunk.is_end_of_file
+        && search_from > 0
+        && let Some(located) = seek_pattern_with(
+            lines.get(..search_from).unwrap_or_default(),
+            chunk,
+            0,
+            false,
+            seek_unique,
+            work,
+        )?
+    {
+        return Ok(located);
+    }
+    Err(unmatched_change(
+        path,
+        number,
+        changes,
+        lines,
+        search_from,
+        chunk.old_lines.as_slice(),
+        work,
+    ))
+}
+
+fn seek_pattern_at<'chunk>(
+    lines: &[&str],
+    chunk: &'chunk Chunk<'chunk>,
+    start: usize,
+    work: &mut usize,
+) -> Result<Option<LocatedChunk<'chunk>>> {
+    seek_pattern_with(
+        lines,
+        chunk,
+        start,
+        chunk.is_end_of_file,
+        seek_sequence,
+        work,
+    )
+}
+
+type SeekFn = fn(&[&str], &[&str], usize, bool, &mut usize) -> Result<Option<usize>>;
+
+fn seek_pattern_with<'chunk>(
+    lines: &[&str],
+    chunk: &'chunk Chunk<'chunk>,
+    start: usize,
+    eof: bool,
+    seek: SeekFn,
+    work: &mut usize,
+) -> Result<Option<LocatedChunk<'chunk>>> {
+    let pattern = chunk.old_lines.as_slice();
+    let new_lines = chunk.new_lines.as_slice();
+    if let Some(found) = seek(lines, pattern, start, eof, work)? {
+        return Ok(Some(LocatedChunk {
+            start: found,
+            pattern,
+            new_lines,
+        }));
+    }
+    // A trailing empty line stands for the final newline, which the source stores as
+    // the previous line's ending.
+    if let Some((&"", shorter)) = pattern.split_last() {
+        let shorter_new = match new_lines.split_last() {
+            Some((&"", shorter_new)) => shorter_new,
+            _ => new_lines,
+        };
+        if let Some(found) = seek(lines, shorter, start, eof, work)? {
+            return Ok(Some(LocatedChunk {
+                start: found,
+                pattern: shorter,
+                new_lines: shorter_new,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 struct Replacement<'chunk> {
@@ -589,6 +785,33 @@ fn terminate(contents: &mut String, ending: &str) {
     }
 }
 
+const MATCH_PASSES: [fn(&str, &str) -> bool; 4] = [
+    |line, want| line == want,
+    |line, want| line.trim_end() == want.trim_end(),
+    |line, want| line.trim() == want.trim(),
+    |line, want| {
+        line.trim()
+            .chars()
+            .map(normalize)
+            .eq(want.trim().chars().map(normalize))
+    },
+];
+
+fn window_matches(
+    window: &[&str],
+    pattern: &[&str],
+    same: fn(&str, &str) -> bool,
+    work: &mut usize,
+) -> Result<bool> {
+    for (line, want) in window.iter().zip(pattern) {
+        charge_work(work, want.len().saturating_add(1))?;
+        if !same(line, want) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Finds `pattern` in `lines` at or after `start`, trying exact lines, then ignoring trailing
 /// whitespace, then surrounding whitespace, then also common Unicode punctuation. With
 /// `eof`, the search starts where the pattern would end the file.
@@ -610,30 +833,46 @@ fn seek_sequence(
     } else {
         start
     };
-    let passes: [fn(&str, &str) -> bool; 4] = [
-        |line, want| line == want,
-        |line, want| line.trim_end() == want.trim_end(),
-        |line, want| line.trim() == want.trim(),
-        |line, want| {
-            line.trim()
-                .chars()
-                .map(normalize)
-                .eq(want.trim().chars().map(normalize))
-        },
-    ];
-    for same in passes {
+    for same in MATCH_PASSES {
         for (index, window) in lines.windows(pattern.len()).enumerate().skip(start) {
-            let mut matched = true;
-            for (line, want) in window.iter().zip(pattern) {
-                charge_work(work, want.len().saturating_add(1))?;
-                if !same(line, want) {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
+            if window_matches(window, pattern, same, work)? {
                 return Ok(Some(index));
             }
+        }
+    }
+    Ok(None)
+}
+
+/// Finds `pattern` only when a pass matches it at exactly one position in `lines[start..]`.
+/// Returns `Ok(None)` when multiple positions match, refusing to guess between ambiguous regions.
+fn seek_unique(
+    lines: &[&str],
+    pattern: &[&str],
+    start: usize,
+    eof: bool,
+    work: &mut usize,
+) -> Result<Option<usize>> {
+    if pattern.is_empty() || pattern.len() > lines.len() {
+        return Ok(None);
+    }
+    let start = if eof {
+        (lines.len() - pattern.len()).max(start)
+    } else {
+        start
+    };
+    for same in MATCH_PASSES {
+        let mut found = None;
+        for (index, window) in lines.windows(pattern.len()).enumerate().skip(start) {
+            if !window_matches(window, pattern, same, work)? {
+                continue;
+            }
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(index);
+        }
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
@@ -663,7 +902,8 @@ fn charge_work(work: &mut usize, amount: usize) -> Result<()> {
     Ok(())
 }
 
-/// Names the failed change and where its closest positional match first diverges.
+/// Names the failed change, where its closest positional match first diverges, and a small
+/// excerpt of the actual file lines around that point.
 fn unmatched_change(
     path: &str,
     number: usize,
@@ -678,13 +918,60 @@ fn unmatched_change(
     );
     let show = |line: &str| capped(line, MAX_TOOL_UI_BYTES);
     let first = show(expected.first().copied().unwrap_or_default());
-    let file = lines.get(from..).unwrap_or_default();
-    let window = |start: usize| file.get(start..).unwrap_or_default().iter().zip(expected);
-    if charge_work(work, file.len().saturating_mul(expected.len())).is_err() {
+    let Some((base, start)) = closest_window(lines, from, expected, work).or_else(|| {
+        (from > 0)
+            .then(|| closest_window(lines, 0, expected, work))
+            .flatten()
+    }) else {
+        return Error::Tool(format!(
+            "{head}\nNo similar section was found for {first:?}."
+        ));
+    };
+    let file = lines.get(base..).unwrap_or_default();
+    let matched = file
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .zip(expected)
+        .take_while(|(line, want)| *line == *want)
+        .count();
+    let Some(want) = expected.get(matched) else {
+        if base < from {
+            return Error::Tool(format!(
+                "{head}\nMultiple earlier matches exist before line {}; add more surrounding context lines or place changes in file order.",
+                from + 1
+            ));
+        }
         return Error::Tool(format!(
             "{head}\nNo matching section was found for {first:?}."
         ));
+    };
+    let divergence = base + start + matched;
+    let found = lines.get(divergence).map_or_else(
+        || "end of file".to_owned(),
+        |found| format!("{:?}", show(found)),
+    );
+    let mut message = format!(
+        "{head}\nClosest match: first {matched} line(s) match from line {}; line {} should be {:?} but the file has {found}.",
+        base + start + 1,
+        divergence + 1,
+        show(want)
+    );
+    append_actual_excerpt(&mut message, lines, divergence);
+    Error::Tool(message)
+}
+
+fn closest_window(
+    lines: &[&str],
+    from: usize,
+    expected: &[&str],
+    work: &mut usize,
+) -> Option<(usize, usize)> {
+    let file = lines.get(from..)?;
+    if file.is_empty() || charge_work(work, file.len().saturating_mul(expected.len())).is_err() {
+        return None;
     }
+    let window = |start: usize| file.get(start..).unwrap_or_default().iter().zip(expected);
     // ponytail: positional line overlap picks the window; reordered or edited lines still score.
     let start = (0..file.len())
         .max_by_key(|&start| {
@@ -693,28 +980,31 @@ fn unmatched_change(
         })
         .unwrap_or_default();
     if window(start).all(|(line, want)| *line != *want) {
-        return Error::Tool(format!(
-            "{head}\nNo similar section was found for {first:?}."
-        ));
+        return None;
     }
-    let matched = window(start)
-        .take_while(|(line, want)| *line == *want)
-        .count();
-    let Some(want) = expected.get(matched) else {
-        return Error::Tool(format!(
-            "{head}\nNo matching section was found for {first:?}."
-        ));
-    };
-    let found = file.get(start + matched).map_or_else(
-        || "end of file".to_owned(),
-        |found| format!("{:?}", show(found)),
-    );
-    Error::Tool(format!(
-        "{head}\nClosest match: first {matched} line(s) match from line {}; line {} should be {:?} but the file has {found}.",
-        from + start + 1,
-        from + start + matched + 1,
-        show(want)
-    ))
+    Some((from, start))
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "fmt::Write for String never returns an error"
+)]
+fn append_actual_excerpt(message: &mut String, lines: &[&str], around: usize) {
+    if lines.is_empty() {
+        return;
+    }
+    let lo = around.saturating_sub(2).min(lines.len() - 1);
+    let hi = (around.saturating_add(3)).min(lines.len());
+    write!(message, "\nActual lines {}–{}:", lo + 1, hi).expect("writing to String cannot fail");
+    for (offset, line) in lines.get(lo..hi).unwrap_or_default().iter().enumerate() {
+        write!(
+            message,
+            "\n  {}: {}",
+            lo + offset + 1,
+            capped(line, MAX_TOOL_UI_BYTES)
+        )
+        .expect("writing to String cannot fail");
+    }
 }
 
 /// The envelope as a Git-style diff before it runs. Updates carry no line numbers, so each

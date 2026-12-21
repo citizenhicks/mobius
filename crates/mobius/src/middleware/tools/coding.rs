@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fmt::Write as _;
 use std::iter;
-use std::path::Component;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::patch::{Hunk, PatchDocument, apply_chunks, committed_diff, parse_patch, proposed_diff};
+use super::patch::{
+    Hunk, PatchDocument, apply_chunks, committed_diff, lexical_path, parse_patch, proposed_diff,
+};
 use super::{
     ApprovalRequirement, ExecutionMode, HookIdentity, MAX_MUTATION_BYTES, MAX_PATCH_PREPARED_BYTES,
     Tool, ToolContext, ToolExposure,
@@ -392,11 +392,7 @@ fn reject_conflicts(document: &PatchDocument) -> Result<()> {
         for path in iter::once(hunk.path()).chain(destination) {
             // ponytail: lexical identity only; other spellings of one file still meet the
             // sandbox's stale-file and existing-file checks at commit.
-            let key: PathBuf = Path::new(path)
-                .components()
-                .filter(|part| !matches!(part, Component::CurDir))
-                .collect();
-            if !seen.insert(key) {
+            if !seen.insert(lexical_path(path)) {
                 return Err(Error::Tool(format!(
                     "Patch rejected: {path} appears in more than one operation; combine its changes into one. No changes were written."
                 )));
