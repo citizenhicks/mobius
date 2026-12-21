@@ -25,7 +25,7 @@ pub use process_group::MACOS_COMMAND_WRAPPER;
 pub use process_group::ProcessGroupGuard;
 
 pub use backend::*;
-pub(crate) use background::BackgroundCommandPoll;
+pub(crate) use background::{BackgroundCommandPoll, BackgroundCommandSummary};
 pub use background::{RUNNING_COMMANDS_WIDGET, is_running_commands_widget};
 pub use command_output::*;
 pub use manifest::*;

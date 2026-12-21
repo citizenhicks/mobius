@@ -22,6 +22,8 @@ struct Definition {
     manage_command: super::ToolSpec,
     default_timeout_ms: u64,
     max_timeout_ms: u64,
+    default_poll_wait_ms: u64,
+    max_poll_wait_ms: u64,
 }
 crate::embedded_config! { static DEFINITION: Definition = include_str!("commands.toml") => fill_limits; }
 
@@ -331,8 +333,9 @@ fn live_tail(output: &str) -> String {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManageCommandArgs {
-    command_id: String,
+    command_id: Option<String>,
     action: CommandAction,
+    wait_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +343,15 @@ struct ManageCommandArgs {
 enum CommandAction {
     Poll,
     Stop,
+    List,
+}
+
+impl ManageCommandArgs {
+    fn poll_wait(&self) -> Duration {
+        Duration::from_millis(self.wait_ms.map_or(DEFINITION.default_poll_wait_ms, |ms| {
+            ms.min(DEFINITION.max_poll_wait_ms)
+        }))
+    }
 }
 
 pub(super) struct ManageCommand;
@@ -389,22 +401,58 @@ impl Tool for ManageCommand {
     ) -> BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
         Box::pin(async move {
             let arguments: ManageCommandArgs = serde_json::from_value(arguments)?;
-            validate_command_id(&arguments.command_id)?;
-            let output = match arguments.action {
-                CommandAction::Poll => {
-                    context
+            match arguments.action {
+                CommandAction::List => {
+                    if arguments.command_id.is_some() {
+                        return Err(Error::Tool("action `list` does not take command_id".into()));
+                    }
+                    if arguments.wait_ms.is_some() {
+                        return Err(Error::Tool("wait_ms applies only to action `poll`".into()));
+                    }
+                    let commands = context
                         .sandbox
-                        .poll_background(&arguments.command_id, &context.permissions)
-                        .await?
+                        .list_background(&context.permissions)?
+                        .into_iter()
+                        .map(|summary| {
+                            serde_json::json!({
+                                "command_id": summary.command_id,
+                                "status": summary.status,
+                                "command": summary.command,
+                                "elapsed_ms": summary.elapsed_ms,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    Ok(serde_json::json!({ "commands": commands })
+                        .to_string()
+                        .into())
+                }
+                CommandAction::Poll => {
+                    let wait = arguments.poll_wait();
+                    let command_id = arguments
+                        .command_id
+                        .ok_or_else(|| Error::Tool("action `poll` requires command_id".into()))?;
+                    validate_command_id(&command_id)?;
+                    let output = context
+                        .sandbox
+                        .poll_background(&command_id, wait, &context.permissions)
+                        .await?;
+                    Ok(background_output(&output, context.sandbox.output_limit()).into())
                 }
                 CommandAction::Stop => {
-                    context
+                    if arguments.wait_ms.is_some() {
+                        return Err(Error::Tool("wait_ms applies only to action `poll`".into()));
+                    }
+                    let command_id = arguments
+                        .command_id
+                        .ok_or_else(|| Error::Tool("action `stop` requires command_id".into()))?;
+                    validate_command_id(&command_id)?;
+                    let output = context
                         .sandbox
-                        .stop_background(&arguments.command_id, &context.permissions)
-                        .await?
+                        .stop_background(&command_id, &context.permissions)
+                        .await?;
+                    Ok(background_output(&output, context.sandbox.output_limit()).into())
                 }
-            };
-            Ok(background_output(&output, context.sandbox.output_limit()).into())
+            }
         })
     }
 }
@@ -441,8 +489,20 @@ fn end_command_block(block: &mut FrontendBlock, output: &ToolContent) {
         stderr: String,
         error: Option<String>,
     }
+    #[derive(Deserialize)]
+    struct ListEnvelope {
+        commands: Vec<Value>,
+    }
     block.title.clear();
-    let Ok(envelope) = serde_json::from_str::<Envelope>(&output.text()) else {
+    let raw = output.text();
+    let Ok(envelope) = serde_json::from_str::<Envelope>(&raw) else {
+        if let Ok(list) = serde_json::from_str::<ListEnvelope>(&raw) {
+            block.text = match list.commands.len() {
+                0 => "(no active background commands)".into(),
+                1 => "1 active background command".into(),
+                count => format!("{count} active background commands"),
+            };
+        }
         return;
     };
     let mut lines = Vec::new();
