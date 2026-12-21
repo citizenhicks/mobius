@@ -119,10 +119,12 @@ async fn session_lifecycle_starts_forward_and_ends_or_rolls_back_in_reverse() {
     .expect("middleware stack");
 
     let runtime = lifecycle_runtime(temporary.path());
+    let catalog = Catalog::default();
     let mut input = Vec::new();
     let started = stack
         .session_start(
             &runtime,
+            &catalog,
             &[],
             SessionStartSource::Startup,
             &mut input,
@@ -155,6 +157,7 @@ async fn session_lifecycle_starts_forward_and_ends_or_rolls_back_in_reverse() {
         failing
             .session_start(
                 &runtime,
+                &catalog,
                 &[],
                 SessionStartSource::Resume,
                 &mut failing_input,
@@ -174,6 +177,7 @@ async fn session_lifecycle_starts_forward_and_ends_or_rolls_back_in_reverse() {
         failing
             .session_start(
                 &runtime,
+                &catalog,
                 &[],
                 SessionStartSource::Compact,
                 &mut compact_input,
@@ -209,9 +213,11 @@ async fn compact_session_start_restores_removed_and_reordered_input_on_failure()
     .collect::<Vec<_>>();
     let mut input = original.clone();
 
+    let catalog = Catalog::default();
     stack
         .session_start(
             &runtime,
+            &catalog,
             &[],
             SessionStartSource::Compact,
             &mut input,

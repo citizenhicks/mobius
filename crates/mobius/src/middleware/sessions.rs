@@ -10,6 +10,8 @@ use super::Middleware;
 use super::MiddlewareCommandContext;
 use super::MiddlewareCommandOutput;
 use super::RuntimeContext;
+use super::SessionStartContext;
+use super::SessionStartSource;
 use super::memory::{MemoryOwner, MemoryPages};
 use super::tools::{Catalog, ExecutionMode, Tool, ToolContext, rank_bm25};
 use crate::BoxFuture;
@@ -81,7 +83,8 @@ const MAX_HISTORY_ITEMS: usize = 128;
 const MAX_HISTORY_SCAN_CHARS: usize = 64_000;
 const HISTORY_CHUNK_CHARS: usize = 8_000;
 const HISTORY_EXCERPT_CHARS: usize = 600;
-const MAX_HISTORY_READ_CHARS: usize = 4_000;
+const DEFAULT_HISTORY_READ_CHARS: usize = 4_000;
+const MAX_HISTORY_READ_CHARS: usize = 16_000;
 const MAX_PAGE_RESULTS: usize = 4;
 
 fn limit_schema(definition: &mut text::Definition) {
@@ -349,6 +352,21 @@ impl Middleware for Sessions {
         .find_map(|spec| spec.render(event))
     }
 
+    fn session_start<'a>(
+        &'a self,
+        context: &'a mut SessionStartContext<'_>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if context.source() == SessionStartSource::Compact {
+                context.materialize_tools(&[
+                    text::DEFINITION.search_memory.tool.name.as_str(),
+                    text::DEFINITION.read_memory.tool.name.as_str(),
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
     fn command<'a>(
         &'a self,
         context: MiddlewareCommandContext<'a>,
@@ -384,6 +402,77 @@ struct SearchHistoryArgs {
     cursor: Option<String>,
 }
 
+/// Compact scalar encoding (`<sequence>:<item>`) for history items in `search_memory`
+/// and `read_memory` tool payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HistoryTarget(MessageTarget);
+
+impl std::fmt::Display for HistoryTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}:{}",
+            self.0.checkpoint_sequence, self.0.batch_item_count
+        )
+    }
+}
+
+impl std::str::FromStr for HistoryTarget {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        const EXPECTED: &str =
+            "history target must have the form `<sequence>:<item>` from search_memory";
+        let (sequence, item) = text
+            .split_once(':')
+            .filter(|(_, rest)| !rest.contains(':'))
+            .ok_or_else(|| Error::Tool(EXPECTED.into()))?;
+        let checkpoint_sequence = sequence
+            .parse::<u64>()
+            .map_err(|error| Error::Tool(format!("{EXPECTED}: {error}")))?;
+        let batch_item_count = item
+            .parse::<std::num::NonZeroUsize>()
+            .map_err(|error| Error::Tool(format!("{EXPECTED}: {error}")))?;
+        Ok(Self(MessageTarget {
+            checkpoint_sequence,
+            batch_item_count,
+        }))
+    }
+}
+
+impl Serialize for HistoryTarget {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for HistoryTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct TargetVisitor;
+        impl serde::de::Visitor<'_> for TargetVisitor {
+            type Value = HistoryTarget;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter
+                    .write_str("a history target string `<sequence>:<item>` from search_memory")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                value.parse().map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(TargetVisitor)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadHistoryArgs {
@@ -391,7 +480,7 @@ struct ReadHistoryArgs {
     #[serde(default)]
     global: bool,
     session_id: Option<SessionId>,
-    target: Option<MessageTarget>,
+    target: Option<HistoryTarget>,
     #[serde(default)]
     offset: usize,
     #[serde(default = "default_read_chars")]
@@ -399,7 +488,7 @@ struct ReadHistoryArgs {
 }
 
 const fn default_read_chars() -> usize {
-    MAX_HISTORY_READ_CHARS
+    DEFAULT_HISTORY_READ_CHARS
 }
 
 #[derive(Deserialize, Serialize)]
@@ -417,7 +506,7 @@ struct HistoryCursor {
 #[derive(Serialize)]
 struct HistoryHit<'a> {
     session_id: &'a SessionId,
-    target: MessageTarget,
+    target: HistoryTarget,
     kind: &'static str,
     offset: usize,
     excerpt: String,
@@ -782,7 +871,7 @@ impl History {
                 let (offset, excerpt) = history_excerpt(&document.text, &cursor.query);
                 HistoryHit {
                     session_id: &document.session_id,
-                    target: document.target,
+                    target: HistoryTarget(document.target),
                     kind: document.kind,
                     offset: document.offset + offset,
                     excerpt,
@@ -834,7 +923,7 @@ impl History {
                 };
                 return pages.read(owner, page, arguments.global).await;
             }
-            (None, Some(target)) => target,
+            (None, Some(target)) if !arguments.global => target,
             _ => {
                 return Err(Error::Tool(
                     "read either a page, or a history target from search_memory".into(),
@@ -849,6 +938,7 @@ impl History {
         let session_id = arguments.session_id.as_ref().unwrap_or(&self.session_id);
         self.authorize(session_id).await?;
         let before_sequence = target
+            .0
             .checkpoint_sequence
             .checked_add(1)
             .ok_or_else(|| Error::Tool("history target sequence is too large".into()))?;
@@ -857,8 +947,8 @@ impl History {
         let item = page
             .batches
             .first()
-            .filter(|batch| batch.sequence == target.checkpoint_sequence)
-            .and_then(|batch| batch.items.get(target.batch_item_count.get() - 1))
+            .filter(|batch| batch.sequence == target.0.checkpoint_sequence)
+            .and_then(|batch| batch.items.get(target.0.batch_item_count.get() - 1))
             .and_then(history_text)
             .ok_or_else(|| {
                 Error::Tool("history target is not a readable transcript item".into())

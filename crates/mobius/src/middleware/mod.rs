@@ -845,6 +845,7 @@ impl MiddlewareStack {
     pub(crate) async fn session_start(
         &self,
         runtime: &RuntimeContext,
+        tools: &Catalog,
         queued_messages: &[DurableQueuedMessage],
         source: SessionStartSource,
         input: &mut Vec<Arc<Value>>,
@@ -854,6 +855,7 @@ impl MiddlewareStack {
             .then(|| input.iter().map(Arc::clone).collect::<Vec<_>>());
         let mut context = SessionStartContext {
             runtime,
+            tools,
             delivery_once: delivery_once::DeliveryOnce::new(receipts),
             source,
             queued_messages: QueuedMessageSnapshot::default(),

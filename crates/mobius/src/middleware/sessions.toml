@@ -62,20 +62,9 @@ maxLength = 4096
 description = "Defaults to this chat; an explicit other chat must belong to this owner."
 
 [read_memory.tool.parameters.properties.target]
-type = "object"
-description = "Use the exact target from search_memory or a retained history reference; do not invent checkpoint coordinates."
-required = ["checkpoint_sequence", "batch_item_count"]
-additionalProperties = false
-
-[read_memory.tool.parameters.properties.target.properties]
-
-[read_memory.tool.parameters.properties.target.properties.checkpoint_sequence]
-type = "integer"
-minimum = 0
-
-[read_memory.tool.parameters.properties.target.properties.batch_item_count]
-type = "integer"
-minimum = 1
+type = "string"
+maxLength = 64
+description = "Exact history target string from search_memory (for example `12:3`). Do not invent coordinates."
 
 [read_memory.tool.parameters.properties.offset]
 type = "integer"
@@ -85,7 +74,7 @@ description = "Character offset, initially zero or the search hit's offset."
 [read_memory.tool.parameters.properties.max_chars]
 type = "integer"
 minimum = 1
-description = "Maximum characters to return; defaults to 4000. Continue at next_offset."
+description = "Maximum characters to return (1–16000); defaults to 4000. Continue at next_offset."
 
 [search_memory]
 result_title = "search_memory"

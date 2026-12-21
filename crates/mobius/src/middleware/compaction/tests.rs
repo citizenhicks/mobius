@@ -80,6 +80,7 @@ async fn idle_chats_keep_their_count_and_unknown_chats_report_none() {
     let stack =
         super::super::MiddlewareStack::new(vec![Arc::<Compaction>::clone(&policy)]).expect("stack");
     assert_eq!(policy.frontend("session").count, None);
+    let catalog = Catalog::default();
     for source in [
         super::super::SessionStartSource::Startup,
         super::super::SessionStartSource::Resume,
@@ -87,6 +88,7 @@ async fn idle_chats_keep_their_count_and_unknown_chats_report_none() {
         stack
             .session_start(
                 &runtime,
+                &catalog,
                 &[],
                 source,
                 &mut Vec::new(),

@@ -232,6 +232,7 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
         .middleware
         .session_start(
             &runtime,
+            &catalog,
             &state.pending_messages,
             start_source,
             Arc::make_mut(&mut state.context),
