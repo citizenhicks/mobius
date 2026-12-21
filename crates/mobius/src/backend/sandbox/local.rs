@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -22,8 +23,10 @@ use super::NetworkAccess;
 use super::ProcessGroupGuard;
 #[cfg(target_os = "linux")]
 use super::ProcfsMode;
+use super::ReadFileContent;
 use super::SandboxBackend;
 use super::SandboxMode;
+use super::TextLineRange;
 use super::{
     CommandAuthorization, CommandMode, CommandOutput, CommandOutputSink, CommandStream,
     MAX_BINARY_FILE_BYTES, MAX_FILE_BYTES,
@@ -39,8 +42,11 @@ use self::files::Location;
 use self::files::Rejected;
 use self::files::atomic_write;
 use self::files::read_file;
+use self::files::read_file_content;
 use self::files::read_file_range;
 use self::files::read_limited;
+use self::files::read_text_lines;
+pub(super) use self::files::slice_text_lines;
 
 static TEMP_PARENT: LazyLock<std::io::Result<tempfile::TempDir>> = LazyLock::new(|| {
     tempfile::Builder::new()
@@ -1111,6 +1117,49 @@ impl SandboxBackend for LocalSandbox {
                         max_bytes,
                         "file exceeds binary read limit",
                     )
+                },
+            )
+            .await
+        })
+    }
+
+    fn read_file_content<'a>(
+        &'a self,
+        path: &'a str,
+        max_text_bytes: usize,
+        max_image_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<ReadFileContent>> {
+        Box::pin(async move {
+            self.file_operation(
+                path,
+                sandbox_mode,
+                WorkspaceAccess::ReadOnly,
+                "file reader",
+                move |root, relative, requested| {
+                    read_file_content(root, relative, requested, max_text_bytes, max_image_bytes)
+                },
+            )
+            .await
+        })
+    }
+
+    fn read_text_lines<'a>(
+        &'a self,
+        path: &'a str,
+        offset: NonZeroUsize,
+        limit: Option<NonZeroUsize>,
+        max_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<TextLineRange>> {
+        Box::pin(async move {
+            self.file_operation(
+                path,
+                sandbox_mode,
+                WorkspaceAccess::ReadOnly,
+                "file reader",
+                move |root, relative, requested| {
+                    read_text_lines(root, relative, requested, offset, limit, max_bytes)
                 },
             )
             .await

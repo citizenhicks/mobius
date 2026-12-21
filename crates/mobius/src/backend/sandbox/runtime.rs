@@ -2,6 +2,7 @@
 
 use crate::SessionId;
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,9 +17,11 @@ use super::MAX_BINARY_FILE_BYTES;
 use super::MAX_FILE_BYTES;
 use super::MutationPermit;
 use super::OutputLimit;
+use super::ReadFileContent;
 use super::SandboxAuthorization;
 use super::SandboxBackend;
 use super::SandboxPermissions;
+use super::TextLineRange;
 use super::ToolPermissions;
 use super::WorkerCommand;
 use super::approval::Approval;
@@ -204,6 +207,41 @@ impl Sandbox {
         }
         self.backend
             .read_bytes(path, max_bytes, permissions.sandbox_mode)
+    }
+
+    /// Sniffs the opening bytes of a file and reads either UTF-8 text (bounded by
+    /// `MAX_FILE_BYTES`) or image bytes (bounded by `MAX_BINARY_FILE_BYTES`).
+    pub fn read_file_content<'a>(
+        &'a self,
+        path: &'a str,
+        permissions: &'a ToolPermissions,
+    ) -> BoxFuture<'a, Result<ReadFileContent>> {
+        self.backend.read_file_content(
+            path,
+            MAX_FILE_BYTES,
+            MAX_BINARY_FILE_BYTES,
+            permissions.sandbox_mode,
+        )
+    }
+
+    /// Streams a bounded 1-based line slice from a UTF-8 text file.
+    pub fn read_text_lines<'a>(
+        &'a self,
+        path: &'a str,
+        offset: NonZeroUsize,
+        limit: Option<NonZeroUsize>,
+        max_bytes: usize,
+        permissions: &'a ToolPermissions,
+    ) -> BoxFuture<'a, Result<TextLineRange>> {
+        if max_bytes == 0 || max_bytes > MAX_FILE_BYTES {
+            return Box::pin(async {
+                Err(Error::Sandbox(format!(
+                    "file read size must be 1–{MAX_FILE_BYTES} bytes"
+                )))
+            });
+        }
+        self.backend
+            .read_text_lines(path, offset, limit, max_bytes, permissions.sandbox_mode)
     }
 
     /// Writes a UTF-8 file under this call's mutation permit.
