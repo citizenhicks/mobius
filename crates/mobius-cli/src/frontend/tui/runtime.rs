@@ -28,13 +28,14 @@ use super::links::{self, FileOpenRoute, LinkTarget, RemoteFileTarget};
 use super::{
     Evict, InputDraft, PendingRemoteFileOpen, PendingRemoteFileSave, TranscriptTone, TuiState,
 };
+use crate::frontend::apple_titles;
 use crate::frontend::catalog::{GatewayAction, UiCatalog, is_background_jobs};
 use crate::frontend::gateway_actions::{ResponseSeverity, prepare, render_response};
 use crate::frontend::inline::InlineViewport;
 use crate::frontend::terminal::{Screen, ScreenMode, TerminalGuard, next_input_batch, screen_mode};
 use crate::frontend::terminal_status::TerminalStatusReporter;
 use crate::frontend::{FrontendExit, bots, extensions, gateway, resume, setup};
-use mobius::backend::checkpoint::ExecutionOutcome;
+use mobius::backend::checkpoint::{ExecutionOutcome, SessionKind};
 use mobius::protocol::{
     Event, EventMsg, FrontendEvent, MessageAuthor, ModelInfo, Op, SessionFileReference,
 };
@@ -343,6 +344,7 @@ async fn restore_opening(
             Some(draft),
         )
         .await;
+        sync_session_title(state, session, gateway);
     }
     if opening.choose_bot && gateway.bots.len() > 1 {
         choose_bot(
@@ -390,6 +392,7 @@ pub(in crate::frontend) async fn run(
     let mut clear_on_exit = false;
     let mut pending_session_creation = None;
     let mut clipboard_preparation = None;
+    let mut pending_title_generation = None;
     let mut workspace_reference_open = false;
     let mut last_size = terminal.dimensions();
     let mut terminal_status = TerminalStatusReporter::default();
@@ -443,6 +446,7 @@ pub(in crate::frontend) async fn run(
                     exit = next_exit;
                     break 'ui;
                 }
+                poll_auto_title(&mut pending_title_generation, &mut state, session, gateway);
                 mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             batch = next_input_batch() => {
@@ -466,15 +470,16 @@ pub(in crate::frontend) async fn run(
                     exit = next_exit;
                     break 'ui;
                 }
-                if resized {
-                    dirty = true;
-                    next_frame = super::frames::Pacer::new(Instant::now());
-                } else if input_dirty {
-                    mark_dirty(&mut dirty, replaying, &mut next_frame);
-                }
+                mark_input_dirty(resized, input_dirty, &mut dirty, replaying, &mut next_frame);
+                maybe_prewarm_title(&mut state, session, gateway);
                 request_open_reference_inventory(
                     &sender, session, events_open, &mut workspace_reference_open, &mut state,
                 ).await;
+            }
+            generated = await_optional(&mut pending_title_generation), if pending_title_generation.is_some() => {
+                pending_title_generation = None;
+                apply_generated_title(generated, &sender, gateway, session, &mut state).await;
+                mark_dirty(&mut dirty, replaying, &mut next_frame);
             }
             result = await_optional(&mut clipboard_preparation), if clipboard_preparation.is_some() => {
                 clipboard_preparation = None;
@@ -516,6 +521,7 @@ pub(in crate::frontend) async fn run(
         }
         terminal.set_mouse_capture(captures_mouse(&state))?;
     }
+    drop(pending_title_generation);
     drop(clipboard_preparation);
     drop(terminal);
     if clear_on_exit {
@@ -546,8 +552,12 @@ pub(crate) async fn compose_new_chat(
     use mobius_gateway::wire::RouteTarget;
     let mut terminal = ChatTerminal::open(false)?;
     let mut catalog = UiCatalog::for_new_chat(&workspace)?;
-    let mut state = TuiState::default();
+    let mut state = TuiState {
+        tab_title: "New chat".into(),
+        ..TuiState::default()
+    };
     let mut explicit_bot = false;
+    let mut title_prewarmed = false;
     state
         .tasks_centre
         .sync(&gateway.sessions, &gateway.bots, None, None);
@@ -617,7 +627,12 @@ pub(crate) async fn compose_new_chat(
         };
         for event in batch {
             let mut dirty = false;
-            match terminal_action(event?, &mut state, &catalog, &mut dirty) {
+            let action = terminal_action(event?, &mut state, &catalog, &mut dirty);
+            if !title_prewarmed && !state.composer.text.trim().is_empty() {
+                title_prewarmed = true;
+                apple_titles::prewarm("new-chat");
+            }
+            match action {
                 UiAction::Exit => return Ok(None),
                 UiAction::Resume(session_id) => {
                     return Ok(Some(NewChatOutcome::Resume(session_id)));
@@ -958,6 +973,7 @@ async fn handle_terminal_input(
             }
             UiAction::Submit(op) => {
                 send_and_report(sender, &session.session.session_id, *op, state, draft).await;
+                sync_session_title(state, session, gateway);
             }
             UiAction::Resume(session_id) => return Ok(Some(FrontendExit::Resume(session_id))),
             UiAction::ResumePicker => {
@@ -1217,6 +1233,21 @@ fn mark_dirty(dirty: &mut bool, replaying: bool, next_frame: &mut super::frames:
     }
 }
 
+fn mark_input_dirty(
+    resized: bool,
+    input_dirty: bool,
+    dirty: &mut bool,
+    replaying: bool,
+    next_frame: &mut super::frames::Pacer,
+) {
+    if resized {
+        *dirty = true;
+        *next_frame = super::frames::Pacer::new(Instant::now());
+    } else if input_dirty {
+        mark_dirty(dirty, replaying, next_frame);
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "frame pacing and terminal status updates share explicit render state"
@@ -1260,7 +1291,7 @@ fn draw(
                 }
                 terminal.draw(|frame| super::view::render(frame, state, catalog))?;
                 let status = state.tab_status();
-                terminal_status.sync(stdout, status, &state.cwd)?;
+                terminal_status.sync(stdout, status, state.tab_title())?;
                 Ok(())
             })??;
         }
@@ -1316,7 +1347,7 @@ fn draw_inline(
         let committed = viewport.committed_serial();
         terminal.draw(|frame| super::view::render_inline(frame, state, catalog, committed))?;
         let status = state.tab_status();
-        terminal_status.sync(stdout, status, &state.cwd)?;
+        terminal_status.sync(stdout, status, state.tab_title())?;
         Ok(())
     })??;
     Ok(())
@@ -1382,6 +1413,7 @@ fn handle_server_message(
                 session.run_stats = stats;
             }
             handle_gateway_event(state, record, transcript, live);
+            sync_session_title(state, session, gateway);
         }
         ServerMessage::SessionHistory {
             request_id,
@@ -1401,6 +1433,7 @@ fn handle_server_message(
         } if &actual == session_id => {
             state.history_cursor = next;
             handle_gateway_history(state, page, Evict::Oldest);
+            sync_session_title(state, session, gateway);
         }
         ServerMessage::SessionOpened { payload, .. } if session_opened => {
             *session = payload;
@@ -1412,10 +1445,12 @@ fn handle_server_message(
         }
         ServerMessage::Sessions { sessions, .. } => {
             gateway.sessions = sessions;
+            sync_session_title(state, session, gateway);
             sync_tasks_centre(state, session, gateway);
         }
         ServerMessage::SessionsChanged { sessions, .. } => {
             apply_session_changes(&mut gateway.sessions, sessions);
+            sync_session_title(state, session, gateway);
             sync_tasks_centre(state, session, gateway);
         }
         ServerMessage::BackgroundApprovals { approvals } => {
@@ -1485,6 +1520,19 @@ fn handle_server_message(
             state.history_request_id = None;
             state.push(message, TranscriptTone::Error);
         }
+        ServerMessage::Accepted { request_id }
+            if state.auto_rename_request_id.as_deref() == Some(request_id.as_ref()) =>
+        {
+            state.auto_rename_request_id = None;
+        }
+        ServerMessage::Rejected { request_id, .. }
+            if state.auto_rename_request_id.as_deref() == Some(request_id.as_ref()) =>
+        {
+            // Automatic Apple Intelligence naming fails silently and falls back to the preview.
+            state.auto_rename_request_id = None;
+            state.pending_ai_title = None;
+            sync_session_title(state, session, gateway);
+        }
         ServerMessage::Rejected {
             request_id,
             message,
@@ -1493,6 +1541,10 @@ fn handle_server_message(
         } if state.pending_message_drafts.contains_key(&request_id) => {
             if let Some(draft) = state.pending_message_drafts.remove(&request_id) {
                 state.restore_failed_message(draft);
+            }
+            if state.user_turn_ids.is_empty() {
+                state.optimistic_first_message = None;
+                sync_session_title(state, session, gateway);
             }
             if fatal {
                 state.disconnected = true;
@@ -1531,6 +1583,9 @@ fn settle_message_draft(state: &mut TuiState, event: &Event) {
         EventMsg::SubmissionRejected(_) => {
             if let Some(draft) = state.pending_message_drafts.remove(id) {
                 state.restore_failed_message(draft);
+            }
+            if state.user_turn_ids.is_empty() {
+                state.optimistic_first_message = None;
             }
         }
         _ => {}
@@ -1761,6 +1816,9 @@ async fn send_and_report(
 ) {
     let requests_preview = matches!(op, Op::CapabilityCommand { .. });
     let is_message = matches!(op, Op::Message { .. });
+    if let Op::Message { message } = &op {
+        state.note_submitted_first_message(&message.text);
+    }
     if requests_preview {
         state.preview_request_id = None;
     }
@@ -1773,6 +1831,9 @@ async fn send_and_report(
         }
         Ok(_) => {}
         Err(error) => {
+            if is_message && state.user_turn_ids.is_empty() {
+                state.optimistic_first_message = None;
+            }
             if let Some(draft) = draft.filter(|_| is_message) {
                 state.restore_failed_message(draft);
             }
@@ -2667,8 +2728,197 @@ fn sync_session_info(
     state.context_limit = session.context_limit_tokens;
     state.usage.apply_context_limit(state.context_limit);
     state.background_approval_count = gateway.background_approvals.len();
+    sync_session_title(state, session, gateway);
     sync_tasks_centre(state, session, gateway);
     Ok(())
+}
+
+fn conversation_bot<'a>(
+    gateway: &'a ReadyPayload,
+    session_id: &mobius::SessionId,
+) -> Option<&'a BotRecord> {
+    gateway
+        .bots
+        .iter()
+        .find(|bot| bot.conversation_session_id == *session_id)
+}
+
+fn bot_display_title(bot: &BotRecord) -> String {
+    apple_titles::clean_session_title(&bot.name)
+        .unwrap_or_else(|| format!("@{}", super::terminal_text(&bot.handle)))
+}
+
+fn session_record<'a>(
+    gateway: &'a ReadyPayload,
+    session_id: &mobius::SessionId,
+) -> Option<&'a SessionRecord> {
+    gateway
+        .sessions
+        .iter()
+        .find(|candidate| candidate.session_id == *session_id)
+}
+
+fn resolve_session_tab_title(
+    state: &TuiState,
+    session: &SessionReadyPayload,
+    gateway: &ReadyPayload,
+) -> String {
+    let session_id = &session.session.session_id;
+    if let Some(bot) = conversation_bot(gateway, session_id) {
+        return bot_display_title(bot);
+    }
+    let record = session_record(gateway, session_id);
+    if record.is_some_and(|item| item.kind == SessionKind::Persistent)
+        && let Ok(bot) = session_bot(gateway, session)
+    {
+        return bot_display_title(bot);
+    }
+    if let Some(title) = record
+        .and_then(|item| item.title.as_deref())
+        .and_then(apple_titles::clean_session_title)
+    {
+        return title;
+    }
+    if let Some(title) = state
+        .pending_ai_title
+        .as_deref()
+        .and_then(apple_titles::clean_session_title)
+    {
+        return title;
+    }
+    if let Some(preview) = record
+        .and_then(|item| item.first_user_message.as_deref())
+        .or(state.first_user_message.as_deref())
+        .or(state.optimistic_first_message.as_deref())
+        .and_then(apple_titles::first_message_preview)
+    {
+        return preview;
+    }
+    "New chat".into()
+}
+
+fn sync_session_title(state: &mut TuiState, session: &SessionReadyPayload, gateway: &ReadyPayload) {
+    if session_record(gateway, &session.session.session_id)
+        .and_then(|item| item.title.as_deref())
+        .is_some_and(|title| !title.trim().is_empty())
+    {
+        state.pending_ai_title = None;
+    }
+    state.tab_title = resolve_session_tab_title(state, session, gateway);
+}
+
+fn can_auto_title_session(session: &SessionReadyPayload, gateway: &ReadyPayload) -> bool {
+    let session_id = &session.session.session_id;
+    if conversation_bot(gateway, session_id).is_some() {
+        return false;
+    }
+    session_record(gateway, session_id).is_none_or(|record| {
+        record.kind != SessionKind::Persistent
+            && record
+                .title
+                .as_deref()
+                .is_none_or(|title| title.trim().is_empty())
+    })
+}
+
+fn maybe_prewarm_title(
+    state: &mut TuiState,
+    session: &SessionReadyPayload,
+    gateway: &ReadyPayload,
+) {
+    if state.title_prewarmed
+        || state.title_naming_attempted
+        || state.composer.text.trim().is_empty()
+        || !can_auto_title_session(session, gateway)
+    {
+        return;
+    }
+    let has_message = state.first_user_message.is_some()
+        || session_record(gateway, &session.session.session_id)
+            .and_then(|record| record.first_user_message.as_deref())
+            .is_some_and(|message| !message.trim().is_empty());
+    if has_message {
+        return;
+    }
+    state.title_prewarmed = true;
+    apple_titles::prewarm(session.session.session_id.as_str());
+}
+
+fn auto_title_input<'a>(
+    state: &'a TuiState,
+    session: &SessionReadyPayload,
+    gateway: &ReadyPayload,
+) -> Option<(&'a str, String)> {
+    if state.title_naming_attempted
+        || state.disconnected
+        || state.history_cursor.is_some()
+        || state.user_turn_count() != 1
+        || !can_auto_title_session(session, gateway)
+    {
+        return None;
+    }
+    let message = state
+        .first_user_message
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())?;
+    Some((message, state.first_reply()))
+}
+
+fn poll_auto_title(
+    pending: &mut Option<tokio::sync::oneshot::Receiver<Option<String>>>,
+    state: &mut TuiState,
+    session: &SessionReadyPayload,
+    gateway: &ReadyPayload,
+) {
+    if pending.is_none()
+        && let Some(receiver) = maybe_start_auto_title(state, session, gateway)
+    {
+        *pending = Some(receiver);
+    }
+}
+
+fn maybe_start_auto_title(
+    state: &mut TuiState,
+    session: &SessionReadyPayload,
+    gateway: &ReadyPayload,
+) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+    if !std::mem::take(&mut state.pending_title_trigger) {
+        return None;
+    }
+    let (message, reply) = auto_title_input(state, session, gateway)?;
+    let receiver = apple_titles::generate(message, &reply);
+    state.title_naming_attempted = true;
+    receiver
+}
+
+async fn apply_generated_title(
+    result: std::result::Result<Option<String>, tokio::sync::oneshot::error::RecvError>,
+    sender: &GatewaySender,
+    gateway: &ReadyPayload,
+    session: &SessionReadyPayload,
+    state: &mut TuiState,
+) {
+    let Ok(Some(raw_title)) = result else {
+        return;
+    };
+    let Some(title) = apple_titles::clean_session_title(&raw_title) else {
+        return;
+    };
+    if state.disconnected || !can_auto_title_session(session, gateway) {
+        return;
+    }
+    let request_id: Arc<str> = crate::fresh_id();
+    let pending_title = title.as_str().to_owned();
+    let message = ClientMessage::RenameSession {
+        request_id: Arc::clone(&request_id),
+        session_id: session.session.session_id.share(),
+        title,
+    };
+    if sender.send(message).await.is_ok() {
+        state.auto_rename_request_id = Some(request_id);
+        state.pending_ai_title = Some(pending_title);
+        sync_session_title(state, session, gateway);
+    }
 }
 
 fn sync_tasks_centre(state: &mut TuiState, session: &SessionReadyPayload, gateway: &ReadyPayload) {

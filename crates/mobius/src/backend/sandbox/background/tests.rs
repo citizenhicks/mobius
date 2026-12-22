@@ -274,13 +274,16 @@ async fn poll_collects_a_finished_result_before_the_task_returns() {
     let session: SessionId = "session".parse().expect("session ID");
     let finish = Arc::new(Notify::new());
     let task_finish = Arc::clone(&finish);
+    let (updates, _) = watch::channel(0_u64);
     commands.entries.lock().expect("entries").insert(
         "command".into(),
         Entry {
             owner: session.share(),
             started: std::time::Instant::now(),
+            preview: Arc::from("command"),
             state: Arc::new(AtomicU8::new(FINISHED)),
             output: Arc::default(),
+            updates: Arc::new(updates),
             task: tokio::spawn(async move {
                 task_finish.notified().await;
                 Ok(command_output())
@@ -362,4 +365,122 @@ async fn cancelling_the_initial_wait_stops_the_undelivered_command() {
     })
     .await
     .expect("command cancelled");
+}
+
+#[tokio::test]
+async fn poll_wait_wakes_promptly_on_output_and_exit_and_lists_active_commands() {
+    struct StreamingBackend {
+        started: Arc<Notify>,
+        emit: Arc<Notify>,
+        finish: Arc<Notify>,
+    }
+
+    impl SandboxBackend for StreamingBackend {
+        crate::backend::sandbox::unreachable_backend_methods!();
+
+        fn execute<'a>(
+            &'a self,
+            _command: &'a str,
+            _sandbox_mode: SandboxMode,
+            _network_access: NetworkAccess,
+            _mode: CommandMode,
+            output: CommandOutputSink,
+        ) -> BoxFuture<'a, Result<CommandOutput>> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.emit.notified().await;
+                output.write(CommandStream::Stdout, b"ready\n");
+                self.finish.notified().await;
+                Ok(CommandOutput {
+                    exit_code: 0,
+                    stdout: "ready\n".into(),
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                })
+            })
+        }
+    }
+
+    let commands = BackgroundCommands::default();
+    let session: SessionId = "session-a".parse().expect("session ID");
+    let other: SessionId = "session-b".parse().expect("other session ID");
+    let started = Arc::new(Notify::new());
+    let emit = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let starting = commands
+        .start(
+            &session,
+            Arc::new(StreamingBackend {
+                started: Arc::clone(&started),
+                emit: Arc::clone(&emit),
+                finish: Arc::clone(&finish),
+            }),
+            "watch-server".into(),
+            SandboxMode::WorkspaceWrite,
+            NetworkAccess::Denied,
+            CommandOutputSink::default(),
+        )
+        .expect("start");
+    started.notified().await;
+    let held = starting
+        .wait(&session, Duration::ZERO)
+        .await
+        .expect("running");
+    let id = held.command_id.expect("id");
+
+    // List exposes only the owning session's held commands.
+    let active = commands.list(&session).expect("list");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].command_id.as_ref(), id);
+    assert_eq!(active[0].status, "running");
+    assert_eq!(active[0].command.as_ref(), "watch-server");
+    assert!(commands.list(&other).expect("other list").is_empty());
+
+    // Unknown ID reports active commands for the caller without leaking across sessions.
+    let err = commands
+        .poll(&session, "missing")
+        .await
+        .expect_err("unknown id")
+        .to_string();
+    assert!(err.contains(&id), "{err}");
+    let other_err = commands
+        .poll(&other, &id)
+        .await
+        .expect_err("foreign id")
+        .to_string();
+    assert!(
+        other_err.contains("no active background commands"),
+        "{other_err}"
+    );
+
+    // poll_wait wakes immediately when output arrives (far before the 10s wait cap).
+    let emit_trigger = Arc::clone(&emit);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        emit_trigger.notify_one();
+    });
+    let before = std::time::Instant::now();
+    let chunk = commands
+        .poll_wait(&session, &id, Duration::from_secs(10))
+        .await
+        .expect("output wakeup");
+    assert_eq!(chunk.status, BackgroundCommandStatus::Running);
+    assert_eq!(chunk.stdout, "ready\n");
+    assert!(before.elapsed() < Duration::from_secs(2));
+
+    // poll_wait also wakes immediately when the command exits.
+    let finish_trigger = Arc::clone(&finish);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        finish_trigger.notify_one();
+    });
+    let before = std::time::Instant::now();
+    let done = commands
+        .poll_wait(&session, &id, Duration::from_secs(10))
+        .await
+        .expect("exit wakeup");
+    assert_eq!(done.status, BackgroundCommandStatus::Exited);
+    assert_eq!(done.exit_code, Some(0));
+    assert!(before.elapsed() < Duration::from_secs(2));
 }

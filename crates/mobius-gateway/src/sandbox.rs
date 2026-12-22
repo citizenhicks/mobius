@@ -524,6 +524,49 @@ impl SandboxBackend for GatewaySandbox {
         ))
     }
 
+    fn read_file_content<'a>(
+        &'a self,
+        path: &'a str,
+        max_text_bytes: usize,
+        max_image_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<mobius::backend::sandbox::ReadFileContent>> {
+        Box::pin(self.file_task(
+            self.command_delegate(sandbox_mode),
+            "file reader",
+            move |delegate| {
+                let path = path.to_owned();
+                async move {
+                    delegate
+                        .read_file_content(&path, max_text_bytes, max_image_bytes, sandbox_mode)
+                        .await
+                }
+            },
+        ))
+    }
+
+    fn read_text_lines<'a>(
+        &'a self,
+        path: &'a str,
+        offset: std::num::NonZeroUsize,
+        limit: Option<std::num::NonZeroUsize>,
+        max_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<mobius::backend::sandbox::TextLineRange>> {
+        Box::pin(self.file_task(
+            self.command_delegate(sandbox_mode),
+            "file reader",
+            move |delegate| {
+                let path = path.to_owned();
+                async move {
+                    delegate
+                        .read_text_lines(&path, offset, limit, max_bytes, sandbox_mode)
+                        .await
+                }
+            },
+        ))
+    }
+
     fn write<'a>(
         &'a self,
         path: &'a str,

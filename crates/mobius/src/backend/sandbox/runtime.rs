@@ -2,11 +2,13 @@
 
 use crate::SessionId;
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::ApprovalPolicy;
 use super::BackgroundCommandPoll;
+use super::BackgroundCommandSummary;
 use super::DesktopBrowserPage;
 use super::FileChange;
 use super::FileChangeFailure;
@@ -16,9 +18,11 @@ use super::MAX_BINARY_FILE_BYTES;
 use super::MAX_FILE_BYTES;
 use super::MutationPermit;
 use super::OutputLimit;
+use super::ReadFileContent;
 use super::SandboxAuthorization;
 use super::SandboxBackend;
 use super::SandboxPermissions;
+use super::TextLineRange;
 use super::ToolPermissions;
 use super::WorkerCommand;
 use super::approval::Approval;
@@ -206,6 +210,41 @@ impl Sandbox {
             .read_bytes(path, max_bytes, permissions.sandbox_mode)
     }
 
+    /// Sniffs the opening bytes of a file and reads either UTF-8 text (bounded by
+    /// `MAX_FILE_BYTES`) or image bytes (bounded by `MAX_BINARY_FILE_BYTES`).
+    pub fn read_file_content<'a>(
+        &'a self,
+        path: &'a str,
+        permissions: &'a ToolPermissions,
+    ) -> BoxFuture<'a, Result<ReadFileContent>> {
+        self.backend.read_file_content(
+            path,
+            MAX_FILE_BYTES,
+            MAX_BINARY_FILE_BYTES,
+            permissions.sandbox_mode,
+        )
+    }
+
+    /// Streams a bounded 1-based line slice from a UTF-8 text file.
+    pub fn read_text_lines<'a>(
+        &'a self,
+        path: &'a str,
+        offset: NonZeroUsize,
+        limit: Option<NonZeroUsize>,
+        max_bytes: usize,
+        permissions: &'a ToolPermissions,
+    ) -> BoxFuture<'a, Result<TextLineRange>> {
+        if max_bytes == 0 || max_bytes > MAX_FILE_BYTES {
+            return Box::pin(async {
+                Err(Error::Sandbox(format!(
+                    "file read size must be 1–{MAX_FILE_BYTES} bytes"
+                )))
+            });
+        }
+        self.backend
+            .read_text_lines(path, offset, limit, max_bytes, permissions.sandbox_mode)
+    }
+
     /// Writes a UTF-8 file under this call's mutation permit.
     pub fn write<'a>(
         &'a self,
@@ -316,9 +355,19 @@ impl Sandbox {
     pub(crate) async fn poll_background(
         &self,
         id: &str,
+        wait: std::time::Duration,
         permissions: &ToolPermissions,
     ) -> Result<BackgroundCommandPoll> {
-        self.background.poll(&permissions.session_id, id).await
+        self.background
+            .poll_wait(&permissions.session_id, id, wait)
+            .await
+    }
+
+    pub(crate) fn list_background(
+        &self,
+        permissions: &ToolPermissions,
+    ) -> Result<Vec<BackgroundCommandSummary>> {
+        self.background.list(&permissions.session_id)
     }
 
     pub(crate) async fn stop_background(
@@ -433,12 +482,26 @@ impl Middleware for Sandbox {
         Approval::render(event)
     }
 
+    fn prepare_compacted_input(
+        &self,
+        _original: crate::backend::model::ModelInput<'_>,
+        compacted: &mut Vec<Arc<serde_json::Value>>,
+    ) {
+        compacted.retain(|item| {
+            crate::protocol::internal_message_kind(item) != Some(BACKGROUND_COMMANDS_KIND)
+        });
+    }
+
     fn session_start<'a>(
         &'a self,
         context: &'a mut SessionStartContext<'_>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             if context.source() == SessionStartSource::Compact {
+                let active = self.background.list(&context.runtime.session_id)?;
+                if !active.is_empty() {
+                    context.push_input(background_commands_projection(&active));
+                }
                 return Ok(());
             }
             for event in self.approval.session_start(&context.runtime.session_id)? {
@@ -457,6 +520,30 @@ impl Middleware for Sandbox {
     fn session_end<'a>(&'a self, runtime: &'a RuntimeContext) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { Self::session_end(self, &runtime.session_id).await })
     }
+}
+
+const BACKGROUND_COMMANDS_KIND: &str = "background_commands";
+const MAX_PROJECTION_COMMAND_BYTES: usize = 120;
+
+#[expect(
+    clippy::expect_used,
+    reason = "fmt::Write for String never returns an error"
+)]
+fn background_commands_projection(active: &[BackgroundCommandSummary]) -> serde_json::Value {
+    let mut text = String::from(
+        "Active background commands for this chat (use `manage_command` to poll, list, or stop):",
+    );
+    for command in active {
+        let preview = crate::truncate_utf8(&command.command, MAX_PROJECTION_COMMAND_BYTES)
+            .replace(['\r', '\n'], " ");
+        write!(
+            text,
+            "\n- {} [{}, {}ms]: `{preview}`",
+            command.command_id, command.status, command.elapsed_ms
+        )
+        .expect("writing to String cannot fail");
+    }
+    crate::backend::model::internal_user_message(BACKGROUND_COMMANDS_KIND, &text)
 }
 
 fn background_notices(

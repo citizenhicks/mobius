@@ -362,6 +362,220 @@ async fn remote_file_write_plan_and_settlement_preserve_edits_on_failure_and_cle
     std::fs::remove_dir_all(ro_path.parent().expect("parent")).expect("cleanup");
 }
 
+fn session_record_fixture(
+    session_id: &str,
+    kind: SessionKind,
+    title: Option<&str>,
+    first_user_message: Option<&str>,
+) -> SessionRecord {
+    SessionRecord {
+        kind,
+        session_id: mobius::SessionId::new(session_id).expect("session"),
+        session_context: SessionContext {
+            owner_id: "bot-a".into(),
+            ..SessionContext::default()
+        },
+        parent_session_id: None,
+        parent_sequence: None,
+        sequence: 0,
+        first_user_message: first_user_message.map(str::to_owned),
+        execution_stats: Default::default(),
+        title: title.map(str::to_owned),
+        pinned: false,
+        activity: Default::default(),
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn tab_title_follows_session_lifecycle_and_bot_conversations() {
+    let mut gateway =
+        crate::frontend::fixtures::ready(vec![crate::frontend::fixtures::bot("bot-a")]);
+    let mut session = session_payload("chat-1");
+    let mut state = TuiState::default();
+
+    // 1. Fresh empty chat defaults to "New chat".
+    sync_session(&mut state, &mut session, &gateway).expect("open empty chat");
+    assert_eq!(state.tab_title(), "New chat");
+
+    // 2. Submitting a first message immediately shows a compact preview before the gateway echoes it.
+    state.note_submitted_first_message(
+        "Help me redesign the terminal tab title to show only the session name",
+    );
+    sync_session_title(&mut state, &session, &gateway);
+    assert!(state.tab_title().ends_with('…'));
+    assert!(state.tab_title().starts_with("Help me redesign"));
+
+    // 3. Optimistic Apple Intelligence title displays while RenameSession is in flight.
+    state.pending_ai_title = Some("Tab Title Redesign".into());
+    sync_session_title(&mut state, &session, &gateway);
+    assert_eq!(state.tab_title(), "Tab Title Redesign");
+
+    // 4. Durable gateway title (from Apple Intelligence or /rename) wins and clears pending_ai_title.
+    gateway.sessions.push(session_record_fixture(
+        "chat-1",
+        SessionKind::Chat,
+        Some("Custom Session Name"),
+        Some("Help me redesign the terminal tab title"),
+    ));
+    sync_session_title(&mut state, &session, &gateway);
+    assert_eq!(state.tab_title(), "Custom Session Name");
+    assert!(state.pending_ai_title.is_none());
+
+    // 5. Persistent Bot conversation shows the Bot's name and is never eligible for auto-titling.
+    let bot_session_id = gateway.bots[0].conversation_session_id.to_string();
+    let bot_session = session_payload(&bot_session_id);
+    let mut bot_state = TuiState::default();
+    sync_session_title(&mut bot_state, &bot_session, &gateway);
+    assert_eq!(bot_state.tab_title(), "bot-a");
+    assert!(!can_auto_title_session(&bot_session, &gateway));
+}
+
+#[test]
+fn auto_title_triggers_once_after_live_first_turn_and_handles_rejection_silently() {
+    use mobius::protocol::{
+        MessageDelivery, MessageEvent, ModelStepContentPhase, TurnCompleteEvent,
+    };
+    use mobius_gateway::wire::{
+        RecordedEvent, SessionSlot, TranscriptItem, TranscriptItemContent, TranscriptItemState,
+        TranscriptOp,
+    };
+
+    let mut gateway =
+        crate::frontend::fixtures::ready(vec![crate::frontend::fixtures::bot("bot-a")]);
+    gateway.sessions.push(session_record_fixture(
+        "chat-1",
+        SessionKind::Chat,
+        None,
+        None,
+    ));
+    let mut session = session_payload("chat-1");
+    let mut state = TuiState::default();
+    sync_session(&mut state, &mut session, &gateway).expect("open");
+
+    // Live user turn + streamed final answer + TurnComplete (!idle).
+    let user_item = Arc::new(TranscriptItem {
+        id: "message:sub-1".into(),
+        turn_id: Some("turn-1".into()),
+        recorded_at_ms: 1,
+        state: TranscriptItemState::Complete,
+        terminal: false,
+        starts_turn: true,
+        resumed: false,
+        inherited: false,
+        target: None,
+        content: TranscriptItemContent::Message {
+            message: MessageEvent {
+                author: MessageAuthor::User,
+                text: "Fix SQLite checkpoint startup crash".into(),
+                delivery: MessageDelivery::Turn,
+                attachments: Vec::new(),
+                reply: None,
+                message_target: None,
+            },
+        },
+    });
+    let answer_item = Arc::new(TranscriptItem {
+        id: "assistant:step-1:final".into(),
+        turn_id: Some("turn-1".into()),
+        recorded_at_ms: 2,
+        state: TranscriptItemState::Streaming,
+        terminal: true,
+        starts_turn: false,
+        resumed: false,
+        inherited: false,
+        target: None,
+        content: TranscriptItemContent::Assistant {
+            phase: ModelStepContentPhase::FinalAnswer,
+            text: "Found an out-of-bounds slice ".into(),
+            annotations: Vec::new(),
+        },
+    });
+    handle_server_message(
+        ServerMessage::AgentEvent {
+            session_id: session.session.session_id.share(),
+            record: RecordedEvent {
+                sequence: 1,
+                recorded_at_ms: 1,
+                event: Event {
+                    submission_id: Some("sub-1".into()),
+                    msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                        idle: false,
+                        turn_id: "turn-1".into(),
+                    }),
+                },
+                stream_metrics: Vec::new(),
+                preview: None,
+            },
+            transcript: vec![
+                TranscriptOp::Item { item: user_item },
+                TranscriptOp::Item { item: answer_item },
+                TranscriptOp::AppendText {
+                    id: "assistant:step-1:final".into(),
+                    text: "in the checkpoint loader.".into(),
+                },
+            ],
+            run_stats: None,
+        },
+        &mut gateway,
+        &mut session,
+        &mut state,
+        false,
+    );
+    assert_eq!(state.tab_title(), "Fix SQLite checkpoint startup crash");
+    assert!(state.pending_title_trigger);
+    let (prompt, reply) = auto_title_input(&state, &session, &gateway).expect("eligible");
+    assert_eq!(prompt, "Fix SQLite checkpoint startup crash");
+    assert_eq!(
+        reply,
+        "Found an out-of-bounds slice in the checkpoint loader."
+    );
+
+    // Silent rejection of automatic RenameSession leaves transcript clean and restores preview.
+    let transcript_before = state.transcript.len();
+    state.auto_rename_request_id = Some("auto-rename-1".into());
+    state.pending_ai_title = Some("SQLite Startup Crash Fix".into());
+    sync_session_title(&mut state, &session, &gateway);
+    assert_eq!(state.tab_title(), "SQLite Startup Crash Fix");
+
+    handle_server_message(
+        ServerMessage::Rejected {
+            request_id: "auto-rename-1".into(),
+            code: "busy".into(),
+            message: "session busy".into(),
+            fatal: false,
+        },
+        &mut gateway,
+        &mut session,
+        &mut state,
+        false,
+    );
+    assert_eq!(state.transcript.len(), transcript_before);
+    assert!(state.auto_rename_request_id.is_none());
+    assert!(state.pending_ai_title.is_none());
+    assert_eq!(state.tab_title(), "Fix SQLite checkpoint startup crash");
+
+    // SessionsChanged from gateway updates tab_title live (e.g. /rename or Apple client rename).
+    handle_server_message(
+        ServerMessage::SessionsChanged {
+            sessions: vec![SessionSlot::Changed(Box::new(session_record_fixture(
+                "chat-1",
+                SessionKind::Chat,
+                Some("SQLite Startup Crash Fix"),
+                Some("Fix SQLite checkpoint startup crash"),
+            )))],
+            revision: "rev-2".into(),
+        },
+        &mut gateway,
+        &mut session,
+        &mut state,
+        false,
+    );
+    assert_eq!(state.tab_title(), "SQLite Startup Crash Fix");
+    assert!(auto_title_input(&state, &session, &gateway).is_none());
+}
+
 fn session_payload(session_id: &str) -> SessionReadyPayload {
     SessionReadyPayload {
         active_turn_ids: Vec::new(),

@@ -92,6 +92,7 @@ struct TranscriptEntry {
     format: FrontendBlockFormat,
     tone: TranscriptTone,
     pending: bool,
+    final_answer: bool,
     rendered: Option<(u16, RenderedTranscript)>,
     /// Incremental Markdown state while gateway text deltas extend this entry.
     stream: Option<Box<markdown::StreamCache>>,
@@ -460,6 +461,15 @@ struct TuiState {
     usage: UsageStatus,
     context_limit: Option<i64>,
     cwd: String,
+    tab_title: String,
+    user_turn_ids: BTreeSet<Arc<str>>,
+    first_user_message: Option<String>,
+    optimistic_first_message: Option<String>,
+    pending_ai_title: Option<String>,
+    auto_rename_request_id: Option<Arc<str>>,
+    title_prewarmed: bool,
+    title_naming_attempted: bool,
+    pending_title_trigger: bool,
     model: ModelInfo,
     model_route: Arc<str>,
     agent_summary: String,
@@ -506,6 +516,7 @@ impl TuiState {
                 || "Bot conversation".into(),
                 |cwd| terminal_text(&cwd.display().to_string()),
             ),
+            tab_title: "New chat".into(),
             model,
             model_route,
             agent_summary,
@@ -635,6 +646,38 @@ impl TuiState {
 
     fn clear_turn_outcome(&mut self) -> bool {
         self.turn_outcome.take().is_some()
+    }
+
+    fn tab_title(&self) -> &str {
+        if self.tab_title.is_empty() {
+            "New chat"
+        } else {
+            &self.tab_title
+        }
+    }
+
+    fn user_turn_count(&self) -> usize {
+        self.user_turn_ids.len()
+    }
+
+    fn note_submitted_first_message(&mut self, text: &str) {
+        if self.first_user_message.is_none()
+            && self.optimistic_first_message.is_none()
+            && !text.trim().is_empty()
+        {
+            self.optimistic_first_message = Some(text.to_owned());
+        }
+    }
+
+    /// The open chat's final answer text so far, for Apple Intelligence titles to reflect what
+    /// the chat became (matching macOS `Workspace::first_reply`).
+    fn first_reply(&self) -> String {
+        self.transcript
+            .iter()
+            .filter(|entry| entry.final_answer && !entry.text.trim().is_empty())
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     fn tab_status(&self) -> crate::frontend::terminal_status::TabStatus<'_> {
@@ -950,6 +993,7 @@ impl TuiState {
             format: block.format,
             tone: block.tone.into(),
             pending: block.state == FrontendBlockState::Pending,
+            final_answer: false,
             rendered: None,
             stream: None,
         });
@@ -1043,6 +1087,7 @@ impl TuiState {
             format: FrontendBlockFormat::PlainText,
             tone,
             pending: false,
+            final_answer: false,
             rendered: None,
             stream: None,
         });

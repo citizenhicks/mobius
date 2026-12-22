@@ -8,7 +8,7 @@ group = "read"
 
 [read_file.tool]
 name = "read_file"
-description = "Read a UTF-8 text file, or view a PNG, JPEG, WebP or GIF image, under the active sandbox policy. Supply path or an authorized image file_id, never both. Read the current text before editing."
+description = "Read a UTF-8 text file (optionally bounded by 1-based line offset and limit), or view a PNG, JPEG, WebP or GIF image, under the active sandbox policy. Supply path or an authorized image file_id, never both. Use offset and limit on large files instead of re-reading the entire file."
 
 [read_file.tool.parameters]
 type = "object"
@@ -22,6 +22,16 @@ description = "Workspace-relative path such as `src/main.rs`, or an absolute pat
 [read_file.tool.parameters.properties.file_id]
 type = "string"
 description = "An image file ID authorized in this session."
+
+[read_file.tool.parameters.properties.offset]
+type = "integer"
+minimum = 1
+description = "1-based starting line number for UTF-8 text files; defaults to 1."
+
+[read_file.tool.parameters.properties.limit]
+type = "integer"
+minimum = 1
+description = "Maximum number of lines to return for UTF-8 text files; omit to read through the end of the file or output budget."
 
 [apply_patch]
 title = "Patch"

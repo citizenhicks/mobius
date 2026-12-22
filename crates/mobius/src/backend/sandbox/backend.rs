@@ -1,6 +1,7 @@
 //! The execution backend a sandbox wraps.
 
 use crate::SessionId;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -105,6 +106,52 @@ pub trait SandboxBackend: Send + Sync {
         sandbox_mode: SandboxMode,
     ) -> BoxFuture<'a, Result<Vec<u8>>>;
 
+    /// Sniffs the opening bytes of a file and reads either UTF-8 text bounded by
+    /// `max_text_bytes` or image bytes bounded by `max_image_bytes` from one open handle.
+    fn read_file_content<'a>(
+        &'a self,
+        path: &'a str,
+        max_text_bytes: usize,
+        max_image_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<ReadFileContent>> {
+        Box::pin(async move {
+            let bytes = self.read_bytes(path, max_image_bytes, sandbox_mode).await?;
+            if image::guess_format(&bytes).is_ok() {
+                return Ok(ReadFileContent::Image(bytes));
+            }
+            if bytes.len() > max_text_bytes {
+                return Err(Error::Sandbox(
+                    "file exceeds read limit; pass offset and limit to read a line range".into(),
+                ));
+            }
+            String::from_utf8(bytes)
+                .map(ReadFileContent::Text)
+                .map_err(|error| Error::Sandbox(format!("{path} is not valid UTF-8: {error}")))
+        })
+    }
+
+    /// Streams a bounded 1-based line slice from a UTF-8 text file without loading the whole file.
+    fn read_text_lines<'a>(
+        &'a self,
+        path: &'a str,
+        offset: NonZeroUsize,
+        limit: Option<NonZeroUsize>,
+        max_bytes: usize,
+        sandbox_mode: SandboxMode,
+    ) -> BoxFuture<'a, Result<TextLineRange>> {
+        Box::pin(async move {
+            let bytes = self.read_bytes(path, max_bytes, sandbox_mode).await?;
+            super::local::slice_text_lines(
+                std::io::Cursor::new(bytes),
+                path,
+                offset,
+                limit,
+                max_bytes,
+            )
+        })
+    }
+
     /// Writes a UTF-8 file under the requested isolation.
     fn write<'a>(
         &'a self,
@@ -166,6 +213,31 @@ pub trait SandboxBackend: Send + Sync {
 
 fn file_changes_unsupported() -> Error {
     Error::Sandbox("backend does not support checked file changes".into())
+}
+
+/// Result of reading a file whose type is sniffed from its opening bytes.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadFileContent {
+    /// Valid UTF-8 text bounded by the text read limit.
+    Text(String),
+    /// Image bytes detected by header format, bounded by the binary read limit.
+    Image(Vec<u8>),
+}
+
+/// One bounded UTF-8 line slice read from a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextLineRange {
+    /// Extracted UTF-8 lines with their original line endings.
+    pub text: String,
+    /// 1-based line number of the first returned line (`0` when the file is empty).
+    pub start_line: usize,
+    /// 1-based line number of the last returned line (`0` when the file is empty).
+    pub end_line: usize,
+    /// Whether additional lines exist after `end_line`.
+    pub has_more: bool,
+    /// Whether reading stopped because the byte budget filled before `limit`.
+    pub truncated_by_bytes: bool,
 }
 
 /// One checked file mutation. Each variant names the state it expects, so a change prepared

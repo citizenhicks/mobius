@@ -1,6 +1,6 @@
 //! Shared terminal frontends.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![deny(unreachable_pub)]
 

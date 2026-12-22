@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fmt::Write as _;
 use std::iter;
-use std::path::Component;
-use std::path::Path;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::patch::{Hunk, PatchDocument, apply_chunks, committed_diff, parse_patch, proposed_diff};
+use super::patch::{
+    Hunk, PatchDocument, apply_chunks, committed_diff, lexical_path, parse_patch, proposed_diff,
+};
 use super::{
     ApprovalRequirement, ExecutionMode, HookIdentity, MAX_MUTATION_BYTES, MAX_PATCH_PREPARED_BYTES,
     Tool, ToolContext, ToolExposure,
@@ -18,7 +19,9 @@ use crate::backend::model::ToolDefinition;
 use crate::backend::sandbox::FileChange;
 use crate::backend::sandbox::FileChangeFailure;
 use crate::backend::sandbox::MutationPermit;
+use crate::backend::sandbox::ReadFileContent;
 use crate::backend::sandbox::Sandbox;
+use crate::backend::sandbox::TextLineRange;
 use crate::backend::session_files::SessionFileStore;
 use crate::protocol::{
     ContentPart, EventMsg, FrontendBlock, FrontendBlockFormat, FrontendBlockUpdate, ImageDetail,
@@ -47,7 +50,12 @@ fn fill_limits(definition: &mut Definition) {
 struct ReadArgs {
     path: Option<String>,
     file_id: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
 }
+
+/// Reserve headroom for the line-range header so sliced reads fit `output_limit` intact.
+const LINE_RANGE_HEADER_RESERVE_BYTES: usize = 128;
 
 /// Reads text files and views images, by workspace path or authorized session file.
 pub(super) struct ReadFile {
@@ -61,11 +69,16 @@ impl Tool for ReadFile {
 
     fn render(&self, event: &crate::protocol::EventMsg) -> Option<crate::protocol::FrontendBlock> {
         let mut block = DEFINITION.read_file.render(event)?;
-        if let EventMsg::ToolCallBegin(call) = event
-            && call.arguments.get("path").and_then(Value::as_str).is_none()
-            && let Some(file_id) = call.arguments.get("file_id").and_then(Value::as_str)
-        {
-            block.text = super::formatted_tool_text(file_id);
+        if let EventMsg::ToolCallBegin(call) = event {
+            if let Some(path) = call.arguments.get("path").and_then(Value::as_str) {
+                let offset = call.arguments.get("offset").and_then(Value::as_u64);
+                let limit = call.arguments.get("limit").and_then(Value::as_u64);
+                if let Some(suffix) = format_read_range(offset, limit) {
+                    block.text = super::formatted_tool_text(&format!("{path} ({suffix})"));
+                }
+            } else if let Some(file_id) = call.arguments.get("file_id").and_then(Value::as_str) {
+                block.text = super::formatted_tool_text(file_id);
+            }
         }
         Some(block)
     }
@@ -85,26 +98,45 @@ impl Tool for ReadFile {
     fn call(&self, context: ToolContext, arguments: Value) -> BoxFuture<'_, Result<ToolResponse>> {
         Box::pin(async move {
             let arguments: ReadArgs = serde_json::from_value(arguments)?;
+            let offset = arguments
+                .offset
+                .map(|value| {
+                    NonZeroUsize::new(value)
+                        .ok_or_else(|| Error::Tool("offset must be at least 1".into()))
+                })
+                .transpose()?;
+            let limit = arguments
+                .limit
+                .map(|value| {
+                    NonZeroUsize::new(value)
+                        .ok_or_else(|| Error::Tool("limit must be at least 1".into()))
+                })
+                .transpose()?;
             let session = context.permissions.session_id();
             // Models without image input see a text placeholder; the request layer swaps it in.
             let image = match (arguments.path, arguments.file_id) {
                 (Some(path), None) => {
-                    let bytes = context
-                        .sandbox
-                        .read_bytes(
-                            &path,
-                            crate::backend::sandbox::MAX_BINARY_FILE_BYTES,
-                            &context.permissions,
-                        )
-                        .await?;
-                    if image::guess_format(&bytes).is_err() {
-                        if bytes.len() > crate::backend::sandbox::MAX_FILE_BYTES {
-                            return Err(Error::Sandbox("file exceeds read limit".into()));
-                        }
-                        return String::from_utf8(bytes).map(Into::into).map_err(|error| {
-                            Error::Sandbox(format!("{path} is not valid UTF-8: {error}"))
-                        });
+                    if offset.is_some() || limit.is_some() {
+                        let start = offset.unwrap_or(NonZeroUsize::MIN);
+                        let budget = context
+                            .sandbox
+                            .output_limit()
+                            .saturating_sub(LINE_RANGE_HEADER_RESERVE_BYTES)
+                            .clamp(1, crate::backend::sandbox::MAX_FILE_BYTES);
+                        let slice = context
+                            .sandbox
+                            .read_text_lines(&path, start, limit, budget, &context.permissions)
+                            .await?;
+                        return Ok(format_line_slice(&slice).into());
                     }
+                    let bytes = match context
+                        .sandbox
+                        .read_file_content(&path, &context.permissions)
+                        .await?
+                    {
+                        ReadFileContent::Text(text) => return Ok(text.into()),
+                        ReadFileContent::Image(bytes) => bytes,
+                    };
                     let name = std::path::Path::new(&path)
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -114,6 +146,17 @@ impl Tool for ReadFile {
                         .await?
                 }
                 (None, Some(file_id)) => {
+                    if offset.is_some() || limit.is_some() {
+                        return Err(Error::Tool(
+                            "offset and limit apply only when reading a text file by path".into(),
+                        ));
+                    }
+                    if file_id.contains('/') || file_id.contains('\\') {
+                        return Err(Error::Tool(
+                            "file_id must be an authorized image ID, not a filesystem path; pass workspace paths using `path`"
+                                .into(),
+                        ));
+                    }
                     self.store
                         .inspect_image_id(session, &file_id, ImageDetail::Auto)
                         .await?
@@ -133,6 +176,44 @@ impl Tool for ReadFile {
                 is_error: false,
             })
         })
+    }
+}
+
+fn format_line_slice(slice: &TextLineRange) -> String {
+    if slice.start_line == 0 {
+        return "[empty file]".into();
+    }
+    let header = if slice.has_more && slice.truncated_by_bytes {
+        format!(
+            "[lines {}–{}; stopped at output limit, pass offset={} to continue]",
+            slice.start_line,
+            slice.end_line,
+            slice.end_line.saturating_add(1)
+        )
+    } else if slice.has_more {
+        format!(
+            "[lines {}–{}; pass offset={} to read more]",
+            slice.start_line,
+            slice.end_line,
+            slice.end_line.saturating_add(1)
+        )
+    } else {
+        format!(
+            "[lines {}–{}; end of file]",
+            slice.start_line, slice.end_line
+        )
+    };
+    format!("{header}\n{}", slice.text)
+}
+
+fn format_read_range(offset: Option<u64>, limit: Option<u64>) -> Option<String> {
+    match (offset, limit) {
+        (Some(start), Some(count)) if start > 0 && count > 0 => {
+            Some(format!("lines {start}–{}", start.saturating_add(count - 1)))
+        }
+        (Some(start), None) if start > 0 => Some(format!("lines {start}+")),
+        (None, Some(count)) if count > 0 => Some(format!("lines 1–{count}")),
+        _ => None,
     }
 }
 
@@ -392,11 +473,7 @@ fn reject_conflicts(document: &PatchDocument) -> Result<()> {
         for path in iter::once(hunk.path()).chain(destination) {
             // ponytail: lexical identity only; other spellings of one file still meet the
             // sandbox's stale-file and existing-file checks at commit.
-            let key: PathBuf = Path::new(path)
-                .components()
-                .filter(|part| !matches!(part, Component::CurDir))
-                .collect();
-            if !seen.insert(key) {
+            if !seen.insert(lexical_path(path)) {
                 return Err(Error::Tool(format!(
                     "Patch rejected: {path} appears in more than one operation; combine its changes into one. No changes were written."
                 )));

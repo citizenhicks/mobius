@@ -309,6 +309,7 @@ mod tests {
         let runtime = crate::middleware::tests::lifecycle_runtime(temporary.path());
         let clock = clock(30);
         let mut input = Vec::new();
+        let catalog = crate::middleware::tools::Catalog::default();
         for source in [
             SessionStartSource::Startup,
             SessionStartSource::Resume,
@@ -318,6 +319,7 @@ mod tests {
                 .session_start(&mut SessionStartContext {
                     delivery_once: crate::middleware::delivery_once::DeliveryOnce::testing(),
                     runtime: &runtime,
+                    tools: &catalog,
                     source,
                     queued_messages: Default::default(),
                     input: &mut input,
