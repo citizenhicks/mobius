@@ -69,12 +69,18 @@ impl TuiState {
                     if self.active_turns.is_empty() && self.turn_outcome.is_none() {
                         self.turn_outcome = Some(LastTurnOutcome::Done);
                     }
+                    if !turn.idle {
+                        self.pending_title_trigger = true;
+                    }
                 }
             }
             EventMsg::TurnAborted(turn) => {
                 if live {
                     self.finish_turn(&turn.turn_id);
                     self.turn_outcome = Some(LastTurnOutcome::Interrupted);
+                    if !turn.idle {
+                        self.pending_title_trigger = true;
+                    }
                 }
                 if !was_rendered {
                     self.push(
@@ -165,13 +171,21 @@ impl TuiState {
                 &text,
                 tone,
                 false,
+                false,
             );
         } else {
             self.push(text, tone);
         }
     }
 
-    fn upsert_text(&mut self, id: BlockKey, text: &str, tone: TranscriptTone, pending: bool) {
+    fn upsert_text(
+        &mut self,
+        id: BlockKey,
+        text: &str,
+        tone: TranscriptTone,
+        pending: bool,
+        final_answer: bool,
+    ) {
         let text = bounded_terminal_text(text, MAX_ENTRY_BYTES);
         if let Some(entry) = self
             .transcript
@@ -180,6 +194,7 @@ impl TuiState {
         {
             entry.text = text;
             entry.pending = pending;
+            entry.final_answer = final_answer;
             entry.rendered = None;
             entry.stream = None;
         } else if !text.is_empty() {
@@ -187,6 +202,7 @@ impl TuiState {
             if let Some(entry) = self.transcript.back_mut() {
                 entry.id = Some(id);
                 entry.pending = pending;
+                entry.final_answer = final_answer;
             }
         }
     }
@@ -429,6 +445,7 @@ fn apply_preview(state: &mut TuiState, preview: RenderedPreview, requested: bool
                 text,
                 TranscriptTone::BackgroundCommand,
                 false,
+                false,
             );
         } else {
             replay.apply_item(Arc::unwrap_or_clone(item));
@@ -498,6 +515,10 @@ fn apply_preview(state: &mut TuiState, preview: RenderedPreview, requested: bool
 /// evicts from the `evict` end.
 pub(super) fn handle_gateway_history(state: &mut TuiState, page: TranscriptPage, evict: Evict) {
     let reasoning_title = state.reasoning_title.take();
+    if matches!(evict, Evict::Oldest) {
+        state.user_turn_ids.clear();
+        state.first_user_message = None;
+    }
     let mut current = std::mem::take(&mut state.transcript);
     for item in page.items.into_iter().filter_map(chat_item) {
         state.apply_item(item);
@@ -538,6 +559,13 @@ impl TuiState {
     fn apply_item(&mut self, item: TranscriptItem) {
         match item.content {
             TranscriptItemContent::Message { message } => {
+                if item.starts_turn && message.author == MessageAuthor::User {
+                    self.user_turn_ids.insert(Arc::clone(&item.id));
+                    if self.first_user_message.is_none() && !message.text.trim().is_empty() {
+                        self.first_user_message = Some(message.text.clone()); // rules-allow: first_user_message preserves the raw opening prompt while handle_message moves it into history
+                    }
+                    self.optimistic_first_message = None;
+                }
                 self.handle_message(message, Some(item.id));
             }
             TranscriptItemContent::Assistant { phase, text, .. } => {
@@ -552,6 +580,7 @@ impl TuiState {
                     &text,
                     narrative_tone(phase),
                     item.state == TranscriptItemState::Streaming,
+                    phase == ModelStepContentPhase::FinalAnswer,
                 );
             }
             TranscriptItemContent::Block {
