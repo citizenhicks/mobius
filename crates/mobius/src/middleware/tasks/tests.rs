@@ -109,6 +109,7 @@ async fn write_todos_persists_session_state_and_updates_the_widget() {
             .session_start(&mut SessionStartContext {
                 delivery_once: crate::middleware::delivery_once::DeliveryOnce::testing(),
                 runtime: &runtime,
+                tools: &catalog,
                 source,
                 queued_messages: Default::default(),
                 input: &mut input,
@@ -133,6 +134,7 @@ async fn write_todos_persists_session_state_and_updates_the_widget() {
         .session_start(&mut SessionStartContext {
             delivery_once: crate::middleware::delivery_once::DeliveryOnce::testing(),
             runtime: &runtime,
+            tools: &catalog,
             source: SessionStartSource::Compact,
             queued_messages: Default::default(),
             input: &mut input,
@@ -187,6 +189,7 @@ async fn write_todos_persists_session_state_and_updates_the_widget() {
             .session_start(&mut SessionStartContext {
                 delivery_once: crate::middleware::delivery_once::DeliveryOnce::testing(),
                 runtime: &runtime,
+                tools: &catalog,
                 source,
                 queued_messages: Default::default(),
                 input: &mut input,

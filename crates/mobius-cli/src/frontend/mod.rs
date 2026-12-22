@@ -7,6 +7,7 @@ use mobius::protocol::FrontendBlock;
 use mobius_gateway::client::{GatewayEvents, GatewaySender};
 use mobius_gateway::wire::{ProviderInstance, ReadyPayload, SessionReadyPayload};
 
+mod apple_titles;
 mod bots;
 mod catalog;
 mod cloudflare_setup;

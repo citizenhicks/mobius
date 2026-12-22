@@ -1505,3 +1505,137 @@ async fn cross_model_compaction_omits_actor_only_prompt_sections_while_same_mode
     .await
     .expect("portable compaction prompt test finishes");
 }
+
+#[tokio::test]
+async fn compaction_clears_stale_bulky_tool_outputs_without_mutating_durable_history() {
+    struct CaptureHandoffInputs(Mutex<Vec<Vec<Value>>>);
+
+    impl Model for CaptureHandoffInputs {
+        fn respond<'a>(
+            &'a self,
+            request: ModelRequest<'a>,
+            _: ModelEventSink,
+        ) -> BoxFuture<'a, Result<ModelOutput>> {
+            let captured = request.input.iter().cloned().collect::<Vec<_>>();
+            let is_handoff = request.tools.len() == 1 && request.tools[0].name == "write_handoff";
+            Box::pin(async move {
+                if is_handoff {
+                    self.0.lock().unwrap().push(captured);
+                    return Ok(scripted_handoff("compact checkpoint"));
+                }
+                Ok(scripted_message("done"))
+            })
+        }
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let checkpoints = test_checkpoints(workspace.path());
+        let stale_payload = format!("OLD_BULKY_NEEDLE {}", "x".repeat(5_000));
+        let recent_payload = format!("RECENT_KEEP_NEEDLE {}", "y".repeat(5_000));
+        let mut checkpoint = Checkpoint::empty("clear-tools".parse().expect("session ID"));
+        checkpoint.model_route = Some("main".into());
+        checkpoint.session_context = test_session_context().into();
+        checkpoint.context = Arc::new(vec![
+            Arc::new(crate::backend::model::user_message("Investigate build")),
+            Arc::new(serde_json::json!({
+                "type": "function_call",
+                "call_id": "stale-1",
+                "name": "read_file",
+                "arguments": "{\"path\":\"big.log\"}"
+            })),
+            Arc::new(crate::backend::model::tool_output(
+                "stale-1",
+                &stale_payload.as_str().into(),
+                false,
+            )),
+            Arc::new(serde_json::json!({"role": "assistant", "content": "Checked big.log."})),
+            Arc::new(serde_json::json!({
+                "type": "function_call",
+                "call_id": "recent-1",
+                "name": "grep",
+                "arguments": "{\"pattern\":\"err\"}"
+            })),
+            Arc::new(crate::backend::model::tool_output(
+                "recent-1",
+                &recent_payload.as_str().into(),
+                false,
+            )),
+            Arc::new(serde_json::json!({
+                "type": "function_call",
+                "call_id": "recent-2",
+                "name": "run_command",
+                "arguments": "{\"cmd\":\"cargo test\"}"
+            })),
+            Arc::new(crate::backend::model::tool_output(
+                "recent-2",
+                &"all tests passed".into(),
+                false,
+            )),
+        ]);
+        let initial_context = checkpoint.context.to_vec();
+        checkpoints
+            .save(checkpoint, initial_context, None)
+            .await
+            .expect("seed checkpoint");
+
+        let model = Arc::new(CaptureHandoffInputs(Mutex::new(Vec::new())));
+        let mut agent = create_agent(runtime_config(
+            Arc::new(ModelRouter::new(
+                "main",
+                Arc::clone(&model) as Arc<dyn Model>,
+            )),
+            test_sandbox(workspace.path(), ApprovalPolicy::Ask),
+            Arc::clone(&checkpoints) as Arc<dyn CheckpointStore>,
+            test_middleware(vec![Arc::new(Compaction::new(1_000).unwrap())]),
+            "clear-tools",
+        ))
+        .await
+        .expect("create agent");
+
+        agent.sender().submit(user_op("continue")).unwrap();
+        loop {
+            match agent.next_event().await.unwrap().msg {
+                EventMsg::TurnComplete(_) => break,
+                EventMsg::TurnAborted(aborted) => panic!("turn aborted: {}", aborted.reason),
+                _ => {}
+            }
+        }
+
+        let serialized = {
+            let captured = model.0.lock().unwrap();
+            assert_eq!(captured.len(), 1);
+            serde_json::to_string(&captured[0]).unwrap()
+        };
+        assert!(
+            !serialized.contains("OLD_BULKY_NEEDLE"),
+            "stale bulky tool output must be cleared from compaction input"
+        );
+        assert!(
+            serialized.contains("Cleared earlier `read_file` tool output"),
+            "cleared placeholder should name the tool"
+        );
+        assert!(
+            serialized.contains("RECENT_KEEP_NEEDLE"),
+            "recent bulky tool output must stay verbatim for compaction"
+        );
+
+        let transcript = checkpoints
+            .transcript_page(
+                &"clear-tools".parse().expect("session ID"),
+                crate::backend::checkpoint::TranscriptPageRequest {
+                    before_sequence: None,
+                    max_batches: 50,
+                },
+            )
+            .await
+            .expect("load durable transcript");
+        let durable = serde_json::to_string(&transcript.batches).unwrap();
+        assert!(
+            durable.contains("OLD_BULKY_NEEDLE"),
+            "durable SQLite transcript must preserve cleared tool outputs verbatim"
+        );
+    })
+    .await
+    .expect("compaction tool clearing test finishes");
+}

@@ -405,9 +405,7 @@ impl TerminalGuard {
             alternate,
             mouse_capture: alternate,
         };
-        let initial_status = super::terminal_status::initial_sequences_for_cwd(
-            std::env::current_dir().ok().as_deref(),
-        );
+        let initial_status = super::terminal_status::initial_sequences();
         if alternate {
             execute!(
                 io::stdout(),

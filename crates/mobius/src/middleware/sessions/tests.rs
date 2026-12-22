@@ -97,9 +97,10 @@ async fn history_recovers_offloaded_tool_output_beyond_the_first_page() {
             .expect("excerpt")
             .contains("needle exact result")
     );
-    let target: MessageTarget = serde_json::from_value(hit["target"].clone()).expect("target");
+    assert_eq!(hit["target"], "1:3");
+    let target: HistoryTarget = serde_json::from_value(hit["target"].clone()).expect("target");
     assert_eq!(
-        target,
+        target.0,
         MessageTarget {
             checkpoint_sequence: 1,
             batch_item_count: std::num::NonZeroUsize::new(3).unwrap()
@@ -116,12 +117,13 @@ async fn history_recovers_offloaded_tool_output_beyond_the_first_page() {
                     session_id: None,
                     target: Some(target),
                     offset,
-                    max_chars: 4_000,
+                    max_chars: 12_000,
                 })
                 .await
                 .expect("read history"),
         )
         .expect("read page");
+        assert_eq!(page["target"], "1:3");
         restored.push_str(page["text"].as_str().expect("text"));
         let Some(next) = page["next_offset"].as_u64() else {
             break;
@@ -135,10 +137,10 @@ async fn history_recovers_offloaded_tool_output_beyond_the_first_page() {
                 page: None,
                 global: false,
                 session_id: None,
-                target: Some(MessageTarget {
+                target: Some(HistoryTarget(MessageTarget {
                     checkpoint_sequence: 1,
                     batch_item_count: std::num::NonZeroUsize::new(2).unwrap(),
-                }),
+                })),
                 offset: 0,
                 max_chars: 4_000,
             })
@@ -284,10 +286,10 @@ async fn history_requires_explicit_other_chat_scope_and_rejects_foreign_owner_re
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["session_id"], expected);
     }
-    let target = MessageTarget {
+    let target = HistoryTarget(MessageTarget {
         checkpoint_sequence: 1,
         batch_item_count: std::num::NonZeroUsize::MIN,
-    };
+    });
     assert!(
         history
             .read(ReadHistoryArgs {
@@ -461,4 +463,205 @@ fn manual_fork_keeps_context_workspace_and_metadata_but_clears_origin() {
             ..crate::protocol::SessionContext::default()
         }
     );
+}
+
+#[test]
+fn history_target_round_trips_scalar_coordinates_and_rejects_malformed_values() {
+    let parsed: HistoryTarget = serde_json::from_value(serde_json::json!("42:7")).expect("target");
+    assert_eq!(parsed.0.checkpoint_sequence, 42);
+    assert_eq!(parsed.0.batch_item_count.get(), 7);
+    assert_eq!(serde_json::to_value(parsed).expect("json"), "42:7");
+    for invalid in [
+        serde_json::json!(""),
+        serde_json::json!("42"),
+        serde_json::json!("42:0"),
+        serde_json::json!("42:1:2"),
+        serde_json::json!("-1:1"),
+        serde_json::json!("abc:1"),
+        serde_json::json!({"checkpoint_sequence": 42, "batch_item_count": 7}),
+    ] {
+        assert!(
+            serde_json::from_value::<HistoryTarget>(invalid.clone()).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_memory_defaults_to_4000_and_allows_up_to_16000_chars() {
+    let state = tempfile::tempdir().expect("state");
+    let history = history_store(&state.path().join("history.sqlite3"));
+    let body = "a".repeat(17_000);
+    save_history(
+        history.checkpoints.as_ref(),
+        "current",
+        "researcher",
+        vec![crate::backend::model::user_message(&body)],
+    )
+    .await;
+    let default_args: ReadHistoryArgs =
+        serde_json::from_value(serde_json::json!({"target": "1:1"})).expect("default args");
+    assert_eq!(default_args.max_chars, DEFAULT_HISTORY_READ_CHARS);
+    let page: Value =
+        serde_json::from_str(&history.read(default_args).await.expect("default read"))
+            .expect("json");
+    assert_eq!(
+        page["text"].as_str().expect("text").len(),
+        DEFAULT_HISTORY_READ_CHARS
+    );
+    assert_eq!(page["next_offset"], DEFAULT_HISTORY_READ_CHARS);
+
+    let large_args: ReadHistoryArgs =
+        serde_json::from_value(serde_json::json!({"target": "1:1", "max_chars": 16_000}))
+            .expect("large args");
+    let large_page: Value =
+        serde_json::from_str(&history.read(large_args).await.expect("large read")).expect("json");
+    assert_eq!(large_page["text"].as_str().expect("text").len(), 16_000);
+    assert_eq!(large_page["next_offset"], 16_000);
+
+    for bad_max in [0, MAX_HISTORY_READ_CHARS + 1] {
+        let error = history
+            .read(ReadHistoryArgs {
+                page: None,
+                global: false,
+                session_id: None,
+                target: Some("1:1".parse().expect("target")),
+                offset: 0,
+                max_chars: bad_max,
+            })
+            .await
+            .expect_err("out of bounds max_chars");
+        assert!(error.to_string().contains("1–16000"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn sessions_materializes_memory_tools_only_on_compaction_and_merges_tool_load() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let runtime = crate::middleware::tests::lifecycle_runtime(temporary.path());
+    let sessions = Arc::new(Sessions::new(std::num::NonZeroUsize::MIN, None, None));
+    let memory = Arc::new(crate::middleware::memory::Memory::new(
+        Arc::clone(&runtime.checkpoints),
+        temporary.path().join("memory"),
+    ));
+    let stack = crate::middleware::MiddlewareStack::new(vec![
+        Arc::new(crate::middleware::tools::Tools::new(Vec::new())),
+        Arc::<crate::middleware::memory::Memory>::clone(&memory),
+        Arc::<Sessions>::clone(&sessions),
+    ])
+    .expect("stack");
+    let catalog = stack.catalog(&runtime).expect("catalog");
+    let revision = catalog.revision().expect("revision");
+    let deferred_definitions = catalog.deferred_definitions();
+    let deferred = deferred_definitions
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    let mut input = Vec::new();
+    for source in [SessionStartSource::Startup, SessionStartSource::Resume] {
+        stack
+            .session_start(
+                &runtime,
+                &catalog,
+                &[],
+                source,
+                &mut input,
+                &mut Default::default(),
+            )
+            .await
+            .expect("non-compact start");
+        assert!(
+            crate::middleware::tools::loaded_tools(input.as_slice().into(), revision, &deferred)
+                .expect("loaded")
+                .is_empty(),
+            "startup and resume keep recovery tools deferred"
+        );
+    }
+
+    // Simulate a retained ToolLoad from before compaction alongside a compacted note.
+    let mut compacted = vec![
+        Arc::new(crate::backend::model::internal_user_message(
+            "handoff_notes",
+            "checkpoint",
+        )),
+        Arc::new(
+            crate::protocol::ToolLoad {
+                catalog_revision: revision.into(),
+                tools: vec!["patch_memory".into()],
+            }
+            .to_input(),
+        ),
+    ];
+    let started = stack
+        .session_start(
+            &runtime,
+            &catalog,
+            &[],
+            SessionStartSource::Compact,
+            &mut compacted,
+            &mut Default::default(),
+        )
+        .await
+        .expect("compact start");
+    assert!(started.input_changed);
+    let loads = compacted
+        .iter()
+        .filter_map(|item| crate::protocol::ToolLoad::from_input(item).expect("load"))
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len(), 1, "merged into the retained ToolLoad");
+    assert_eq!(
+        loads[0].tools,
+        ["patch_memory", "read_memory", "search_memory"]
+    );
+
+    // A second compaction with them already loaded is a no-op.
+    let before_len = compacted.len();
+    let repeat = stack
+        .session_start(
+            &runtime,
+            &catalog,
+            &[],
+            SessionStartSource::Compact,
+            &mut compacted,
+            &mut Default::default(),
+        )
+        .await
+        .expect("second compact start");
+    assert!(!repeat.input_changed);
+    assert_eq!(compacted.len(), before_len);
+
+    // Never mutate a ToolLoad paired directly with a tools_search result.
+    let mut after_search = vec![
+        Arc::new(crate::backend::model::tool_output(
+            "search-1",
+            &"ok".into(),
+            false,
+        )),
+        Arc::new(
+            crate::protocol::ToolLoad {
+                catalog_revision: revision.into(),
+                tools: vec!["patch_memory".into()],
+            }
+            .to_input(),
+        ),
+    ];
+    stack
+        .session_start(
+            &runtime,
+            &catalog,
+            &[],
+            SessionStartSource::Compact,
+            &mut after_search,
+            &mut Default::default(),
+        )
+        .await
+        .expect("compact after search");
+    let loads = after_search
+        .iter()
+        .filter_map(|item| crate::protocol::ToolLoad::from_input(item).expect("load"))
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0].tools, ["patch_memory"]);
+    assert_eq!(loads[1].tools, ["read_memory", "search_memory"]);
 }

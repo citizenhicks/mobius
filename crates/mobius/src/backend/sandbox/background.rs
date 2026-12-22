@@ -11,7 +11,7 @@ use crate::protocol::{
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -67,6 +67,7 @@ impl BackgroundCommandStatus {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct BackgroundCommandPoll {
     pub(crate) command_id: Option<String>,
     pub(crate) status: BackgroundCommandStatus,
@@ -75,6 +76,13 @@ pub(crate) struct BackgroundCommandPoll {
     pub(crate) stderr: String,
     pub(crate) truncated: bool,
     pub(crate) error: Option<String>,
+}
+
+pub(crate) struct BackgroundCommandSummary {
+    pub(crate) command_id: Arc<str>,
+    pub(crate) status: &'static str,
+    pub(crate) command: Arc<str>,
+    pub(crate) elapsed_ms: u64,
 }
 
 pub(super) struct BackgroundCommands {
@@ -92,9 +100,11 @@ impl Default for BackgroundCommands {
 struct Entry {
     owner: SessionId,
     started: std::time::Instant,
+    preview: Arc<str>,
     // Shared with the command task, which notifies only once the model holds the ID.
     state: Arc<AtomicU8>,
     output: Arc<Mutex<BufferedOutput>>,
+    updates: Arc<watch::Sender<u64>>,
     task: JoinHandle<Result<CommandOutput>>,
 }
 
@@ -196,6 +206,27 @@ impl BackgroundCommands {
             .any(|entry| &entry.owner == owner && !entry.task.is_finished()))
     }
 
+    pub(super) fn list(&self, owner: &SessionId) -> Result<Vec<BackgroundCommandSummary>> {
+        let entries = self.entries.lock().map_err(state_error)?;
+        Ok(entries
+            .iter()
+            .filter(|(_, entry)| {
+                &entry.owner == owner && entry.state.load(Ordering::Relaxed) & HELD != 0
+            })
+            .map(|(id, entry)| {
+                let state = entry.state.load(Ordering::Relaxed);
+                let running = !entry.task.is_finished() && state & (FINISHED | USER_STOP) == 0;
+                BackgroundCommandSummary {
+                    command_id: Arc::clone(id),
+                    status: if running { "running" } else { "finished" },
+                    command: Arc::clone(&entry.preview),
+                    elapsed_ms: u64::try_from(entry.started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                }
+            })
+            .collect())
+    }
+
     pub(super) fn start(
         &self,
         owner: &SessionId,
@@ -252,10 +283,16 @@ impl BackgroundCommands {
             }
         };
         let output = Arc::new(Mutex::new(BufferedOutput::default()));
+        let (updates_tx, _) = watch::channel(0_u64);
+        let updates = Arc::new(updates_tx);
         let streamed = Arc::clone(&output);
+        let output_updates = Arc::clone(&updates);
         let sink = CommandOutputSink::new(move |stream, bytes| {
             if let Ok(mut output) = streamed.lock() {
                 output.push(stream, bytes);
+            }
+            if !bytes.is_empty() {
+                output_updates.send_modify(|version| *version = version.wrapping_add(1));
             }
             observer.write(stream, bytes);
         });
@@ -263,6 +300,7 @@ impl BackgroundCommands {
         let state = Arc::new(AtomicU8::new(0));
         let task_state = Arc::clone(&state);
         let task_id = Arc::clone(&id);
+        let task_updates = Arc::clone(&updates);
         // The transcript retains the complete script. Cap the text carried in live lists.
         let prefix = crate::truncate_utf8(&command, 1024);
         let preview = if prefix.len() == command.len() {
@@ -270,15 +308,18 @@ impl BackgroundCommands {
         } else {
             format!("{prefix}…")
         };
+        let entry_preview: Arc<str> = Arc::from(preview.as_str());
         let activity = listener.as_ref().map(|listener| {
             let listener = Arc::clone(listener);
             let id = Arc::clone(&id);
             // Aborts and panics must dismiss the pill just like a normal exit.
             let state = Arc::clone(&state);
+            let guard_updates = Arc::clone(&updates);
             DropGuard::new(
                 None,
                 move |result: Option<(FrontendListItemState, String)>| {
                     let previous = state.fetch_or(FINISHED, Ordering::Relaxed);
+                    guard_updates.send_modify(|version| *version = version.wrapping_add(1));
                     if previous & (USER_STOP | HELD | FINISHED) == (USER_STOP | HELD) {
                         let text = super::text::DEFINITION
                             .background_command_stopped
@@ -312,6 +353,7 @@ impl BackgroundCommands {
                 .await;
             // One atomic handoff chooses either a final poll result or a later completion notice.
             let held = task_state.fetch_or(FINISHED, Ordering::Relaxed) & HELD != 0;
+            task_updates.send_modify(|version| *version = version.wrapping_add(1));
             if let Some(activity) = &mut activity {
                 let (status, detail) = command_outcome(&result);
                 if let Some(listener) = notice
@@ -331,8 +373,10 @@ impl BackgroundCommands {
             Entry {
                 owner: owner.share(),
                 started: std::time::Instant::now(),
+                preview: entry_preview,
                 state: Arc::clone(&state),
                 output,
+                updates,
                 task,
             },
         );
@@ -349,18 +393,59 @@ impl BackgroundCommands {
     }
 
     pub(super) async fn poll(&self, owner: &SessionId, id: &str) -> Result<BackgroundCommandPoll> {
-        let entry = {
-            let mut entries = self.entries.lock().map_err(state_error)?;
-            let entry = owned_entry(&entries, owner, id)?;
-            if !entry.task.is_finished()
-                && entry.state.load(Ordering::Relaxed) & USER_STOP == 0
-                && entry.state.fetch_or(HELD, Ordering::Relaxed) & FINISHED == 0
-            {
-                return poll_running(id, &entry.output);
+        self.poll_wait(owner, id, Duration::ZERO).await
+    }
+
+    pub(super) async fn poll_wait(
+        &self,
+        owner: &SessionId,
+        id: &str,
+        wait: Duration,
+    ) -> Result<BackgroundCommandPoll> {
+        enum PollStep {
+            Ready(Arc<Mutex<BufferedOutput>>),
+            Completed(Entry),
+            Wait(tokio::time::Instant, watch::Receiver<u64>),
+        }
+
+        let deadline = (!wait.is_zero()).then(|| tokio::time::Instant::now() + wait);
+        loop {
+            let step = {
+                let mut entries = self.entries.lock().map_err(state_error)?;
+                let entry = owned_entry(&entries, owner, id)?;
+                // Subscribe before checking state/output so concurrent output or exit cannot be missed.
+                let receiver = deadline.map(|_| entry.updates.subscribe());
+                let running = !entry.task.is_finished()
+                    && entry.state.load(Ordering::Relaxed) & USER_STOP == 0
+                    && entry.state.fetch_or(HELD, Ordering::Relaxed) & FINISHED == 0;
+                if running {
+                    let output = Arc::clone(&entry.output);
+                    drop(entries);
+                    let has_pending = output.lock().map_err(state_error)?.has_pending();
+                    if let (Some(end), Some(receiver)) = (
+                        deadline.filter(|end| !has_pending && tokio::time::Instant::now() < *end),
+                        receiver,
+                    ) {
+                        PollStep::Wait(end, receiver)
+                    } else {
+                        PollStep::Ready(output)
+                    }
+                } else {
+                    let entry = entries
+                        .remove(id)
+                        .ok_or_else(|| unknown(&entries, owner, id))?;
+                    drop(entries);
+                    PollStep::Completed(entry)
+                }
+            };
+            match step {
+                PollStep::Ready(output) => return poll_running(id, &output),
+                PollStep::Completed(entry) => return completed(entry).await,
+                PollStep::Wait(end, mut receiver) => {
+                    let _waited = tokio::time::timeout_at(end, receiver.changed()).await;
+                }
             }
-            entries.remove(id).ok_or_else(|| unknown(id))?
-        };
-        completed(entry).await
+        }
     }
 
     // The waiting tool still owns its result, including output produced before a user stop.
@@ -369,6 +454,9 @@ impl BackgroundCommands {
         let entry = owned_entry(&entries, owner, id)?;
         entry.state.fetch_or(USER_STOP, Ordering::Relaxed);
         entry.task.abort();
+        entry
+            .updates
+            .send_modify(|version| *version = version.wrapping_add(1));
         drop(entries);
         Ok(())
     }
@@ -377,7 +465,9 @@ impl BackgroundCommands {
         let entry = {
             let mut entries = self.entries.lock().map_err(state_error)?;
             owned_entry(&entries, owner, id)?;
-            entries.remove(id).ok_or_else(|| unknown(id))?
+            entries
+                .remove(id)
+                .ok_or_else(|| unknown(&entries, owner, id))?
         };
         entry.task.abort();
         completed(entry).await
@@ -420,6 +510,10 @@ impl Drop for BackgroundCommands {
 }
 
 impl BufferedOutput {
+    const fn has_pending(&self) -> bool {
+        !self.stdout.is_empty() || !self.stderr.is_empty() || self.truncated
+    }
+
     fn push(&mut self, stream: CommandStream, bytes: &[u8]) {
         self.saw_output |= !bytes.is_empty();
         let remaining = MAX_POLL_OUTPUT_BYTES
@@ -633,11 +727,27 @@ fn owned_entry<'a>(
     entries
         .get(id)
         .filter(|entry| &entry.owner == owner)
-        .ok_or_else(|| unknown(id))
+        .ok_or_else(|| unknown(entries, owner, id))
 }
 
-fn unknown(id: &str) -> Error {
-    Error::Unknown(format!("background command `{id}`"))
+fn unknown(entries: &BTreeMap<Arc<str>, Entry>, owner: &SessionId, id: &str) -> Error {
+    let active = entries
+        .iter()
+        .filter(|(_, entry)| {
+            &entry.owner == owner && entry.state.load(Ordering::Relaxed) & HELD != 0
+        })
+        .map(|(entry_id, _)| entry_id.as_ref())
+        .collect::<Vec<_>>();
+    if active.is_empty() {
+        Error::Unknown(format!(
+            "background command `{id}` (it may have already completed or been stopped; this chat has no active background commands)"
+        ))
+    } else {
+        Error::Unknown(format!(
+            "background command `{id}` (it may have already completed or been stopped; active commands for this chat: {})",
+            active.join(", ")
+        ))
+    }
 }
 
 fn state_error(error: impl std::fmt::Display) -> Error {

@@ -2,9 +2,11 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::io::BufReader;
 use std::io::Read as _;
 use std::io::Seek as _;
 use std::io::Write as _;
+use std::num::NonZeroUsize;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -15,6 +17,8 @@ use cap_std::fs::Permissions;
 
 use super::super::FileChangeFailure;
 use super::super::MAX_FILE_BYTES;
+use super::super::ReadFileContent;
+use super::super::TextLineRange;
 use crate::Error;
 use crate::Result;
 
@@ -72,6 +76,222 @@ pub(super) fn read_limited(
 ) -> Result<Vec<u8>> {
     let file = open_regular_file(root, relative, requested)?;
     crate::read_within(file, max_bytes as u64)?.ok_or_else(|| Error::Sandbox(limit_error.into()))
+}
+
+/// Opening bytes read to sniff image headers before deciding between text and image byte caps.
+const IMAGE_SNIFF_BYTES: usize = 512;
+
+/// Opens a regular file once, sniffs its opening bytes for image magic headers, and enforces
+/// `max_text_bytes` on non-images without ever reading up to `max_image_bytes` into memory.
+pub(super) fn read_file_content(
+    root: Dir,
+    relative: &Path,
+    requested: &str,
+    max_text_bytes: usize,
+    max_image_bytes: usize,
+) -> Result<ReadFileContent> {
+    let mut file = open_regular_file(root, relative, requested)?;
+    let mut header = [0_u8; IMAGE_SNIFF_BYTES];
+    let header_len = read_prefix(&mut file, &mut header)?;
+    let prefix = header.get(..header_len).unwrap_or_default();
+    let is_image = image::guess_format(prefix).is_ok();
+    let (limit, limit_error) = if is_image {
+        (max_image_bytes, "file exceeds binary read limit")
+    } else {
+        (
+            max_text_bytes,
+            "file exceeds read limit; pass offset and limit to read a line range",
+        )
+    };
+    if header_len > limit {
+        return Err(Error::Sandbox(limit_error.into()));
+    }
+    let remaining = limit - header_len;
+    let Some(mut rest) = crate::read_within(file, remaining as u64)? else {
+        return Err(Error::Sandbox(limit_error.into()));
+    };
+    let mut bytes = Vec::with_capacity(header_len.saturating_add(rest.len()));
+    bytes.extend_from_slice(prefix);
+    bytes.append(&mut rest);
+    if is_image {
+        return Ok(ReadFileContent::Image(bytes));
+    }
+    String::from_utf8(bytes)
+        .map(ReadFileContent::Text)
+        .map_err(|error| Error::Sandbox(format!("{requested} is not valid UTF-8: {error}")))
+}
+
+fn read_prefix(reader: &mut impl io::Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let Some(slice) = buffer.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(slice) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
+/// Streams a 1-based line slice from a regular file with O(1) memory while skipping lines
+/// before `offset` and O(slice) memory for the returned text.
+pub(super) fn read_text_lines(
+    root: Dir,
+    relative: &Path,
+    requested: &str,
+    offset: NonZeroUsize,
+    limit: Option<NonZeroUsize>,
+    max_bytes: usize,
+) -> Result<TextLineRange> {
+    let file = open_regular_file(root, relative, requested)?;
+    slice_text_lines(BufReader::new(file), requested, offset, limit, max_bytes)
+}
+
+pub(in super::super) fn slice_text_lines(
+    mut reader: impl io::BufRead,
+    requested: &str,
+    offset: NonZeroUsize,
+    limit: Option<NonZeroUsize>,
+    max_bytes: usize,
+) -> Result<TextLineRange> {
+    let start_line = offset.get();
+    let head = reader.fill_buf()?;
+    if head.is_empty() {
+        if start_line == 1 {
+            return Ok(TextLineRange {
+                text: String::new(),
+                start_line: 0,
+                end_line: 0,
+                has_more: false,
+                truncated_by_bytes: false,
+            });
+        }
+        return Err(Error::Tool(format!(
+            "{requested} is empty; offset {start_line} is past end of file"
+        )));
+    }
+    if image::guess_format(head).is_ok() {
+        return Err(Error::Tool(
+            "offset and limit apply only to UTF-8 text files, not images".into(),
+        ));
+    }
+
+    // Skip lines 1..(start_line) without buffering line contents in memory.
+    let mut skipped_lines = 0_usize;
+    while skipped_lines < start_line - 1 {
+        let saw_bytes = skip_line(&mut reader)?;
+        if !saw_bytes {
+            return Err(Error::Tool(format!(
+                "{requested} has only {skipped_lines} line(s); offset {start_line} is past end of file"
+            )));
+        }
+        skipped_lines += 1;
+    }
+
+    let mut text = String::new();
+    let mut line_buf = Vec::with_capacity(256);
+    let mut lines_read = 0_usize;
+    let mut truncated_by_bytes = false;
+    loop {
+        if limit.is_some_and(|max| lines_read >= max.get()) {
+            break;
+        }
+        let remaining = max_bytes.saturating_sub(text.len());
+        match read_bounded_line(&mut reader, &mut line_buf, remaining)? {
+            LineRead::Eof => break,
+            LineRead::TooLong => {
+                if lines_read == 0 {
+                    return Err(Error::Sandbox(format!(
+                        "{requested} line {start_line} exceeds read limit ({max_bytes} bytes)"
+                    )));
+                }
+                truncated_by_bytes = true;
+                break;
+            }
+            LineRead::Line => {
+                let line = std::str::from_utf8(&line_buf).map_err(|error| {
+                    Error::Sandbox(format!("{requested} is not valid UTF-8: {error}"))
+                })?;
+                text.push_str(line);
+                lines_read += 1;
+            }
+        }
+    }
+
+    if lines_read == 0 {
+        return Err(Error::Tool(format!(
+            "{requested} has only {skipped_lines} line(s); offset {start_line} is past end of file"
+        )));
+    }
+    let has_more = truncated_by_bytes || !reader.fill_buf()?.is_empty();
+    Ok(TextLineRange {
+        text,
+        start_line,
+        end_line: start_line + lines_read - 1,
+        has_more,
+        truncated_by_bytes,
+    })
+}
+
+/// Consumes one line (through the next `\n` or EOF) directly from the reader buffer.
+/// Returns `false` only when the reader is already at EOF.
+fn skip_line(reader: &mut impl io::BufRead) -> io::Result<bool> {
+    let mut saw_any = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(saw_any);
+        }
+        saw_any = true;
+        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(true);
+        }
+        let len = available.len();
+        reader.consume(len);
+    }
+}
+
+enum LineRead {
+    Eof,
+    Line,
+    TooLong,
+}
+
+/// Reads one line into `buffer` if it fits in `max_bytes`; leaves unread bytes when returning
+/// `TooLong` without allocating past `max_bytes`.
+fn read_bounded_line(
+    reader: &mut impl io::BufRead,
+    buffer: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<LineRead> {
+    buffer.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if buffer.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line
+            });
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let chunk_len = newline.map_or(available.len(), |pos| pos + 1);
+        if buffer.len().saturating_add(chunk_len) > max_bytes {
+            return Ok(LineRead::TooLong);
+        }
+        if let Some(chunk) = available.get(..chunk_len) {
+            buffer.extend_from_slice(chunk);
+        }
+        reader.consume(chunk_len);
+        if newline.is_some() {
+            return Ok(LineRead::Line);
+        }
+    }
 }
 
 pub(super) fn read_file_range(

@@ -582,3 +582,104 @@ async fn apply_patch_bounds_the_contents_it_prepares() {
     assert!(error.contains("smaller patches"), "{error}");
     assert_eq!(snapshot(workspace.path()).len(), 18, "nothing was deleted");
 }
+
+#[tokio::test]
+async fn apply_patch_coalesces_repeated_updates_and_rejects_conflicting_moves() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(
+        workspace.path().join("lib.rs"),
+        "alpha\nbeta\ngamma\ndelta\n",
+    )
+    .expect("file");
+    let sandbox = test_sandbox_at(workspace.path());
+
+    // Repeated Update File hunks (including out-of-order, @@ context, and ./ prefix) coalesce cleanly.
+    let patch = envelope(
+        "*** Update File: lib.rs\n@@\n-gamma\n+GAMMA\n\
+         *** Update File: ./lib.rs\n@@\n-alpha\n+ALPHA\n",
+    );
+    apply(Arc::clone(&sandbox), &patch)
+        .await
+        .expect("coalesced updates");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("lib.rs")).expect("updated"),
+        "ALPHA\nbeta\nGAMMA\ndelta\n"
+    );
+
+    // Out-of-order @@ context chunks also match when the earlier anchor is unique.
+    std::fs::write(
+        workspace.path().join("ctx.rs"),
+        "fn first() {\n    old_one();\n}\n\nfn second() {\n    old_two();\n}\n",
+    )
+    .expect("ctx file");
+    let ctx_patch = envelope(
+        "*** Update File: ctx.rs\n@@ fn second() {\n-    old_two();\n+    new_two();\n\
+         @@ fn first() {\n-    old_one();\n+    new_one();\n",
+    );
+    apply(Arc::clone(&sandbox), &ctx_patch)
+        .await
+        .expect("out-of-order context chunks");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("ctx.rs")).expect("ctx updated"),
+        "fn first() {\n    new_one();\n}\n\nfn second() {\n    new_two();\n}\n"
+    );
+
+    // Conflicting Move to destinations on the same source file are still rejected.
+    let conflict = envelope(
+        "*** Update File: lib.rs\n*** Move to: one.rs\n@@\n-ALPHA\n+a\n\
+         *** Update File: lib.rs\n*** Move to: two.rs\n@@\n-GAMMA\n+g\n",
+    );
+    let error = apply(Arc::clone(&sandbox), &conflict)
+        .await
+        .expect_err("conflicting moves")
+        .to_string();
+    assert!(error.contains("more than one destination"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("lib.rs")).expect("unchanged"),
+        "ALPHA\nbeta\nGAMMA\ndelta\n"
+    );
+
+    // Non-update conflicts (Delete + Update) are still rejected before any writes.
+    let delete_and_update =
+        envelope("*** Delete File: lib.rs\n*** Update File: lib.rs\n@@\n-ALPHA\n+a\n");
+    assert!(apply(sandbox, &delete_and_update).await.is_err());
+}
+
+#[tokio::test]
+async fn apply_patch_unwraps_markdown_code_fence_and_rejects_ambiguous_out_of_order_chunks() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(
+        workspace.path().join("dup.txt"),
+        "repeat\none\nrepeat\ntwo\nend\n",
+    )
+    .expect("file");
+    let sandbox = test_sandbox_at(workspace.path());
+
+    let fenced =
+        "```diff\n*** Begin Patch\n*** Update File: dup.txt\n@@\n-end\n+END\n*** End Patch\n```";
+    apply(Arc::clone(&sandbox), fenced)
+        .await
+        .expect("fenced patch");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("dup.txt")).expect("patched"),
+        "repeat\none\nrepeat\ntwo\nEND\n"
+    );
+
+    // Out-of-order chunk matching an ambiguous earlier line is refused rather than guessing.
+    let ambiguous = envelope("*** Update File: dup.txt\n@@\n-END\n+DONE\n@@\n-repeat\n+CHANGED\n");
+    let error = apply(Arc::clone(&sandbox), &ambiguous)
+        .await
+        .expect_err("ambiguous out-of-order chunk")
+        .to_string();
+    assert!(error.contains("change 2 of 2 did not match"), "{error}");
+    assert!(error.contains("Multiple earlier matches"), "{error}");
+
+    // A genuine mismatch includes the surrounding actual lines so the caller can self-correct.
+    let mismatch = envelope("*** Update File: dup.txt\n@@\n repeat\n-wrong_line\n+fixed\n");
+    let error = apply(sandbox, &mismatch)
+        .await
+        .expect_err("mismatched chunk")
+        .to_string();
+    assert!(error.contains("Actual lines"), "{error}");
+    assert!(error.contains("2: one"), "{error}");
+}

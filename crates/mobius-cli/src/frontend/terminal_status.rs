@@ -2,7 +2,6 @@
 //! (`OSC 9;4`) reporting for `mobius-cli`.
 
 use std::io::{self, Write};
-use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -96,8 +95,8 @@ impl OwnedTabStatus {
 /// without allocating on unchanged frames.
 #[derive(Debug, Default)]
 pub(super) struct TerminalStatusReporter {
-    last_cwd: String,
-    last_folder: Option<String>,
+    last_raw_title: String,
+    last_title: Option<String>,
     last_icon: &'static str,
     last_status: Option<OwnedTabStatus>,
     initialized: bool,
@@ -109,42 +108,42 @@ impl TerminalStatusReporter {
         &mut self,
         writer: &mut W,
         status: TabStatus<'_>,
-        cwd: &str,
+        title: &str,
         working_moon: &'static str,
     ) -> io::Result<()> {
         let icon = status_icon(status, working_moon);
-        let cwd_changed = !self.initialized || self.last_cwd != cwd;
+        let raw_title_changed = !self.initialized || self.last_raw_title != title;
         let status_changed = self
             .last_status
             .as_ref()
             .is_none_or(|previous| !previous.matches(status));
         let icon_changed = !self.initialized || self.last_icon != icon;
 
-        if !cwd_changed && !status_changed && !icon_changed {
+        if !raw_title_changed && !status_changed && !icon_changed {
             return Ok(());
         }
 
-        let folder_changed = if cwd_changed {
-            self.last_cwd.clear();
-            self.last_cwd.push_str(cwd);
-            let next_folder = workspace_folder(cwd);
-            let changed = self.last_folder != next_folder;
-            self.last_folder = next_folder;
+        let title_changed = if raw_title_changed {
+            self.last_raw_title.clear();
+            self.last_raw_title.push_str(title);
+            let next_title = sanitize_tab_title(title);
+            let changed = self.last_title != next_title;
+            self.last_title = next_title;
             changed
         } else {
             false
         };
 
-        let title_written = if !self.initialized || icon_changed || folder_changed {
-            write_osc_0_title(writer, icon, self.last_folder.as_deref())?;
+        let osc_0_written = if !self.initialized || icon_changed || title_changed {
+            write_osc_0_title(writer, icon, self.last_title.as_deref())?;
             self.last_icon = icon;
             true
         } else {
             false
         };
 
-        let status_written = if status_changed || folder_changed {
-            write_osc_7501_status(writer, status, self.last_folder.as_deref())?;
+        let status_written = if status_changed || title_changed {
+            write_osc_7501_status(writer, status, self.last_title.as_deref())?;
             writer.write_all(osc_9_4_progress(status).as_bytes())?;
             self.last_status = Some(OwnedTabStatus::from_borrowed(status));
             true
@@ -153,7 +152,7 @@ impl TerminalStatusReporter {
         };
 
         self.initialized = true;
-        if title_written || status_written {
+        if osc_0_written || status_written {
             writer.flush()?;
         }
         Ok(())
@@ -164,30 +163,24 @@ impl TerminalStatusReporter {
         &mut self,
         writer: &mut W,
         status: TabStatus<'_>,
-        cwd: &str,
+        title: &str,
     ) -> io::Result<()> {
         let moon = motion::tab_moon(matches!(status, TabStatus::Working));
-        self.sync_to(writer, status, cwd, moon)
+        self.sync_to(writer, status, title, moon)
     }
 }
 
-/// Extracts the display workspace folder name from `cwd`, ignoring sentinel placeholder labels.
-pub(super) fn workspace_folder(cwd: &str) -> Option<String> {
-    let trimmed = cwd.trim();
-    if trimmed.is_empty() || matches!(trimmed, "Auto workspace" | "Bot conversation") {
-        return None;
+/// Sanitizes a session title onto one clean line for `OSC 0` and `OSC 7501`.
+pub(super) fn sanitize_tab_title(title: &str) -> Option<String> {
+    let sanitized = terminal_line(title);
+    let mut out = String::with_capacity(sanitized.len());
+    for word in sanitized.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
     }
-    if trimmed == "~" {
-        return Some("~".to_owned());
-    }
-    let path = Path::new(trimmed);
-    let raw = path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .or_else(|| (trimmed == "/").then_some(std::borrow::Cow::Borrowed("/")));
-    let sanitized = terminal_line(raw?.as_ref());
-    let cleaned = sanitized.trim();
-    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+    (!out.is_empty()).then_some(out)
 }
 
 pub(super) const fn status_icon(status: TabStatus<'_>, working_moon: &'static str) -> &'static str {
@@ -199,11 +192,9 @@ pub(super) const fn status_icon(status: TabStatus<'_>, working_moon: &'static st
     }
 }
 
-fn write_osc_0_title<W: Write>(writer: &mut W, icon: &str, folder: Option<&str>) -> io::Result<()> {
-    match folder {
-        Some(folder) if !folder.is_empty() => {
-            write!(writer, "\x1b]0;{icon} {APP_TITLE} • {folder}\x07")
-        }
+fn write_osc_0_title<W: Write>(writer: &mut W, icon: &str, title: Option<&str>) -> io::Result<()> {
+    match title {
+        Some(title) if !title.is_empty() => write!(writer, "\x1b]0;{icon} {title}\x07"),
         _ => write!(writer, "\x1b]0;{icon} {APP_TITLE}\x07"),
     }
 }
@@ -211,7 +202,7 @@ fn write_osc_0_title<W: Write>(writer: &mut W, icon: &str, folder: Option<&str>)
 fn write_osc_7501_status<W: Write>(
     writer: &mut W,
     status: TabStatus<'_>,
-    folder: Option<&str>,
+    title: Option<&str>,
 ) -> io::Result<()> {
     writer.write_all(b"\x1b]7501;state=")?;
     match status {
@@ -224,9 +215,9 @@ fn write_osc_7501_status<W: Write>(
         TabStatus::Interrupted => writer.write_all(b"error")?,
     }
     write!(writer, ":app={APP_ID}")?;
-    if let Some(folder) = folder {
+    if let Some(title) = title {
         let mut wrote_key = false;
-        for ch in terminal_line(folder)
+        for ch in terminal_line(title)
             .trim()
             .chars()
             .filter(|ch| !matches!(ch, ':' | ';' | '='))
@@ -258,16 +249,11 @@ pub(super) const fn osc_9_4_progress(status: TabStatus<'_>) -> &'static str {
     }
 }
 
-/// Emits the initial idle tab title for the current working directory.
-pub(super) fn initial_sequences_for_cwd(cwd: Option<&Path>) -> String {
-    let folder = cwd.and_then(|path| workspace_folder(&path.display().to_string()));
+/// Emits the initial idle tab status before a chat session has been mounted.
+pub(super) fn initial_sequences() -> String {
     let mut out = Vec::with_capacity(96);
-    drop(write_osc_0_title(&mut out, LOGO_LINE, folder.as_deref()));
-    drop(write_osc_7501_status(
-        &mut out,
-        TabStatus::Idle,
-        folder.as_deref(),
-    ));
+    drop(write_osc_0_title(&mut out, LOGO_LINE, None));
+    drop(write_osc_7501_status(&mut out, TabStatus::Idle, None));
     drop(out.write_all(osc_9_4_progress(TabStatus::Idle).as_bytes()));
     String::from_utf8(out).unwrap_or_default()
 }
@@ -276,9 +262,9 @@ pub(super) fn initial_sequences_for_cwd(cwd: Option<&Path>) -> String {
 mod tests {
     use super::*;
 
-    fn rendered_title(status: TabStatus<'_>, folder: Option<&str>, moon: &'static str) -> String {
+    fn rendered_title(status: TabStatus<'_>, title: Option<&str>, moon: &'static str) -> String {
         let mut out = Vec::new();
-        write_osc_0_title(&mut out, status_icon(status, moon), folder).expect("osc 0");
+        write_osc_0_title(&mut out, status_icon(status, moon), title).expect("osc 0");
         let seq = String::from_utf8(out).expect("utf8");
         seq.strip_prefix("\x1b]0;")
             .and_then(|value| value.strip_suffix('\x07'))
@@ -287,35 +273,18 @@ mod tests {
     }
 
     #[test]
-    fn workspace_folder_extracts_basename_and_skips_placeholders() {
+    fn formats_session_title_only_with_moon_status_prefix() {
         assert_eq!(
-            workspace_folder("/Users/citizenhicks/Documents"),
-            Some("Documents".into())
+            rendered_title(TabStatus::Idle, Some("Auth Token Refresh"), "⢾⡷"),
+            "⢕⡷ Auth Token Refresh"
         );
         assert_eq!(
-            workspace_folder("/Users/citizenhicks/Documents/mobius/"),
-            Some("mobius".into())
-        );
-        assert_eq!(workspace_folder("/"), Some("/".into()));
-        assert_eq!(workspace_folder("~"), Some("~".into()));
-        assert_eq!(workspace_folder(""), None);
-        assert_eq!(workspace_folder("Auto workspace"), None);
-        assert_eq!(workspace_folder("Bot conversation"), None);
-    }
-
-    #[test]
-    fn concept_1_formats_titles_for_every_status() {
-        assert_eq!(
-            rendered_title(TabStatus::Idle, Some("Documents"), "⢾⡷"),
-            "⢕⡷ möbius • Documents"
+            rendered_title(TabStatus::Done, Some("Auth Token Refresh"), "⢾⡷"),
+            "⢕⡷ Auth Token Refresh"
         );
         assert_eq!(
-            rendered_title(TabStatus::Done, Some("Documents"), "⢾⡷"),
-            "⢕⡷ möbius • Documents"
-        );
-        assert_eq!(
-            rendered_title(TabStatus::Working, Some("Documents"), "⢾⡷"),
-            "⢾⡷ möbius • Documents"
+            rendered_title(TabStatus::Working, Some("Auth Token Refresh"), "⢾⡷"),
+            "⢾⡷ Auth Token Refresh"
         );
         assert_eq!(
             rendered_title(
@@ -323,59 +292,69 @@ mod tests {
                     kind: AttentionKind::Permission,
                     message: "bash",
                 },
-                Some("Documents"),
+                Some("Auth Token Refresh"),
                 "⢾⡷",
             ),
-            "⢕⡷! möbius • Documents"
+            "⢕⡷! Auth Token Refresh"
         );
         assert_eq!(
-            rendered_title(TabStatus::Interrupted, Some("Documents"), "⢾⡷"),
-            "⢕⡷× möbius • Documents"
+            rendered_title(TabStatus::Interrupted, Some("Auth Token Refresh"), "⢾⡷"),
+            "⢕⡷× Auth Token Refresh"
+        );
+        assert_eq!(
+            rendered_title(TabStatus::Idle, Some("New chat"), "⢾⡷"),
+            "⢕⡷ New chat"
         );
         assert_eq!(rendered_title(TabStatus::Idle, None, "⢾⡷"), "⢕⡷ möbius");
     }
 
     #[test]
-    fn reporter_deduplicates_status_and_only_reemits_osc_0_on_moon_frame_change() {
+    fn initial_sequences_emit_clean_fallback_without_folder() {
+        let initial = initial_sequences();
+        assert!(initial.contains("\x1b]0;⢕⡷ möbius\x07"));
+        assert!(initial.contains("\x1b]7501;state=idle:app=mobius\x1b\\"));
+        assert!(initial.contains("\x1b]9;4;0;0\x07"));
+        assert!(!initial.contains("•"));
+    }
+
+    #[test]
+    fn reporter_deduplicates_status_and_updates_when_session_title_changes() {
         let mut reporter = TerminalStatusReporter::default();
         let mut out = Vec::new();
         reporter
-            .sync_to(
-                &mut out,
-                TabStatus::Working,
-                "/Users/example/Documents",
-                "⢾⡷",
-            )
+            .sync_to(&mut out, TabStatus::Working, "Fix login timeout…", "⢾⡷")
             .expect("initial working sync");
         let first = String::from_utf8(out).expect("utf8");
-        assert!(first.contains("\x1b]0;⢾⡷ möbius • Documents\x07"));
-        assert!(first.contains("\x1b]7501;state=working:app=mobius:title=Documents\x1b\\"));
+        assert!(first.contains("\x1b]0;⢾⡷ Fix login timeout…\x07"));
+        assert!(
+            first.contains("\x1b]7501;state=working:app=mobius:title=Fix login timeout…\x1b\\")
+        );
         assert!(first.contains("\x1b]9;4;3;0\x07"));
 
-        // Same frame and status emits nothing.
+        // Same frame, status, and title emits nothing.
         let mut out = Vec::new();
         reporter
-            .sync_to(
-                &mut out,
-                TabStatus::Working,
-                "/Users/example/Documents",
-                "⢾⡷",
-            )
+            .sync_to(&mut out, TabStatus::Working, "Fix login timeout…", "⢾⡷")
             .expect("repeat sync");
         assert!(out.is_empty());
 
         // Advancing moon phase emits ONLY OSC 0, not duplicate OSC 7501 / 9;4.
         let mut out = Vec::new();
         reporter
-            .sync_to(
-                &mut out,
-                TabStatus::Working,
-                "/Users/example/Documents",
-                "⠀⡷",
-            )
+            .sync_to(&mut out, TabStatus::Working, "Fix login timeout…", "⠀⡷")
             .expect("moon step");
         let step = String::from_utf8(out).expect("utf8");
-        assert_eq!(step, "\x1b]0;⠀⡷ möbius • Documents\x07");
+        assert_eq!(step, "\x1b]0;⠀⡷ Fix login timeout…\x07");
+
+        // Replacing the preview with an Apple Intelligence session title updates OSC 0 and 7501.
+        let mut out = Vec::new();
+        reporter
+            .sync_to(&mut out, TabStatus::Done, "Login Timeout Fix", "⠀⡷")
+            .expect("rename sync");
+        let renamed = String::from_utf8(out).expect("utf8");
+        assert!(renamed.contains("\x1b]0;⢕⡷ Login Timeout Fix\x07"));
+        assert!(renamed.contains("\x1b]7501;state=done:app=mobius:title=Login Timeout Fix\x1b\\"));
+        assert!(renamed.contains("\x1b]9;4;0;0\x07"));
 
         // Attention state emits blocked OSC 7501 with base64 msg and paused OSC 9;4.
         let mut out = Vec::new();
@@ -386,14 +365,14 @@ mod tests {
                     kind: AttentionKind::Permission,
                     message: "Allow cargo test",
                 },
-                "/Users/example/Documents",
+                "Login Timeout Fix",
                 "⠀⡷",
             )
             .expect("attention sync");
         let blocked = String::from_utf8(out).expect("utf8");
-        assert!(blocked.contains("\x1b]0;⢕⡷! möbius • Documents\x07"));
+        assert!(blocked.contains("\x1b]0;⢕⡷! Login Timeout Fix\x07"));
         assert!(blocked.contains(&format!(
-            "\x1b]7501;state=blocked:kind=permission:app=mobius:title=Documents:msg={}\x1b\\",
+            "\x1b]7501;state=blocked:kind=permission:app=mobius:title=Login Timeout Fix:msg={}\x1b\\",
             STANDARD.encode("Allow cargo test")
         )));
         assert!(blocked.contains("\x1b]9;4;4;0\x07"));
@@ -401,10 +380,11 @@ mod tests {
 
     #[test]
     fn osc_sanitization_strips_escape_and_delimiter_injection() {
-        let folder = workspace_folder("/tmp/mobius \x1b]52;c;evil\x07");
-        let title = rendered_title(TabStatus::Idle, folder.as_deref(), "⢾⡷");
-        assert!(!title.contains('\x1b'));
-        assert!(!title.contains('\x07'));
+        let title = sanitize_tab_title("  mobius \x1b]52;c;evil\x07\nname  ");
+        let rendered = rendered_title(TabStatus::Idle, title.as_deref(), "⢾⡷");
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('\x07'));
+        assert!(!rendered.contains('\n'));
 
         let mut out = Vec::new();
         write_osc_7501_status(&mut out, TabStatus::Working, Some("a:b;c=d")).expect("osc 7501");

@@ -518,6 +518,7 @@ pub enum SessionStartSource {
 pub struct SessionStartContext<'a> {
     /// The runtime.
     pub runtime: &'a RuntimeContext,
+    pub(crate) tools: &'a Catalog,
     pub(crate) delivery_once: DeliveryOnce<'a>,
     pub(crate) source: SessionStartSource,
     pub(crate) queued_messages: QueuedMessageSnapshot<'a>,
@@ -552,6 +553,50 @@ impl SessionStartContext<'_> {
     pub fn push_input(&mut self, item: Value) {
         self.input.push(Arc::new(item));
         self.input_changed = true;
+    }
+
+    /// Materializes registered deferred tools into context for subsequent model steps.
+    ///
+    /// Returns `true` when at least one tool was newly materialized. Tools that are not
+    /// registered as deferred or are already loaded for the active catalog revision are ignored.
+    /// # Errors
+    ///
+    /// Returns an error if existing tool-load metadata in context is malformed.
+    pub fn materialize_tools(&mut self, names: &[&str]) -> Result<bool> {
+        let Ok(revision) = self.tools.revision() else {
+            return Ok(false);
+        };
+        let deferred_definitions = self.tools.deferred_definitions();
+        let deferred = deferred_definitions
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<BTreeSet<_>>();
+        let loaded = super::tools::loaded_tools(self.input.as_slice().into(), revision, &deferred)?;
+        let missing = names
+            .iter()
+            .copied()
+            .filter(|name| deferred.contains(name) && !loaded.contains(*name))
+            .collect::<BTreeSet<_>>();
+        if missing.is_empty() {
+            return Ok(false);
+        }
+        if let Some((index, mut existing)) =
+            find_standalone_tool_load(self.input.as_slice(), revision)?
+            && let Some(slot) = self.input.get_mut(index)
+        {
+            let mut combined = existing.tools.into_iter().collect::<BTreeSet<_>>();
+            combined.extend(missing.into_iter().map(str::to_owned));
+            existing.tools = combined.into_iter().collect();
+            *slot = Arc::new(existing.to_input());
+            self.input_changed = true;
+            return Ok(true);
+        }
+        let load = crate::protocol::ToolLoad {
+            catalog_revision: revision.into(),
+            tools: missing.into_iter().map(str::to_owned).collect(),
+        };
+        self.push_input(load.to_input());
+        Ok(true)
     }
 
     /// Stops the active turn after session-start processing completes.
@@ -952,6 +997,7 @@ impl ModelContext<'_> {
         let start = hooks
             .session_start(
                 self.runtime,
+                self.tools,
                 &self.queued_messages,
                 SessionStartSource::Compact,
                 self.durable_input.make_mut(),
@@ -1204,6 +1250,30 @@ impl StopContext<'_> {
         }
         Ok(())
     }
+}
+
+fn find_standalone_tool_load(
+    input: &[Arc<Value>],
+    catalog_revision: &str,
+) -> Result<Option<(usize, crate::protocol::ToolLoad)>> {
+    for (index, item) in input.iter().enumerate().rev() {
+        let previous_is_tool_output = index
+            .checked_sub(1)
+            .and_then(|previous| input.get(previous))
+            .and_then(|previous| previous.get("type"))
+            .and_then(Value::as_str)
+            == Some("function_call_output");
+        if previous_is_tool_output {
+            continue;
+        }
+        let Some(load) = crate::protocol::ToolLoad::from_input(item)? else {
+            continue;
+        };
+        if load.catalog_revision == catalog_revision {
+            return Ok(Some((index, load)));
+        }
+    }
+    Ok(None)
 }
 
 fn hook_message(name: &str, value: impl Into<String>) -> Result<String> {

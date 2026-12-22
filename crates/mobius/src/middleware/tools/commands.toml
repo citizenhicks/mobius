@@ -1,6 +1,8 @@
 # Tool schemas, presentation, and defaults owned by commands.
 default_timeout_ms = 12000
 max_timeout_ms = 600000
+default_poll_wait_ms = 5000
+max_poll_wait_ms = 30000
 
 [bash]
 title = "Bash"
@@ -36,17 +38,23 @@ detail = "action"
 
 [manage_command.tool]
 name = "manage_command"
-description = "Manage a running command returned by bash. Poll reads new output, or the final result once its completion notice arrives; stop cancels the command. Completion or stopping consumes the command ID."
+description = "Manage background commands returned by bash. Poll waits up to wait_ms (default 5000, max 30000) for new output or completion instead of rapid empty polls; stop cancels the command; list shows active background commands for this chat without a command_id. Completion or stopping consumes the command ID."
 
 [manage_command.tool.parameters]
 type = "object"
-required = ["command_id", "action"]
+required = ["action"]
 additionalProperties = false
 
 [manage_command.tool.parameters.properties.command_id]
 type = "string"
 format = "uuid"
+description = "Background command ID returned by bash; required for poll and stop, omitted for list."
 
 [manage_command.tool.parameters.properties.action]
 type = "string"
-enum = ["poll", "stop"]
+enum = ["poll", "stop", "list"]
+
+[manage_command.tool.parameters.properties.wait_ms]
+type = "integer"
+minimum = 0
+description = "Milliseconds for poll to wait for new output or exit before returning (0–30000, default 5000). Pass 0 for an immediate non-blocking poll."
