@@ -26,13 +26,28 @@ function clipped(value, limit) {
 let content = [], textBytes = 0, imageCount = 0, active = false, connection, page;
 let nativePending, nativeTask, desktopUsed = false;
 // Actions that can change what is on screen; reading the screen does not.
-const ACTING = new Set(['open_app','activate','press','set_value','click','move','drag','scroll','type_text','press_key','type_window_text','press_window_key']);
+const ACTING = new Set(['open_app','activate','press','set_value','click','move','drag','scroll','type_text','press_key','type_window_text','press_window_key','click_element','fill','set_toggle']);
 let desktopNeedsObservation = false, pageUsed = false, gated = false;
 function writeFrame(payload, flags = 0) {
   const header = Buffer.alloc(4);
   header.writeUInt32BE((payload.length | flags) >>> 0);
   process.stdout.write(header);
   process.stdout.write(payload);
+}
+function emitImageBuffer(bytes, detail = 'auto') {
+  if (!active) throw new Error('emitImage requires an active evaluation');
+  if (!['auto','low','high'].includes(detail) || imageCount >= 16) throw new Error('invalid detail or capture limit exceeded');
+  if (bytes.length === 0 || bytes.length > 50 * 1024 * 1024) throw new Error('image capture exceeds size limit');
+  const destination = path.join(os.tmpdir(), 'observation-' + crypto.randomUUID());
+  fs.writeFileSync(destination, bytes, {flag:'wx'});
+  content.push({type:'image', path:destination, detail});
+  imageCount += 1;
+}
+function emitStoredImage(fileId, detail = 'auto') {
+  if (!active) throw new Error('emitImage requires an active evaluation');
+  if (!['auto','low','high'].includes(detail) || imageCount >= 16) throw new Error('invalid detail or capture limit exceeded');
+  content.push({type:'stored_image', file_id:fileId, detail});
+  imageCount += 1;
 }
 function nativeCall(action, args = {}) {
   if (!active) throw new Error('Desktop actions require an active evaluation');
@@ -41,14 +56,25 @@ function nativeCall(action, args = {}) {
   if (ACTING.has(action)) desktopNeedsObservation = true;
   nativeTask = hostCall({...args, action}).then(result => {
     if (action === 'screenshot' || action === 'screenshot_window' || action === 'zoom') {
+      if (result?.unchanged === true) {
+        text('Desktop screenshot unchanged since previous observation: ' + JSON.stringify(result));
+        if (action !== 'zoom') desktopNeedsObservation = false;
+        return result;
+      }
+      if (typeof result?.fileId === 'string') {
+        const fileId = result.fileId;
+        delete result.fileId;
+        text((action === 'zoom' ? 'Desktop zoom: ' : 'Desktop screenshot: ') + JSON.stringify(result));
+        emitStoredImage(fileId);
+        if (action !== 'zoom') desktopNeedsObservation = false;
+        return result;
+      }
       if (typeof result?.png !== 'string') throw new Error('Desktop screenshot is missing');
       const bytes = Buffer.from(result.png, 'base64');
       if (bytes.length === 0 || bytes.length > 50 * 1024 * 1024) throw new Error('Desktop screenshot exceeds its limit');
-      const target = path.join(os.tmpdir(), 'desktop-' + crypto.randomUUID() + '.png');
-      fs.writeFileSync(target, bytes, {flag:'wx'});
       delete result.png;
-      try { text((action === 'zoom' ? 'Desktop zoom: ' : 'Desktop screenshot: ') + JSON.stringify(result)); emitImage(target); }
-      finally { fs.unlinkSync(target); }
+      text((action === 'zoom' ? 'Desktop zoom: ' : 'Desktop screenshot: ') + JSON.stringify(result));
+      emitImageBuffer(bytes);
       if (action !== 'zoom') desktopNeedsObservation = false;
     }
     return result;
@@ -91,6 +117,11 @@ const desktop = Object.freeze({
   pressKey: (pid, key, modifiers = []) => nativeCall('press_key', {pid, key, modifiers}),
   typeWindowText: (windowId, text) => nativeCall('type_window_text', {windowId, text}),
   pressWindowKey: (windowId, key, modifiers = []) => nativeCall('press_window_key', {windowId, key, modifiers}),
+  clickElement: (pid, query, options = {}) => nativeCall('click_element', {pid, query, ...options}),
+  fill: (pid, field, text, options = {}) => nativeCall('fill', {pid, field, text, ...options}),
+  waitFor: (pid, options = {}) => nativeCall('wait_for', {pid, ...options}),
+  setToggle: (pid, label, on, options = {}) => nativeCall('set_toggle', {pid, label, on, ...options}),
+  locate: (pid, query, options = {}) => nativeCall('locate', {pid, query, ...options}),
 });
 function text(value, limit = MAX_TEXT_BYTES - FAILURE_TEXT_BYTES) {
   if (!active) return;
@@ -215,7 +246,6 @@ async function observeResult() {
   if (!desktopNeedsObservation && (imageCount > 0 || !pageUsed)) return;
   try {
     if (desktopNeedsObservation) {
-      await new Promise(resolve => setTimeout(resolve, 300));
       await nativeCall('screenshot', {afterAction:true});
     } else if (page && !page.isClosed()) {
       emitScreenshot(await capturePage(page, FAILURE_CAPTURE_MS));
@@ -232,13 +262,9 @@ function emitScreenshot(bytes, limit = MAX_TEXT_BYTES - FAILURE_TEXT_BYTES) {
   if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('Invalid browser screenshot PNG');
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
   if (!width || !height || Math.max(width, height) > browserOptions.image_presentation.max_dimension || Math.ceil(width / 32) * Math.ceil(height / 32) > browserOptions.image_presentation.max_patches) throw new Error('Browser capture exceeds presentation limits; reduce the viewport or headed window size before capturing. CSS coordinates are preserved.');
-  const target = path.join(os.tmpdir(), 'screen-' + crypto.randomUUID() + '.png');
-  fs.writeFileSync(target, bytes);
-  try {
-    const size = {width:bytes.readUInt32BE(16), height:bytes.readUInt32BE(20)};
-    text('Viewport screenshot; one image pixel = one CSS pixel. Coordinates are viewport-relative. Size: ' + JSON.stringify(size), limit);
-    emitImage(target);
-  } finally { fs.unlinkSync(target); }
+  const size = {width, height};
+  text('Viewport screenshot; one image pixel = one CSS pixel. Coordinates are viewport-relative. Size: ' + JSON.stringify(size), limit);
+  emitImageBuffer(bytes);
 }
 async function screenshot() {
   const current = await getPage();

@@ -84,3 +84,48 @@ arguments = ["-title", "Terminal", "-fa", "Liberation Mono", "-fs", "12"]
 [applications.files]
 executable = "pcmanfm"
 arguments = ["--new-win", "--profile=mobius"]
+
+[desktop_runtime]
+settle_first_event_ms = 140
+settle_quiet_ms = 60
+settle_max_ms = 320
+type_chunk_chars = 32
+screenshot_max_side = 1280
+a11y_max_nodes = 300
+a11y_max_depth = 14
+a11y_walk_budget_ms = 1500
+twin_margin_px = 8.0
+
+[desktop_runtime.key_aliases]
+enter = "return"
+backspace = "delete"
+esc = "escape"
+del = "forwarddelete"
+pgup = "pageup"
+pgdn = "pagedown"
+arrowleft = "left"
+arrowright = "right"
+arrowup = "up"
+arrowdown = "down"
+
+[desktop_runtime.synonyms]
+groups = [
+  ["sign", "log", "login", "logout", "signin", "signout"],
+  ["delete", "remove", "trash", "discard", "erase", "bin"],
+  ["settings", "preferences", "options", "configuration"],
+  ["search", "find", "lookup"],
+  ["send", "submit"],
+  ["new", "create", "add", "compose"],
+  ["close", "dismiss"],
+  ["edit", "modify", "change", "rename"],
+  ["mail", "email", "message", "messages"],
+  ["reload", "refresh"],
+  ["next", "continue", "proceed", "forward"],
+  ["previous", "back"],
+  ["ok", "accept", "agree", "allow", "confirm"],
+  ["cancel", "decline", "reject", "deny"],
+  ["save", "download", "export"],
+  ["play", "resume"],
+  ["pause", "stop"],
+  ["help", "support"],
+]

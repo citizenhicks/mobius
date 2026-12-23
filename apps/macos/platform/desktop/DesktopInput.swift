@@ -2,6 +2,12 @@ import AppKit
 import Carbon
 
 extension DesktopRuntime {
+    /// OS auth / TCC prompt process names that may run without a bundle identifier.
+    private static let protectedSystemProcesses: Set<String> = [
+        "securityagent", "authorizationpromptservice", "usernotificationcenter",
+        "coreservicesuiagent", "coreautha", "universalaccessauthwarn", "loginwindow",
+    ]
+
     static func screenPoint(_ screenshot: Screenshot, x: Double, y: Double) throws -> CGPoint {
         guard x.isFinite, y.isFinite, x >= 0, y >= 0, x < Double(screenshot.width),
             y < Double(screenshot.height)
@@ -11,6 +17,46 @@ extension DesktopRuntime {
         return CGPoint(
             x: screenshot.frame.minX + x * screenshot.frame.width / Double(screenshot.width),
             y: screenshot.frame.minY + y * screenshot.frame.height / Double(screenshot.height))
+    }
+
+    /// Refuses input while macOS displays an authentication/TCC sheet or while `pid` holds secure keyboard input.
+    func requireNoProtectedSystemInput(for pid: pid_t, isTyping: Bool) throws {
+        if Self.isSystemAuthPromptShowing() {
+            throw DesktopError(
+                "macOS is showing a password or permission prompt. Ask the person to handle it first."
+            )
+        }
+        if isTyping, Self.isSecureTypingProtected(in: pid) {
+            throw DesktopError("This app has secure keyboard input active for a password field.")
+        }
+    }
+
+    static func isSystemAuthPromptShowing() -> Bool {
+        let windows =
+            CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+            ?? []
+        return windows.contains { window in
+            let bounds = window[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            guard (bounds["Width"] ?? 0) >= 100, (bounds["Height"] ?? 0) >= 60,
+                (window[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            else { return false }
+            let pid = window[kCGWindowOwnerPID as String] as? pid_t ?? 0
+            if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                neverControlled.contains(bundle)
+            {
+                return true
+            }
+            let owner = (window[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+            return protectedSystemProcesses.contains(owner)
+        }
+    }
+
+    static func isSecureTypingProtected(in pid: pid_t) -> Bool {
+        guard IsSecureEventInputEnabled(),
+            let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+            let owner = session["kCGSSessionSecureInputPID"] as? pid_t
+        else { return false }
+        return owner == pid
     }
 
     /// A screenshot stays usable while its display is unchanged; the person may switch apps
@@ -47,7 +93,12 @@ extension DesktopRuntime {
             try Self.requirePointerScope(appPID: app.processIdentifier, target: target)
             target?.screenshotApp = app
         }
-        if let target { try await authorize(pid: target.pid) }
+        if let target {
+            try await authorize(pid: target.pid)
+            try requireNoProtectedSystemInput(for: target.pid, isTyping: false)
+            observer.observe(pid: target.pid)
+            lastActionNotifications = observer.notificationCount
+        }
         if let app = target?.screenshotApp { try requireScreenshotApp(app) }
         // Without a window, Quartz moves the real pointer; give the person theirs back.
         let home = CGEvent(source: nil)?.location
@@ -100,8 +151,19 @@ extension DesktopRuntime {
         return .bool(true)
     }
 
-    /// cua-driver's background click: hover the point, prime Chromium's user-activation check
-    /// with a click off screen, then click, every event stamped as one gesture.
+    /// Clicks a Quartz point verified to belong to `app` (used by semantic actions & visual grounder).
+    func clickAppPoint(_ point: CGPoint, in app: NSRunningApplication) async throws {
+        var target = Self.window(at: point)
+        try Self.requirePointerScope(appPID: app.processIdentifier, target: target)
+        target?.screenshotApp = app
+        Self.gesture = Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1_000_000_000)
+        clearObservations()
+        try await click(at: point, right: false, clicks: 1, target: target)
+        lastActionTarget = (app, nil)
+    }
+
+    /// Background click: hover, prime Chromium's user-activation check ONLY for Chromium/Electron
+    /// apps (saving ~101 ms on native apps), then click stamped as one WindowServer gesture.
     private func click(at point: CGPoint, right: Bool, clicks: Int, target: PointerTarget?)
         async throws
     {
@@ -110,11 +172,16 @@ extension DesktopRuntime {
         let button: CGMouseButton = right ? .right : .left
         if let target {
             SkyLight.activateWithoutRaising(pid: target.pid, window: CGWindowID(target.window))
-            try await Task.sleep(for: .milliseconds(30))
+            try await Task.sleep(for: .milliseconds(25))
         }
         try mouse(.mouseMoved, at: point, phase: 2, target: target)
-        try await Task.sleep(for: .milliseconds(15))
-        if let target, !right, SkyLight.isAvailable {
+        try await Task.sleep(for: .milliseconds(12))
+        let needsPrime: Bool = {
+            guard let target, !right, SkyLight.isAvailable else { return false }
+            let app = target.screenshotApp ?? NSRunningApplication(processIdentifier: target.pid)
+            return app.map { observer.appKind(for: $0).needsOffscreenActivationPrime } ?? false
+        }()
+        if needsPrime, let target {
             let offscreen = CGPoint(x: -1, y: -1)
             try mouse(.leftMouseDown, at: offscreen, state: 1, phase: 1, target: target)
             try await Task.sleep(for: .milliseconds(1))
@@ -137,6 +204,9 @@ extension DesktopRuntime {
             allowed: action == "type_text" ? ["pid", "text"] : ["pid", "key", "modifiers"])
         let app = try application(request)
         try await authorize(pid: app.processIdentifier)
+        try requireNoProtectedSystemInput(for: app.processIdentifier, isTyping: action == "type_text")
+        observer.observe(pid: app.processIdentifier)
+        lastActionNotifications = observer.notificationCount
         let code: CGKeyCode
         var chunks: [[UniChar]] = [[]]
         var flags: CGEventFlags = []
@@ -148,19 +218,21 @@ extension DesktopRuntime {
             chunks = try Self.textChunks(text)
             moveCursorToFocus(in: app)
             try requireControl()
-            if insertText(text, in: app) {
+            if await insertText(text, in: app) {
                 clearObservations()
                 lastActionTarget = (app, nil)
                 return .bool(true)
             }
             code = 0
         } else {
-            let key = try request.requiredString("key").lowercased()
-            guard let keyCode = Self.keyCodes[key], let modifiers = request["modifiers"]?.arrayValue
+            let rawKey = try request.requiredString("key")
+            guard let resolved = DesktopKeyboardLayout.shared.resolve(rawKey),
+                let modifiers = request["modifiers"]?.arrayValue
             else {
                 throw DesktopError("Use a documented key and modifier list.")
             }
-            code = CGKeyCode(keyCode)
+            code = resolved.code
+            if resolved.shift { flags.insert(.maskShift) }
             for modifier in modifiers {
                 switch modifier.stringValue {
                 case "command": flags.insert(.maskCommand)
@@ -170,7 +242,8 @@ extension DesktopRuntime {
                 default: throw DesktopError("Unknown keyboard modifier.")
                 }
             }
-            try Self.refuseSystemShortcut(key: key, flags: flags)
+            let canonical = DesktopKeyboardLayout.canonicalName(rawKey).lowercased()
+            try Self.refuseSystemShortcut(key: canonical, flags: flags)
             moveCursorToFocus(in: app)
         }
         for (index, characters) in chunks.enumerated() {
@@ -200,16 +273,10 @@ extension DesktopRuntime {
         return .bool(true)
     }
 
-    /// Inserts text in one accessibility write where the focused field supports it; terminals
-    /// and Chromium ignore such writes, so they get keystrokes.
-    private func insertText(_ text: String, in app: NSRunningApplication) -> Bool {
-        let keystrokesOnly: Set<String> = [
-            "com.apple.Terminal", "net.kovidgoyal.kitty", "com.googlecode.iterm2",
-            "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "com.google.Chrome",
-            "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",
-            "org.chromium.Chromium",
-        ]
-        guard !keystrokesOnly.contains(app.bundleIdentifier ?? "") else { return false }
+    /// Inserts text in one accessibility write where the focused field supports it; Chromium/Electron
+    /// and terminals receive keystrokes instead, and writes are verified briefly to catch WebKit drops.
+    private func insertText(_ text: String, in app: NSRunningApplication) async -> Bool {
+        guard observer.appKind(for: app) == .native else { return false }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.2)
         var settable: DarwinBoolean = false
@@ -223,8 +290,12 @@ extension DesktopRuntime {
             AXUIElementSetAttributeValue(
                 focused, kAXSelectedTextAttribute as CFString, text as CFString) == .success
         else { return false }
-        let after: String? = Self.attribute(focused, kAXValueAttribute)
-        return after != before && after?.contains(text) == true
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(25)) }
+            let after: String? = Self.attribute(focused, kAXValueAttribute)
+            if after != before && after?.contains(text) == true { return true }
+        }
+        return false
     }
 
     /// Shortcuts that end the person's session or destroy data are never sent for a Bot.
@@ -342,24 +413,4 @@ extension DesktopRuntime {
         guard value.isFinite else { throw DesktopError("\(field) must be finite.") }
         return value
     }
-
-    private static let keyCodes: [String: Int] = [
-        "return": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
-        "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
-        "left": kVK_LeftArrow, "right": kVK_RightArrow, "up": kVK_UpArrow, "down": kVK_DownArrow,
-        "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
-        "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D,
-        "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G, "h": kVK_ANSI_H,
-        "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L,
-        "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P,
-        "q": kVK_ANSI_Q, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T,
-        "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
-        "y": kVK_ANSI_Y, "z": kVK_ANSI_Z,
-        "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
-        "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7,
-        "8": kVK_ANSI_8, "9": kVK_ANSI_9,
-        "f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5,
-        "f6": kVK_F6, "f7": kVK_F7, "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10,
-        "f11": kVK_F11, "f12": kVK_F12,
-    ]
 }

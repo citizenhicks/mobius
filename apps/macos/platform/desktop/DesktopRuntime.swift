@@ -1,6 +1,9 @@
 import AppKit
 @preconcurrency import ApplicationServices
+import CryptoKit
+import ImageIO
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 /// A macOS privacy permission Mac control needs.
 enum DesktopPermission: UInt8 {
@@ -56,7 +59,10 @@ final class DesktopRuntime {
     var outlines: [pid_t: [String]] = [:]
     /// The Bot's own pointer position, in Quartz coordinates.
     var botPoint: CGPoint?
-    var webAccessible: Set<pid_t> = []
+    let observer = DesktopObserver()
+    let grounder = DesktopLocalGrounder()
+    var lastActionNotifications: UInt64 = 0
+    var frameDigests: [String: Data] = [:]
     let askToUse: @MainActor (String) async -> DesktopAppChoice
     private var send: ((GatewayRequest) -> Void)?
     private var task: Task<Void, Never>?
@@ -141,6 +147,7 @@ final class DesktopRuntime {
     isolated deinit {
         permissionMonitor?.cancel()
         cursorOverlay?.hide()
+        observer.stop()
         for observer in sessionObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
@@ -261,6 +268,9 @@ final class DesktopRuntime {
     private func pause() {
         stopExecution()
         clearObservations()
+        frameDigests.removeAll()
+        observer.stop()
+        grounder.clearCache()
         sessionID = nil
     }
 
@@ -449,6 +459,7 @@ final class DesktopRuntime {
     func clearObservations() {
         elements.removeAll()
         screenshots.removeAll()
+        observer.invalidateCache()
     }
 
     func requireControl() throws {
@@ -469,7 +480,7 @@ final class DesktopRuntime {
         let action = try request.requiredString("action")
         if [
             "open_app", "activate", "press", "set_value", "click", "move", "drag", "scroll",
-            "type_text", "press_key",
+            "type_text", "press_key", "click_element", "fill", "set_toggle",
         ].contains(action) {
             lastActionTarget = nil
         }
@@ -506,6 +517,9 @@ final class DesktopRuntime {
             let app = try await NSWorkspace.shared.openApplication(
                 at: url, configuration: configuration)
             try requireControl()
+            unminimizeWindows(pid: app.processIdentifier)
+            observer.observe(pid: app.processIdentifier)
+            lastActionNotifications = observer.notificationCount
             clearObservations()
             lastActionTarget = (app, nil)
             return .object([
@@ -518,6 +532,9 @@ final class DesktopRuntime {
             try await authorize(pid: app.processIdentifier)
             try requireControl()
             guard app.activate() else { throw DesktopError("The app could not be activated.") }
+            unminimizeWindows(pid: app.processIdentifier)
+            observer.observe(pid: app.processIdentifier)
+            lastActionNotifications = observer.notificationCount
             clearObservations()
             lastActionTarget = (app, nil)
             return .bool(true)
@@ -533,7 +550,9 @@ final class DesktopRuntime {
                 try await authorize(pid: element.pid)
             }
             try requireControl()
-            return try accessibilityAction(request, action: action)
+            return try await accessibilityAction(request, action: action)
+        case "click_element", "fill", "wait_for", "set_toggle", "locate":
+            return try await semanticAction(request, action: action)
         case "screenshot":
             return try await capture(request)
         case "zoom":
@@ -638,7 +657,13 @@ final class DesktopRuntime {
     }
 
     private func capture(_ request: JSONValue) async throws -> JSONValue {
+        let afterAction = request["afterAction"] == .bool(true)
         let (app, displayID) = try await screenshotTarget(request)
+        if afterAction, let app {
+            await observer.waitForSettle(pid: app.processIdentifier, since: lastActionNotifications)
+            try requireControl()
+            try requireScreenshotApp(app)
+        }
         let bounds = CGDisplayBounds(displayID)
         let width = Int(bounds.width), height = Int(bounds.height)
         guard width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 20_000_000
@@ -647,14 +672,30 @@ final class DesktopRuntime {
         }
         let fitted = Self.fittedScreenshotSize(width: width, height: height)
         let (image, png) = try await image(of: displayID, app: app, region: nil, size: fitted)
+        let digest = Data(SHA256.hash(data: png))
+        let scopeKey = "\(app?.processIdentifier ?? 0):\(displayID)"
         let id = UUID().uuidString
         if screenshots.count >= 8 { screenshots.removeAll() }
+        if frameDigests.count >= 8 { frameDigests.removeAll() }
         screenshots[id] = Screenshot(
             displayID: displayID, frame: bounds, width: image.width, height: image.height,
             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             captured: .now,
             app: app
         )
+        let isUnchanged = afterAction && frameDigests[scopeKey] == digest
+        frameDigests[scopeKey] = digest
+        if isUnchanged {
+            var unchanged: [String: JSONValue] = [
+                "screenshotId": .string(id),
+                "displayId": .integer(Int64(displayID)),
+                "width": .integer(Int64(image.width)),
+                "height": .integer(Int64(image.height)),
+                "unchanged": .bool(true),
+            ]
+            if let app { unchanged["pid"] = .integer(Int64(app.processIdentifier)) }
+            return .object(unchanged)
+        }
         var result: [String: JSONValue] = [
             "screenshotId": .string(id), "displayId": .integer(Int64(displayID)),
             "width": .integer(Int64(image.width)), "height": .integer(Int64(image.height)),
@@ -711,7 +752,7 @@ final class DesktopRuntime {
     }
 
     /// One capture of a display, or of a region of it in display points, without the Bot's cursor.
-    private func image(
+    func image(
         of displayID: CGDirectDisplayID, app: NSRunningApplication?, region: CGRect?,
         size: (width: Int, height: Int)
     ) async throws -> (CGImage, Data) {
@@ -750,13 +791,22 @@ final class DesktopRuntime {
             contentFilter: filter, configuration: configuration)
         try requireControl()
         if let app { try requireScreenshotApp(app) }
-        guard
-            let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-            png.count <= 32 * 1024 * 1024
-        else {
+        guard let png = Self.encodePNG(image), png.count <= 32 * 1024 * 1024 else {
             throw DesktopError("The screenshot could not be encoded within its size limit.")
         }
         return (image, png)
+    }
+
+    /// Encodes a `CGImage` directly via ImageIO without creating an intermediate `NSBitmapImageRep`.
+    static func encodePNG(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard
+            let destination = CGImageDestinationCreateWithData(
+                data, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 
     static func frame(_ rect: CGRect) -> JSONValue {

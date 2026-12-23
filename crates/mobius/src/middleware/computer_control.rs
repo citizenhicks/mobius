@@ -168,8 +168,17 @@ struct Observation {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum WorkerPart {
-    Text { text: String },
-    Image { path: String, detail: ImageDetail },
+    Text {
+        text: String,
+    },
+    Image {
+        path: String,
+        detail: ImageDetail,
+    },
+    StoredImage {
+        file_id: String,
+        detail: ImageDetail,
+    },
 }
 
 impl Tool for Evaluate {
@@ -217,7 +226,12 @@ impl Tool for Evaluate {
                 || observation
                     .content
                     .iter()
-                    .filter(|part| matches!(part, WorkerPart::Image { .. }))
+                    .filter(|part| {
+                        matches!(
+                            part,
+                            WorkerPart::Image { .. } | WorkerPart::StoredImage { .. }
+                        )
+                    })
                     .count()
                     > 16
             {
@@ -247,6 +261,25 @@ impl Tool for Evaluate {
                         }
                         .await;
                         match image {
+                            Ok(image) => content.push(ContentPart::Image { image }),
+                            Err(error) => {
+                                is_error = true;
+                                content.push(ContentPart::Text {
+                                    text: format!("Image observation unavailable: {error}. Earlier actions may have completed."),
+                                });
+                            }
+                        }
+                    }
+                    WorkerPart::StoredImage { file_id, detail } => {
+                        match self
+                            .files
+                            .stored_image_reference(
+                                context.permissions.session_id(),
+                                &file_id,
+                                detail,
+                            )
+                            .await
+                        {
                             Ok(image) => content.push(ContentPart::Image { image }),
                             Err(error) => {
                                 is_error = true;
