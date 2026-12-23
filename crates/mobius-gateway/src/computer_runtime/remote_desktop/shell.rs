@@ -134,7 +134,10 @@ pub(super) async fn start(
                 .arg(path)
                 .env("DISPLAY", display)
                 .env("XAUTHORITY", authority)
-                .env("XDG_CONFIG_HOME", &config_directory),
+                .env("XDG_CONFIG_HOME", &config_directory)
+                .env("ACCESSIBILITY_ENABLED", "1")
+                .env("GTK_MODULES", "gail:atk-bridge")
+                .env("QT_ACCESSIBILITY", "1"),
             directory.join(format!("{name}.json")),
         )?);
     }

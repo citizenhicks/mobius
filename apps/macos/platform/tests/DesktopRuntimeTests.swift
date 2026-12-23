@@ -267,4 +267,136 @@ struct DesktopRuntimeTests {
             ]
         ).body.decode(GatewayEnvelope.self)
     }
+
+    @Test func keyboardLayoutResolvesActiveLayoutSymbolsAndAliases() {
+        let layout = DesktopKeyboardLayout()
+        // Simulate AZERTY where 'a' lives at keycode 12 (US 'q') and 'q' at keycode 0 (US 'a').
+        layout.replaceCache([
+            "a": .init(code: 12, shift: false),
+            "q": .init(code: 0, shift: false),
+            "=": .init(code: 24, shift: false),
+            "+": .init(code: 24, shift: true),
+            ",": .init(code: 43, shift: false),
+        ])
+        #expect(layout.resolve("a") == .init(code: 12, shift: false))
+        #expect(layout.resolve("q") == .init(code: 0, shift: false))
+        #expect(layout.resolve("=") == .init(code: 24, shift: false))
+        #expect(layout.resolve("+") == .init(code: 24, shift: true))
+        #expect(layout.resolve(",") == .init(code: 43, shift: false))
+        #expect(layout.resolve("enter")?.code == 36)
+        #expect(layout.resolve("backspace")?.code == 51)
+        #expect(layout.resolve("esc")?.code == 53)
+    }
+
+    @Test func appKindDetectsElectronAndChromiumDynamicallyFromBundleFrameworks() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("mobius-appkind-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+
+        let nativeApp = base.appendingPathComponent("Native.app")
+        try fm.createDirectory(
+            at: nativeApp.appendingPathComponent("Contents/Frameworks"),
+            withIntermediateDirectories: true)
+        #expect(DesktopAppKind.detect(bundleURL: nativeApp) == .native)
+        #expect(!DesktopAppKind.native.needsOffscreenActivationPrime)
+
+        let electronApp = base.appendingPathComponent("Electron.app")
+        try fm.createDirectory(
+            at: electronApp.appendingPathComponent("Contents/Frameworks/Electron Framework.framework"),
+            withIntermediateDirectories: true)
+        #expect(DesktopAppKind.detect(bundleURL: electronApp) == .electron)
+        #expect(DesktopAppKind.electron.webAccessibilityFlag == "AXManualAccessibility")
+
+        let chromiumApp = base.appendingPathComponent("CustomBrowser.app")
+        let pakDir = chromiumApp.appendingPathComponent(
+            "Contents/Frameworks/Custom Browser Framework.framework/Versions/Current/Resources")
+        try fm.createDirectory(at: pakDir, withIntermediateDirectories: true)
+        fm.createFile(atPath: pakDir.appendingPathComponent("chrome_100_percent.pak").path, contents: Data())
+        #expect(DesktopAppKind.detect(bundleURL: chromiumApp) == .chromium)
+        #expect(DesktopAppKind.chromium.webAccessibilityFlag == "AXEnhancedUserInterface")
+    }
+
+    @Test func semanticsRanksSynonymsDisambiguatesTwinsAndRelocatesElements() {
+        let nodes: [DesktopNode] = [
+            DesktopNode(
+                id: "s1:1", role: "AXStaticText", subrole: nil, label: "Invoice 2026", value: nil,
+                enabled: true, toggle: nil, depth: 1,
+                frame: CGRect(x: 10, y: 20, width: 120, height: 24), actions: [], dialog: nil,
+                element: nil),
+            DesktopNode(
+                id: "s1:2", role: "AXButton", subrole: nil, label: "Open", value: nil,
+                enabled: true, toggle: nil, depth: 1,
+                frame: CGRect(x: 200, y: 20, width: 60, height: 24), actions: ["press"],
+                dialog: nil, element: nil),
+            DesktopNode(
+                id: "s1:3", role: "AXStaticText", subrole: nil, label: "Receipt 2025", value: nil,
+                enabled: true, toggle: nil, depth: 1,
+                frame: CGRect(x: 10, y: 120, width: 120, height: 24), actions: [], dialog: nil,
+                element: nil),
+            DesktopNode(
+                id: "s1:4", role: "AXButton", subrole: nil, label: "Open", value: nil,
+                enabled: true, toggle: nil, depth: 1,
+                frame: CGRect(x: 200, y: 120, width: 60, height: 24), actions: ["press"],
+                dialog: nil, element: nil),
+            DesktopNode(
+                id: "s1:5", role: "AXButton", subrole: nil, label: "Preferences", value: nil,
+                enabled: true, toggle: nil, depth: 0,
+                frame: CGRect(x: 400, y: 20, width: 90, height: 24), actions: ["press"],
+                dialog: nil, element: nil),
+        ]
+        let ranked = DesktopSemantics.rankNodes(nodes, query: "settings")
+        #expect(ranked.first?.index == 4)
+        #expect(DesktopSemantics.settleTwin(nodes, picked: 1, near: nil) == .ambiguous(2))
+        #expect(DesktopSemantics.settleTwin(nodes, picked: 1, near: "Receipt 2025") == .unique(3))
+        #expect(DesktopSemantics.settleTwin(nodes, picked: 3, near: "Invoice 2026") == .unique(1))
+        #expect(DesktopSemantics.isRiskyDialog("This file will be permanently erased."))
+        #expect(!DesktopSemantics.isRiskyDialog("Rename this folder"))
+    }
+
+    @Test func localGrounderResolvesSyntheticImageViaVisionOCRAndCachesHits() async throws {
+        _ = NSApplication.shared
+        // Render a crisp synthetic UI image with two text buttons to exercise Vision OCR + PNG encode.
+        let width = 640, height = 240
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 28, weight: .semibold),
+            .foregroundColor: NSColor.black,
+        ]
+        ("Save Report" as NSString).draw(at: NSPoint(x: 60, y: 150), withAttributes: attrs)
+        ("Discard Draft" as NSString).draw(at: NSPoint(x: 360, y: 50), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+        let image = try #require(ctx.makeImage())
+        let png = try #require(DesktopRuntime.encodePNG(image))
+        #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+
+        let grounder = DesktopLocalGrounder()
+        let display = CGRect(x: 0, y: 0, width: 640, height: 240)
+        let first = await grounder.locateVisual(
+            query: "Save Report", near: nil, nodes: [], image: image, png: png,
+            displayFrame: display)
+        guard case .point(let pt, _, let source)? = first else {
+            Issue.record("Expected Vision OCR match for Save Report")
+            return
+        }
+        #expect(source == "vision_ocr")
+        #expect(pt.x > 40 && pt.x < 280)
+        #expect(pt.y > 40 && pt.y < 120)
+
+        let second = await grounder.locateVisual(
+            query: "Save Report", near: nil, nodes: [], image: image, png: png,
+            displayFrame: display)
+        guard case .point(_, _, let cachedSource)? = second else {
+            Issue.record("Expected cached hit on second locateVisual call")
+            return
+        }
+        #expect(cachedSource == "vision_ocr_cached")
+    }
 }

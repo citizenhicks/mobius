@@ -1,8 +1,14 @@
 //! One gateway-owned browser/profile; Linux adds a private virtual desktop.
 
 use mobius::SessionId;
+#[cfg(any(target_os = "linux", test))]
+mod dbus;
+#[cfg(any(target_os = "linux", test))]
+mod desktop_semantics;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod linux_a11y;
 mod processes;
 #[cfg(target_os = "linux")]
 mod shell;
@@ -14,8 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use mobius::backend::sandbox::DesktopBrowserPage;
+use mobius::backend::session_files::SessionFileStore;
+use mobius::protocol::ImageDetail;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::net::UnixStream;
@@ -40,6 +49,7 @@ pub(crate) struct RemoteDesktop {
     enabled: bool,
     state_dir: PathBuf,
     config: Arc<ComputerConfig>,
+    session_files: Option<Arc<SessionFileStore>>,
     runtime: tokio::sync::Mutex<Option<Runtime>>,
     consumers: Mutex<usize>,
     control: Arc<tokio::sync::Mutex<()>>,
@@ -139,6 +149,7 @@ impl RemoteDesktop {
             enabled,
             state_dir: state_dir.to_path_buf(),
             config: config.into(),
+            session_files: None,
             runtime: tokio::sync::Mutex::new(None),
             consumers: Mutex::new(0),
             control: Arc::default(),
@@ -148,6 +159,11 @@ impl RemoteDesktop {
             last_session: Mutex::new(None),
             changed,
         }
+    }
+
+    pub(crate) fn with_session_files(mut self, files: Arc<SessionFileStore>) -> Self {
+        self.session_files = Some(files);
+        self
     }
 
     pub(crate) fn configuration(&self) -> &Arc<ComputerConfig> {
@@ -383,7 +399,8 @@ impl RemoteDesktop {
                     match result {
                         Ok(result) => {
                             first_native = false;
-                            serde_json::to_vec(&json!({"result":result}))?
+                            let reply = json!({"result": result});
+                            self.ingest_desktop_reply(session_id, reply).await?
                         }
                         Err(error) => serde_json::to_vec(&json!({"error":error.to_string()}))?,
                     }
@@ -398,7 +415,7 @@ impl RemoteDesktop {
                             // A failed reply after dispatch can hide a completed action; fail closed.
                             let reply = forward_native(&mut channel, &bytes).await?;
                             native_channel = Some(channel);
-                            reply
+                            self.ingest_desktop_reply_bytes(session_id, reply).await?
                         }
                         Err(error) => serde_json::to_vec(&json!({"error":error.to_string()}))?,
                     }
@@ -406,6 +423,66 @@ impl RemoteDesktop {
             };
             write_frame(&mut channel, &reply).await?;
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn ingest_desktop_reply_bytes(
+        &self,
+        session_id: &SessionId,
+        reply_bytes: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        if self.session_files.is_none()
+            || !reply_bytes.windows(6).any(|window| window == b"\"png\":")
+        {
+            return Ok(reply_bytes);
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&reply_bytes) else {
+            return Ok(reply_bytes);
+        };
+        self.ingest_desktop_reply(session_id, value).await
+    }
+
+    /// Ingests desktop screenshot bytes directly into the session file store on the gateway,
+    /// replacing the base64 payload with a tiny `fileId` so the JS worker never buffers or copies images.
+    async fn ingest_desktop_reply(
+        &self,
+        session_id: &SessionId,
+        mut reply: Value,
+    ) -> Result<Vec<u8>> {
+        let Some(files) = self.session_files.as_ref() else {
+            return Ok(serde_json::to_vec(&reply)?);
+        };
+        let encoded = reply
+            .get_mut("result")
+            .and_then(Value::as_object_mut)
+            .and_then(|object| {
+                object
+                    .get("png")
+                    .and_then(Value::as_str)
+                    .is_some()
+                    .then(|| object.remove("png"))
+                    .flatten()
+            });
+        let Some(Value::String(encoded)) = encoded else {
+            return Ok(serde_json::to_vec(&reply)?);
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|error| {
+                Error::Internal(format!("invalid desktop screenshot encoding: {error}"))
+            })?;
+        let image = files
+            .ingest_screenshot(
+                session_id,
+                "screenshot.png".into(),
+                bytes,
+                ImageDetail::Auto,
+            )
+            .await?;
+        if let Some(object) = reply.get_mut("result").and_then(Value::as_object_mut) {
+            object.insert("fileId".into(), Value::String(image.file.id));
+        }
+        Ok(serde_json::to_vec(&reply)?)
     }
 
     #[cfg(target_os = "linux")]
