@@ -49,7 +49,9 @@ jobs:
     environment: prod
     needs: quality
     name: Build, notarize and publish
-    runs-on: macos-26
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     timeout-minutes: 120
     permissions:
       contents: write
@@ -66,7 +68,7 @@ jobs:
           printf 'CEF_CACHE_VERSION=%s\n' "$sdk_version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: desktop-${{ runner.os }}-${{ runner.arch }}-macos-26
+          shared-key: desktop-${{ runner.os }}-${{ runner.arch }}-xcode-27.3
       - name: Cache the pinned browser SDK outside Cargo target cleanup
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:

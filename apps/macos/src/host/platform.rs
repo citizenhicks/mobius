@@ -520,8 +520,7 @@ pub struct DesktopStatus {
     pub registered: bool,
     pub accessibility_requested: bool,
     pub screen_recording_requested: bool,
-    /// macOS 27 calls Accessibility "Device Control and Data Access".
-    pub device_control: bool,
+    pub all_apps_allowed: bool,
 }
 
 /// A macOS permission computer control needs (DesktopPermission in Swift).
@@ -674,13 +673,7 @@ impl Native {
         unsafe { mobius_native_desktop(enabled) }
     }
 
-    /// Clears möbius's stale entry for the permission and shows the system prompt again.
-    pub fn reset_desktop_permission(&self, permission: DesktopPermission) {
-        // SAFETY: Invoked on the main thread in response to the person's click.
-        unsafe { mobius_native_desktop_reset(permission as u8) }
-    }
-
-    /// The system prompt the first time, System Settings after that.
+    /// Opens System Settings except for the initial Screen Recording prompt.
     pub fn request_desktop_permission(&self, permission: DesktopPermission) {
         // SAFETY: Invoked on the main thread in response to the person's click.
         unsafe { mobius_native_desktop_request(permission as u8) }
@@ -696,7 +689,7 @@ impl Native {
             registered: status & 8 != 0,
             accessibility_requested: status & 16 != 0,
             screen_recording_requested: status & 32 != 0,
-            device_control: status & 64 != 0,
+            all_apps_allowed: status & 64 != 0,
         }
     }
 
@@ -1019,7 +1012,6 @@ unsafe extern "C" {
     fn mobius_native_gateway(json: *const c_char);
     fn mobius_native_desktop(enabled: bool);
     fn mobius_native_desktop_request(permission: u8);
-    fn mobius_native_desktop_reset(permission: u8);
     fn mobius_native_desktop_status() -> u8;
     fn mobius_native_desktop_reason() -> *mut c_char;
     fn mobius_native_desktop_apps() -> *mut c_char;

@@ -70,6 +70,7 @@ extension DesktopRuntime {
     func walkApplication(
         _ app: NSRunningApplication, allowCache: Bool
     ) async throws -> (nodes: [DesktopNode], truncated: Bool, cached: Bool) {
+        try requireTargetAccess(app.bundleIdentifier)
         let pid = app.processIdentifier
         if allowCache, let cached = observer.freshWalk(for: pid) {
             return (cached.nodes, cached.truncated, true)
@@ -90,6 +91,7 @@ extension DesktopRuntime {
                 previousCount = walked.nodes.count
             }
         }
+        try requireTargetAccess(app.bundleIdentifier)
         observer.storeWalk(
             DesktopObserver.CachedWalk(
                 pid: pid, nodes: walked.nodes, truncated: walked.truncated,
@@ -491,6 +493,7 @@ extension DesktopRuntime {
     private func activateMatch(
         _ match: DesktopLocalGrounder.GroundedMatch, in app: NSRunningApplication
     ) async throws -> JSONValue {
+        try requireTargetAccess(app.bundleIdentifier)
         observer.observe(pid: app.processIdentifier)
         lastActionNotifications = observer.notificationCount
         switch match {
@@ -540,6 +543,7 @@ extension DesktopRuntime {
         let submit = request["submit"] == .bool(true)
         let timeoutMs = min(max(request["timeoutMs"]?.intValue ?? 0, 0), 10_000)
         let target = try await waitForField(in: app, query: fieldQuery, timeoutMs: timeoutMs)
+        try requireTargetAccess(app.bundleIdentifier)
         observer.observe(pid: app.processIdentifier)
         lastActionNotifications = observer.notificationCount
         var wroteViaAX = false

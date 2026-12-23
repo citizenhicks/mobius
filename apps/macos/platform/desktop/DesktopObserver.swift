@@ -157,7 +157,9 @@ final class DesktopObserver {
     }
 
     func observe(pid: pid_t) {
-        guard pid > 0, AXIsProcessTrusted() else { return }
+        guard pid > 0, let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+            DesktopRuntime.isTargetAllowed(bundle)
+        else { return }
         if observedPID == pid, observer != nil { return }
         detachObserver()
         observedPID = pid
