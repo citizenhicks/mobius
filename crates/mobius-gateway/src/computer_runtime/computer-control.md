@@ -142,9 +142,11 @@ or unsupported capability.
 
 ## Results
 
-Desktop actions end with a fresh screenshot of the last Mac app or Linux window
+Desktop actions settle on native UI events (`AXObserver` on Mac, `XDAMAGE` on Linux) and end with a fresh screenshot of the last Mac app or Linux window
 acted on, unless the evaluation explicitly captures another desktop image after
-its last action. An image taken before an action does not replace its result capture.
+its last action. If the captured pixels are unchanged since the previous observation
+of that target, the runtime reports the unchanged status with a fresh `screenshotId`
+without resending duplicate pixels. An image taken before an action does not replace its result capture.
 If the target cannot be captured, the runtime reports the missing observation
 without falling back to a full-display capture. Browser evaluations that emit no
 image end with a fresh page screenshot.
@@ -189,15 +191,23 @@ Start by observing installed running apps and inspecting the relevant process:
     console.log(await desktop.inspect(pid));
 
 Await each action. `inspect(pid)` returns a compact outline of the app's usable
-elements, one per line, such as `[s3:12] button "Send" (press)`, indented by depth;
-the bracketed text is the elementId. `inspect(pid, {query: "send"})` keeps only
-rows containing that text, and `inspect(pid, {changes: true})` returns only rows
+elements, one per line, such as `[s3:12] button "Send" (press)` or `switch "Notifications" [on]`, indented by depth;
+the bracketed text is the elementId. `inspect(pid, {query: "settings"})` ranks matches using
+stems and common UI synonyms (for example matching "Preferences"), and `inspect(pid, {changes: true})` returns only rows
 added (`+`, with new IDs) or removed (`-`) since the previous inspect of that app.
-Web content in Chrome and Electron apps is included. Prefer `desktop.press(elementId)` or
-`desktop.setValue(elementId, text)` with a currently observed element. Element IDs
-are invalidated when an action changes the UI; the closing screenshot shows the
+Repeated `inspect` calls on an unchanged app are served from the `AXObserver` cache.
+Web content in Chrome and Electron apps is included and restored cleanly on disconnect.
+Prefer `desktop.press(elementId)`, `desktop.setValue(elementId, text)`, or the semantic auto-waiting helpers below so multiple steps run in one evaluation:
+
+- `desktop.clickElement(pid, query, {role, near, timeoutMs, visual})` — waits for and activates the best matching control via AX (with spatial `near` row disambiguation for repeated labels, and optional on-device Vision/Apple Intelligence visual fallback when `visual: true`).
+- `desktop.fill(pid, field, text, {submit, timeoutMs})` — locates the named text field, writes with verified AX insertion (or keystrokes), and optionally presses Return.
+- `desktop.waitFor(pid, {text, gone, role, timeoutMs})` — waits until matching UI text appears and/or disappears.
+- `desktop.setToggle(pid, label, on, {near, timeoutMs})` — checks switch/checkbox state first and clicks only if it differs.
+- `desktop.locate(pid, query, {role, near, visual})` — resolves a control's bounds or screen point via AX, Vision OCR, and Apple Intelligence without clicking.
+
+Element IDs are invalidated when an action changes the UI; the closing screenshot shows the
 result, so inspect again only when you need new element IDs.
-Use `desktop.activate(pid)` to bring an observed app forward. `desktop.openApp(bundleId)`
+Use `desktop.activate(pid)` to bring an observed app forward (unminimizing windows automatically). `desktop.openApp(bundleId)`
 opens an installed app by its known bundle identifier and returns its process ID.
 
 If accessibility is insufficient, capture the observed app:
@@ -245,8 +255,9 @@ the Trash.
 
 Use `desktop.typeText(pid, text)` or
 `desktop.pressKey(pid, key, modifiers)`. typeText accepts plain text without control
-characters; use setValue for multiline text or pressKey for Return and Tab. Keys include lowercase letters, digits,
-return, tab, space, escape, delete, forwarddelete, arrows (left/right/up/down),
+characters; use setValue for multiline text or pressKey for Return and Tab. Keys follow
+the Mac's active keyboard layout and include letters, digits, punctuation/symbols (`-`, `=`, `[`, `]`, `,`, `.`, `/`, `;`, `'`, `\`, `` ` ``),
+return (alias `enter`), tab, space, escape (`esc`), delete (`backspace`), forwarddelete (`del`), arrows (left/right/up/down),
 home, end, pageup, pagedown, and f1–f12. Modifiers are an array containing command,
 shift, option, or control, for example `await desktop.pressKey(pid, "a", ["command"])`.
 Chain the keys and text of one step in a single evaluation; its closing screenshot
@@ -284,18 +295,17 @@ Keyboard input also names the target window:
     await desktop.pressWindowKey(windowId, "return");
 
 `pressWindowKey` accepts `shift`, `control`, `alt` and `super` in a modifier array as
-its third argument, for example `["control"]`. Text must be representable by the
-desktop's current keyboard map; unsupported characters are rejected. Use Linux
-shortcuts, such as Control+A. Input focuses the selected
+its third argument, for example `["control"]`, plus common key aliases (`enter`, `backspace`, `esc`). `typeWindowText` batches keystrokes, supports Level-3 (AltGr) characters, and temporarily maps unmapped Unicode characters onto an unused keycode when available. Use Linux shortcuts, such as Control+A. Input focuses the selected
 window on the shared virtual desktop and is paused while the user has control.
 An active pointer or keyboard grab blocks input until released. Desktop-wide keyboard
 shortcuts retain their normal Linux behavior even when a window is selected.
-Automatic result screenshots stay scoped to the last window acted on; missing or
+Automatic result screenshots settle via X11 `XDAMAGE` and stay scoped to the last window acted on; missing or
 stale targets fail without falling back to the full desktop.
 
-Linux does not provide Mac `apps`, `inspect`, `press`, `setValue`, `screenshotApp`,
-or display-wide `screenshot` capture. Window capture and coordinate input do not
-provide an accessibility tree or an operating-system app sandbox.
+When an app on the private Linux desktop exposes AT-SPI2 accessibility, you can also use
+`desktop.inspect(windowId, {query, changes})`, `desktop.press(elementId)`, `desktop.setValue(elementId, text)`,
+and the semantic helpers (`clickElement`, `fill`, `waitFor`, `setToggle`, `locate`) directly with a `windowId` from `desktop.windows()`.
+Apps without AT-SPI2 (such as `xterm`) continue to use `screenshotWindow` and coordinate input. Linux does not provide Mac `apps`, `screenshotApp`, or display-wide `screenshot` capture.
 
 ## Authorization and recovery
 

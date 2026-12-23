@@ -8,7 +8,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const COMPUTER_WORKER = readFileSync(new URL("worker.cjs", import.meta.url), "utf8");
 
-type Part = { type: "text"; text: string } | { type: "image"; path: string; detail: string };
+type Part =
+  | { type: "text"; text: string }
+  | { type: "image"; path: string; detail: string }
+  | { type: "stored_image"; file_id: string; detail: string };
 type Observation = { content: Part[]; is_error: boolean; devtools?: string };
 type DesktopPage = { endpoint: string; target_id: string | null };
 type Evaluate = (code: string, desktop?: DesktopPage) => Promise<Observation>;
@@ -505,3 +508,41 @@ test("browser capture validates actual pixels and keeps CSS click coordinates", 
   assert.match(text(oversized), /capture exceeds presentation limits/);
   assert.equal(images(oversized).length, 0);
 }));
+
+test("zero-copy fileId replies, unchanged-frame gating, and semantic desktop helpers avoid disk copies", { timeout: 5000 }, t => {
+  const requests: any[] = [];
+  return withWorker(t.signal, async evaluate => {
+    const first = await evaluate("var shot = await desktop.screenshotApp(42); console.log(shot.screenshotId)");
+    assert.equal(first.is_error, false, text(first));
+    const stored = first.content.filter(part => part.type === "stored_image");
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].file_id, "file-zero-copy-1");
+    assert.equal(images(first).length, 0, "zero-copy stored_image writes no temp files");
+
+    const acted = await evaluate("var r = await desktop.clickElement(42, 'Send', {near: 'Invoice', visual: true}); console.log(r.clicked)");
+    assert.equal(acted.is_error, false, text(acted));
+    assert.match(text(acted), /unchanged since previous observation/);
+    assert.equal(acted.content.filter(part => part.type === "stored_image" || part.type === "image").length, 0);
+
+    const helpers = await evaluate(
+      "await desktop.fill(42, 'Search', 'mobius', {submit: true}); await desktop.setToggle(42, 'Alerts', true); await desktop.waitFor(42, {text: 'Done', timeoutMs: 500}); var loc = await desktop.locate(42, 'Gear', {visual: true}); console.log(loc.found)"
+    );
+    assert.equal(helpers.is_error, false, text(helpers));
+    assert.match(text(helpers), /true/);
+    assert.deepEqual(
+      requests.map(r => r.action),
+      ["screenshot", "click_element", "screenshot", "fill", "set_toggle", "wait_for", "locate", "screenshot"],
+    );
+  }, request => {
+    requests.push(request);
+    if (request.action === "screenshot" && request.afterAction) {
+      return { result: { screenshotId: "s-unchanged", pid: 42, width: 640, height: 480, unchanged: true } };
+    }
+    if (request.action === "screenshot") {
+      return { result: { screenshotId: "s-1", pid: 42, width: 640, height: 480, fileId: "file-zero-copy-1" } };
+    }
+    if (request.action === "click_element") return { result: { clicked: true } };
+    if (request.action === "locate") return { result: { found: true, source: "vision_ocr" } };
+    return { result: true };
+  });
+});

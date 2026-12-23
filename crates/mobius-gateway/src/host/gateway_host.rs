@@ -202,11 +202,14 @@ impl GatewayHost {
             store.state_dir().join("memory"),
         ));
         let session_files = Arc::new(SessionFileStore::new(store.state_dir(), None));
-        let remote_desktop = Arc::new(RemoteDesktop::new(
-            store.state_dir(),
-            config.desktop_enabled,
-            config.computer.clone(), // rules-allow: the remote desktop owns its settings while the gateway config keeps them
-        ));
+        let remote_desktop = Arc::new(
+            RemoteDesktop::new(
+                store.state_dir(),
+                config.desktop_enabled,
+                config.computer.clone(), // rules-allow: the remote desktop owns its settings while the gateway config keeps them
+            )
+            .with_session_files(Arc::clone(&session_files)),
+        );
         let telemetry = Arc::new(crate::telemetry::Telemetry::new(
             &config.telemetry,
             store.state_dir(),

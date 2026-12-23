@@ -587,6 +587,31 @@ impl SessionFileStore {
         Ok(tokio::fs::read(path).await?)
     }
 
+    /// Returns an `ImageReference` for an already-ingested image without re-decoding its bytes.
+    /// Falls back to full validation only if stored dimensions are absent.
+    /// # Errors
+    /// Returns authorization, decoding, or storage errors.
+    pub async fn stored_image_reference(
+        &self,
+        session_id: &SessionId,
+        file_id: &str,
+        detail: ImageDetail,
+    ) -> Result<ImageReference> {
+        let (record, _) = self.resolve(session_id, file_id).await?;
+        let Some([width, height]) = record.image_dimensions else {
+            return self.inspect_image_id(session_id, file_id, detail).await;
+        };
+        let mut image = ImageReference {
+            file: record.file,
+            width,
+            height,
+            detail,
+            rendition: None,
+        };
+        image.rendition = Some(self.prepare_image(session_id, &image).await?);
+        Ok(image)
+    }
+
     /// Resolves an opaque file ID inside the authorized session.
     /// # Errors
     ///

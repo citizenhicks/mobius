@@ -150,3 +150,109 @@ async fn browser_selection_requires_full_access_network_and_gateway_availability
             .expect("worker cleanup");
     }
 }
+
+#[tokio::test]
+async fn stored_image_observation_reuses_ingested_session_file_without_sandbox_read() {
+    use crate::backend::sandbox::{
+        CommandMode, CommandOutput, CommandOutputSink, SandboxBackend, WorkerProcess,
+    };
+
+    struct NoReadSandbox;
+    impl SandboxBackend for NoReadSandbox {
+        fn start_worker(
+            &self,
+            command: &WorkerCommand,
+            _: SandboxMode,
+            _: NetworkAccess,
+        ) -> Result<WorkerProcess> {
+            WorkerProcess::spawn(
+                tokio::process::Command::new(&command.executable).args(&command.arguments),
+            )
+        }
+        fn read<'a>(&'a self, _: &'a str, _: SandboxMode) -> BoxFuture<'a, Result<String>> {
+            Box::pin(async { unreachable!("stored_image must not read text from sandbox") })
+        }
+        fn read_bytes<'a>(
+            &'a self,
+            _: &'a str,
+            _: usize,
+            _: SandboxMode,
+        ) -> BoxFuture<'a, Result<Vec<u8>>> {
+            Box::pin(async { unreachable!("stored_image must not read image bytes from sandbox") })
+        }
+        fn write<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: SandboxMode,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { unreachable!() })
+        }
+        fn execute<'a>(
+            &'a self,
+            _: &'a str,
+            _: SandboxMode,
+            _: NetworkAccess,
+            _: CommandMode,
+            _: CommandOutputSink,
+        ) -> BoxFuture<'a, Result<CommandOutput>> {
+            Box::pin(async { unreachable!() })
+        }
+    }
+
+    let state = tempfile::tempdir().expect("state");
+    let files = Arc::new(SessionFileStore::new(state.path(), None));
+    let session_id: crate::SessionId = "session".parse().expect("session ID");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(32, 24)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    let ingested = files
+        .ingest_screenshot(
+            &session_id,
+            "screenshot.png".into(),
+            png.into_inner(),
+            ImageDetail::Auto,
+        )
+        .await
+        .expect("ingest screenshot");
+    let script = format!(
+        "import sys,struct,json; n=struct.unpack('>I',sys.stdin.buffer.read(4))[0]; sys.stdin.buffer.read(n); data=json.dumps({{'content':[{{'type':'stored_image','file_id':'{}','detail':'auto'}}],'is_error':False}}).encode(); sys.stdout.buffer.write(struct.pack('>I',len(data))+data); sys.stdout.buffer.flush()",
+        ingested.file.id
+    );
+    let tool = Evaluate {
+        files: Arc::clone(&files),
+        runtime: runtime(WorkerCommand {
+            executable: "/usr/bin/python3".into(),
+            arguments: vec!["-c".into(), script],
+        }),
+    };
+    let sandbox = Arc::new(Sandbox::new(Arc::new(NoReadSandbox), ApprovalPolicy::Ask));
+    let permissions = SandboxPermissions::restore(
+        &session_id,
+        SandboxMode::DangerFullAccess,
+        NetworkAccess::Allowed,
+        ["call".into()],
+    )
+    .for_call("call");
+    let result = tool
+        .call(
+            ToolContext::new(Arc::clone(&sandbox), permissions, "turn"),
+            serde_json::json!({"code": "await desktop.screenshotApp(1)", "reset": true}),
+        )
+        .await
+        .expect("stored image tool response");
+    let ToolResponse::Completed { content, is_error } = result else {
+        panic!("expected completed response");
+    };
+    assert!(!is_error);
+    assert_eq!(content.0.len(), 1);
+    match &content.0[0] {
+        ContentPart::Image { image } => {
+            assert_eq!(image.file.id, ingested.file.id);
+            assert_eq!((image.width, image.height), (32, 24));
+        }
+        other => panic!("expected image content part, got {other:?}"),
+    }
+    sandbox.session_end(&session_id).await.expect("cleanup");
+}

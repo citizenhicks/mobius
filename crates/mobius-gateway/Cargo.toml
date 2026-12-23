@@ -57,7 +57,7 @@ plist = { version = "1", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-x11rb = { version = "0.14", features = ["composite", "xtest", "image"] }
+x11rb = { version = "0.14", features = ["composite", "damage", "xtest", "image"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = { version = "1", default-features = false }

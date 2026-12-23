@@ -37,6 +37,39 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 struct Catalog {
     node: NodeDefaults,
     applications: ApplicationDefaults,
+    #[cfg(any(target_os = "linux", test))]
+    desktop_runtime: DesktopRuntimeCatalog,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Linux desktop runtime fields are read by linux.rs on Linux targets"
+    )
+)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DesktopRuntimeCatalog {
+    pub(crate) settle_first_event_ms: u64,
+    pub(crate) settle_quiet_ms: u64,
+    pub(crate) settle_max_ms: u64,
+    pub(crate) type_chunk_chars: usize,
+    pub(crate) screenshot_max_side: u32,
+    pub(crate) a11y_max_nodes: usize,
+    pub(crate) a11y_max_depth: usize,
+    pub(crate) a11y_walk_budget_ms: u64,
+    pub(crate) twin_margin_px: f64,
+    pub(crate) key_aliases: BTreeMap<String, String>,
+    pub(crate) synonyms: SynonymCatalog,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SynonymCatalog {
+    pub(crate) groups: Vec<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -521,6 +554,11 @@ pub(crate) fn resolve_candidates(commands: &[String]) -> Result<PathBuf> {
 
 pub(crate) fn node_version() -> &'static str {
     &CATALOG.node.version
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn desktop_runtime() -> &'static DesktopRuntimeCatalog {
+    &CATALOG.desktop_runtime
 }
 
 pub(crate) fn node_distribution(os: &str, arch: &str) -> Result<(&'static str, &'static str)> {
