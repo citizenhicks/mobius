@@ -125,7 +125,7 @@ final class DesktopLocalGrounder {
             return .point(ocrMatch.point, label: ocrMatch.label, source: ocrMatch.source)
         }
 
-        #if canImport(FoundationModels)
+        #if canImport(FoundationModels) && compiler(>=6.4)
             if #available(macOS 27.0, *),
                 let somMatch = await locateSetOfMark(
                     query: query, near: near, nodes: nodes, image: image, displayFrame: displayFrame)
@@ -340,96 +340,107 @@ final class DesktopLocalGrounder {
             }
         }
 
-        @available(macOS 27.0, *)
-        private func locateSetOfMark(
-            query: String,
-            near: String?,
-            nodes: [DesktopNode],
-            image: CGImage,
-            displayFrame: CGRect
-        ) async -> (point: CGPoint, label: String)? {
-            guard SystemLanguageModel.default.availability == .available else { return nil }
-            let boxes = Self.collectMarkBoxes(nodes: nodes, image: image, displayFrame: displayFrame)
-            guard !boxes.isEmpty, let annotated = Self.drawSetOfMark(on: image, boxes: boxes)
-            else { return nil }
-            let target = near.map { "\(query) (near \($0))" } ?? query
-            let session = LanguageModelSession(
-                instructions:
-                    "A screenshot has numbered red boxes [1]..[N]. Return the box number for the requested UI control, or nil if unsure."
-            )
-            do {
-                let response = try await session.respond(
-                    generating: LocalElementChoice.self,
-                    options: GenerationOptions(temperature: 0.0)
-                ) {
-                    Attachment(annotated)
-                    "Return the box number (1 to \(boxes.count)) for: \(target)"
-                }
-                guard let id = response.content.id, id >= 1, id <= boxes.count else { return nil }
-                let chosen = boxes[id - 1]
-                let pt = Self.mapToDisplay(
-                    chosen.centerPoint,
-                    imageSize: CGSize(width: image.width, height: image.height),
-                    displayFrame: displayFrame)
-                return (pt, "box[\(id)]")
-            } catch {
-                return nil
-            }
-        }
-
-        private static func collectMarkBoxes(
-            nodes: [DesktopNode], image: CGImage, displayFrame: CGRect
-        ) -> [CGRect] {
-            let sx = Double(image.width) / max(displayFrame.width, 1)
-            let sy = Double(image.height) / max(displayFrame.height, 1)
-            var boxes: [CGRect] = []
-            for node in nodes where node.enabled && boxes.count < 24 {
-                guard let frame = node.frame, frame.width >= 10, frame.height >= 10,
-                    frame.width < displayFrame.width * 0.6, frame.height < displayFrame.height * 0.4
-                else { continue }
-                let local = CGRect(
-                    x: (frame.minX - displayFrame.minX) * sx,
-                    y: (frame.minY - displayFrame.minY) * sy,
-                    width: frame.width * sx,
-                    height: frame.height * sy)
-                if local.minX >= 0, local.minY >= 0,
-                    local.maxX <= Double(image.width), local.maxY <= Double(image.height)
-                {
-                    boxes.append(local)
+        #if compiler(>=6.4)
+            @available(macOS 27.0, *)
+            private func locateSetOfMark(
+                query: String,
+                near: String?,
+                nodes: [DesktopNode],
+                image: CGImage,
+                displayFrame: CGRect
+            ) async -> (point: CGPoint, label: String)? {
+                guard SystemLanguageModel.default.availability == .available else { return nil }
+                let boxes = Self.collectMarkBoxes(
+                    nodes: nodes, image: image, displayFrame: displayFrame)
+                guard !boxes.isEmpty, let annotated = Self.drawSetOfMark(on: image, boxes: boxes)
+                else { return nil }
+                let target = near.map { "\(query) (near \($0))" } ?? query
+                let session = LanguageModelSession(
+                    instructions:
+                        "A screenshot has numbered red boxes [1]..[N]. Return the box number for the requested UI control, or nil if unsure."
+                )
+                do {
+                    let response = try await session.respond(
+                        generating: LocalElementChoice.self,
+                        options: GenerationOptions(temperature: 0.0)
+                    ) {
+                        Attachment(annotated)
+                        "Return the box number (1 to \(boxes.count)) for: \(target)"
+                    }
+                    guard let id = response.content.id, id >= 1, id <= boxes.count else {
+                        return nil
+                    }
+                    let chosen = boxes[id - 1]
+                    let pt = Self.mapToDisplay(
+                        chosen.centerPoint,
+                        imageSize: CGSize(width: image.width, height: image.height),
+                        displayFrame: displayFrame)
+                    return (pt, "box[\(id)]")
+                } catch {
+                    return nil
                 }
             }
-            return boxes
-        }
 
-        private static func drawSetOfMark(on image: CGImage, boxes: [CGRect]) -> CGImage? {
-            let width = image.width, height = image.height
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                let ctx = CGContext(
-                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return nil }
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            ctx.setStrokeColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 0.95)
-            ctx.setLineWidth(2)
-            for (index, box) in boxes.enumerated() {
-                let flippedY = Double(height) - box.maxY
-                let rect = CGRect(x: box.minX, y: flippedY, width: box.width, height: box.height)
-                ctx.stroke(rect)
-                let badge = CGRect(x: rect.minX, y: min(Double(height) - 16, rect.maxY - 16), width: 22, height: 16)
-                ctx.setFillColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 0.92)
-                ctx.fill(badge)
-                let label = "\(index + 1)" as NSString
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.boldSystemFont(ofSize: 11),
-                    .foregroundColor: NSColor.white,
-                ]
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-                label.draw(at: NSPoint(x: badge.minX + 3, y: badge.minY + 1), withAttributes: attrs)
-                NSGraphicsContext.restoreGraphicsState()
+            private static func collectMarkBoxes(
+                nodes: [DesktopNode], image: CGImage, displayFrame: CGRect
+            ) -> [CGRect] {
+                let sx = Double(image.width) / max(displayFrame.width, 1)
+                let sy = Double(image.height) / max(displayFrame.height, 1)
+                var boxes: [CGRect] = []
+                for node in nodes where node.enabled && boxes.count < 24 {
+                    guard let frame = node.frame, frame.width >= 10, frame.height >= 10,
+                        frame.width < displayFrame.width * 0.6,
+                        frame.height < displayFrame.height * 0.4
+                    else { continue }
+                    let local = CGRect(
+                        x: (frame.minX - displayFrame.minX) * sx,
+                        y: (frame.minY - displayFrame.minY) * sy,
+                        width: frame.width * sx,
+                        height: frame.height * sy)
+                    if local.minX >= 0, local.minY >= 0,
+                        local.maxX <= Double(image.width), local.maxY <= Double(image.height)
+                    {
+                        boxes.append(local)
+                    }
+                }
+                return boxes
             }
-            return ctx.makeImage()
-        }
+
+            private static func drawSetOfMark(on image: CGImage, boxes: [CGRect]) -> CGImage? {
+                let width = image.width, height = image.height
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                    let ctx = CGContext(
+                        data: nil, width: width, height: height, bitsPerComponent: 8,
+                        bytesPerRow: 0,
+                        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return nil }
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.setStrokeColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 0.95)
+                ctx.setLineWidth(2)
+                for (index, box) in boxes.enumerated() {
+                    let flippedY = Double(height) - box.maxY
+                    let rect = CGRect(
+                        x: box.minX, y: flippedY, width: box.width, height: box.height)
+                    ctx.stroke(rect)
+                    let badge = CGRect(
+                        x: rect.minX, y: min(Double(height) - 16, rect.maxY - 16), width: 22,
+                        height: 16)
+                    ctx.setFillColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 0.92)
+                    ctx.fill(badge)
+                    let label = "\(index + 1)" as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: NSFont.boldSystemFont(ofSize: 11),
+                        .foregroundColor: NSColor.white,
+                    ]
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                    label.draw(
+                        at: NSPoint(x: badge.minX + 3, y: badge.minY + 1), withAttributes: attrs)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                return ctx.makeImage()
+            }
+        #endif
     #else
         private func pickWithShuffleCheck(query: String, candidates: [String]) async -> Int? { nil }
     #endif
