@@ -1,0 +1,3 @@
+# möbius for macOS 0.18.17
+
+Bundles `mobius 0.18.17` and `mobius-gateway 0.18.17` and upgrades native macOS computer control with dynamic Carbon `TIS`/`UCKeyTranslate` keyboard layout resolution, dynamic Electron/Chromium bundle-framework detection, `AXObserver` walk caching and event-driven settle, ImageIO PNG encoding, unchanged-frame SHA-256 gating, zero-copy `StoredImage` screenshot ingestion, semantic desktop primitives (`clickElement`, `fill`, `waitFor`, `setToggle`, `locate`), and a 4-stage local grounding cascade combining AX rules, shuffle-verified Apple Intelligence (`FoundationModels`), two-tier Vision OCR with a bounded `VisionCache`, and macOS 27 `Attachment(CGImage)` Set-of-Mark box picking. Wire 4 and storage 4 are unchanged.

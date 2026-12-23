@@ -1,0 +1,3 @@
+# mobius-gateway 0.18.17
+
+Includes `mobius 0.18.17` and upgrades desktop computer control across macOS and Linux: ingests desktop PNG replies directly into `SessionFileStore` (`fileId` / zero-copy `StoredImage`), gates identical post-action frames with SHA-256 (`unchanged: true`), adds semantic desktop primitives (`clickElement`, `fill`, `waitFor`, `setToggle`, `locate`) with data-driven `defaults.toml` configuration, and adds a zero-dependency Linux AT-SPI2/D-Bus accessibility backend alongside `XDAMAGE` quiet-window settle, cached X11 keymaps with Level-3/AltGr and RAII Unicode typing fallback, chunked typing, batched scroll, and fast 32-bit BGRX/Triangle/Fast-PNG capture. Wire 4 and storage 4 are unchanged.
