@@ -354,6 +354,7 @@ struct DesktopRuntimeTests {
     }
 
     @Test func localGrounderResolvesSyntheticImageViaVisionOCRAndCachesHits() async throws {
+        _ = NSApplication.shared
         // Render a crisp synthetic UI image with two text buttons to exercise Vision OCR + PNG encode.
         let width = 640, height = 240
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))

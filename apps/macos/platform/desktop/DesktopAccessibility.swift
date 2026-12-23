@@ -319,7 +319,7 @@ extension DesktopRuntime {
     ) -> String? {
         guard let frame = frameRect(position: attrs[kAXPositionAttribute], size: attrs[kAXSizeAttribute])
         else { return nil }
-        var best: (text: String, dy: Double)?
+        var best: (text: String, dy: CGFloat)?
         for sibling in siblings.suffix(4) {
             let sAttrs = copyAttributes(
                 sibling, [kAXRoleAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute])

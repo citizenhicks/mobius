@@ -222,21 +222,23 @@ final class DesktopLocalGrounder {
         in image: CGImage, level: VNRequestTextRecognitionLevel = .fast
     ) async -> [OCRBox] {
         await Task.detached(priority: .userInitiated) {
+            let cpu = MLComputeDevice.allComputeDevices.first(where: {
+                if case .cpu = $0 { return true }
+                return false
+            })
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = level
             request.usesLanguageCorrection = true
-            if level == .accurate,
-                let cpu = MLComputeDevice.allComputeDevices.first(where: {
-                    if case .cpu = $0 { return true }
-                    return false
-                })
-            {
+            if level == .accurate, let cpu {
                 request.setComputeDevice(cpu, for: .main)
             }
             let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            guard (try? handler.perform([request])) != nil,
-                let observations = request.results
-            else { return [] }
+            if (try? handler.perform([request])) == nil {
+                guard level != .accurate, let cpu else { return [] }
+                request.setComputeDevice(cpu, for: .main)
+                guard (try? handler.perform([request])) != nil else { return [] }
+            }
+            guard let observations = request.results else { return [] }
             let width = Double(image.width), height = Double(image.height)
             return observations.compactMap { observation -> OCRBox? in
                 guard let candidate = observation.topCandidates(1).first,

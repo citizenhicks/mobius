@@ -222,7 +222,7 @@ enum DesktopSemantics {
         guard let oldCenter = target.center else { return .ambiguous }
         let nearest = matches.compactMap { node -> (DesktopNode, Double)? in
             guard let c = node.center else { return nil }
-            return (node, hypot(c.x - oldCenter.x, c.y - oldCenter.y))
+            return (node, Double(hypot(c.x - oldCenter.x, c.y - oldCenter.y)))
         }.min { $0.1 < $1.1 }
         if let nearest, nearest.1 <= tolerance { return .found(nearest.0) }
         return .ambiguous
