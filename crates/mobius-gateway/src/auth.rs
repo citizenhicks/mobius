@@ -36,14 +36,12 @@ pub(crate) fn is_local_operator(id: &str) -> bool {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AuthState {
     pending_pairing: Option<PendingPairing>,
     clients: Vec<ClientToken>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PendingPairing {
     channel_pin: [u8; 32],
     digest: [u8; 32],
@@ -51,7 +49,6 @@ struct PendingPairing {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ClientToken {
     channel_pin: [u8; 32],
     id: String,

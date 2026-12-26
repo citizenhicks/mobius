@@ -51,7 +51,6 @@ impl std::fmt::Debug for ResolvedCredential {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StoredCredential {
     provider: String,
     api_key: String,
@@ -62,7 +61,6 @@ struct StoredCredential {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct UsageHistory {
     days: BTreeMap<u64, BTreeMap<String, TokenUsage>>,
 }
@@ -235,7 +233,7 @@ impl ConfigStore {
             MAX_CONFIG_BYTES,
             "gateway configuration",
         )?;
-        let config: GatewayConfig = toml::from_slice(&contents).map_err(|error| {
+        let mut config: GatewayConfig = toml::from_slice(&contents).map_err(|error| {
             // An older schema may contain fields the current decoder rejects.
             #[derive(Deserialize)]
             struct StorageHeader {
@@ -251,6 +249,7 @@ impl ConfigStore {
                 store.path.display()
             ))
         })?;
+        config.normalize_stored();
         config.validate()?;
         BOT_DATABASE.check_existing(&store.state_dir.join(STATE_FILE))?;
         CHECKPOINT_DATABASE.check_existing(&store.checkpoints_path())?;

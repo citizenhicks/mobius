@@ -41,8 +41,7 @@ pub use self::store::{
 pub(crate) use self::store::{UsageStore, validate_credential};
 pub use self::validation::validate_agent_composition;
 use self::validation::{
-    invalid_cloudflare_hostname, validate_agent_composition_with_ceilings,
-    validate_cloudflare_token, validate_configured_provider,
+    invalid_cloudflare_hostname, validate_cloudflare_token, validate_configured_provider,
     validate_configured_provider_selection, validate_custom_model_route_count,
 };
 pub(crate) use self::validation::{validate_bot_compatibility, validate_mobius_settings};
@@ -114,7 +113,6 @@ pub const DEFAULT_CONTEXT_WINDOW: i64 = 272_000;
 
 /// Certificate paths required by a TLS listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     /// The certificate.
     pub certificate: PathBuf,
@@ -124,7 +122,7 @@ pub struct TlsConfig {
 
 /// Cloudflare Tunnel exposure selected for this gateway.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum CloudflareConfig {
     /// Account-free tunnel with an address assigned at process startup.
     Quick,
@@ -137,7 +135,6 @@ pub enum CloudflareConfig {
 
 /// Durable machine-wide settings and defaults for one gateway process.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
     storage: u32,
     /// Gateway lifecycle and private ingress.
@@ -184,7 +181,6 @@ pub struct GatewayConfig {
 
 /// One durable provider selection and its gateway model and reasoning catalogs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ConfiguredProvider {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) image_defaults: BTreeMap<String, mobius::backend::model::ImageDefaults>,
@@ -253,7 +249,6 @@ pub(crate) const fn listed(kind: SessionKind) -> bool {
 
 /// Chat ownership and workspace, independent of Bot configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ChatSpec {
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) attached_folders: Vec<PathBuf>,
@@ -274,29 +269,13 @@ const fn visible() -> bool {
 }
 
 impl Default for AgentComposition {
-    fn default() -> Self {
-        Self::defaults_with_ceilings(mobius::middleware::subagents::SubagentCeilings::default())
-    }
-}
-
-impl AgentComposition {
     #[expect(
         clippy::expect_used,
         reason = "the embedded default provider manifest always lists a web-search mode"
     )]
-    pub(crate) fn defaults_with_ceilings(
-        ceilings: mobius::middleware::subagents::SubagentCeilings,
-    ) -> Self {
+    fn default() -> Self {
         let provider = default_provider();
         let model = provider.default_model().and_then(|id| provider.model(id));
-        let mut middleware = crate::harness::mobius::middleware_manifest::default_config(ceilings);
-        middleware.set_setting(
-            mobius::backend::sandbox::MANIFEST.id,
-            "approval_policy",
-            Some(mobius::protocol::FrontendSettingValue::String(
-                "full_access".into(),
-            )),
-        );
         Self {
             provider: ProviderConfig {
                 instance: provider.id().into(),
@@ -314,7 +293,7 @@ impl AgentComposition {
                     .expect("default provider web-search manifest"),
                 tool_discovery: None,
             },
-            middleware,
+            middleware: crate::harness::mobius::middleware_manifest::default_config(),
             extensions: BTreeSet::new(),
             system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
             max_model_steps: DEFAULT_MAX_MODEL_STEPS as u64,
@@ -371,6 +350,18 @@ impl GatewayConfig {
             default_dictation: None,
             configured_providers: BTreeMap::new(),
             installed_extensions: BTreeMap::new(),
+        }
+    }
+
+    /// Drops retired or unrecognized persisted settings and fills new required defaults.
+    pub(crate) fn normalize_stored(&mut self) {
+        if let Some(defaults) = &mut self.bot_defaults {
+            crate::harness::mobius::middleware_manifest::normalize_stored(
+                &mut defaults.config.middleware,
+            );
+        }
+        if let Some(routing) = &mut self.auto_routing {
+            auto_routing::normalize_stored(routing);
         }
     }
 
@@ -578,7 +569,7 @@ impl GatewayConfig {
         if let Some(selection) = default_selection {
             let config = AgentComposition {
                 provider: selection,
-                ..AgentComposition::defaults_with_ceilings(next.execution.subagent_ceilings)
+                ..AgentComposition::default()
             };
             next.bot_defaults = Some(VersionedAgentConfig {
                 revision: 1,
@@ -756,10 +747,7 @@ impl GatewayConfig {
                     "configuration revision must be positive".into(),
                 ));
             }
-            validate_agent_composition_with_ceilings(
-                &default.config,
-                self.execution.subagent_ceilings,
-            )?;
+            validate_mobius_settings(&default.config)?;
             let selection = &default.config.provider;
             let configured = self
                 .configured_providers

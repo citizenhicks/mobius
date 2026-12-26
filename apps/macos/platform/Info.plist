@@ -14,7 +14,7 @@
     <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>0.2.0</string>
     <key>LSEnvironment</key><dict><key>MallocNanoZone</key><string>0</string></dict>
-    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSMinimumSystemVersion</key><string>27.3</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Dictate messages and talk to your möbius chats.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe dictated messages on this Mac.</string>

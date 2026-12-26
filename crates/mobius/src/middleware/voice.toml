@@ -1,4 +1,4 @@
-default_enabled = true
+default_enabled = false
 # Editable text owned by this middleware.
 manifest_description = "Talk with the Bot in a live voice call"
 manifest_label = "Voice"

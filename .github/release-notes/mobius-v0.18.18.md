@@ -1,0 +1,3 @@
+# mobius 0.18.18
+
+Updates default middleware and agent configuration in their owning manifests: defaults `tools.mode` to Code Mode (`code`), sets `sandbox` approval policy default to `full_access`, enables only `compaction` (with `allow_model_compaction = "on"`) and `subagents` by default among optional middleware, raises `subagents.max_agents` default to `1024` (removing `SubagentCeilings` in favor of `SubagentLimits::new`), raises `DEFAULT_MAX_MODEL_STEPS` to `4096`, and allows `embedded_config!`, `Checkpoint`, and provider/image presets to ignore unrecognized persisted fields on load. Wire 4 and storage 4 are unchanged.

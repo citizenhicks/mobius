@@ -42,7 +42,7 @@ sign-in runs in the system authentication session.
 
 ## Build and run
 
-Requires Apple Silicon, macOS 26+, Xcode command-line tools, Rust 1.100.0, CMake and
+Requires Apple Silicon, macOS 27.3+, Xcode 27.3+, Rust 1.100.0, CMake and
 Ninja (`brew install cmake ninja`). The app is a member of the root Cargo workspace and shares
 `Cargo.lock`, `target/`, and `crates/*` with the framework, gateway, and CLI. Swift Package Manager
 fetches the pinned, namespaced LiveKitWebRTC framework for native voice, and the first
@@ -81,7 +81,10 @@ namespaced WebRTC SDK so it can coexist with Chromium; every bundle is checked f
 duplicate Objective-C classes.
 
 Dictation, voice and computer control need the matching macOS permissions, and
-computer control stays off until enabled in Settings. App actions return app-scoped
+computer control stays off until enabled in Settings. In System Settings → Privacy & Security →
+System & App Protection Override, click +, select möbius and choose the apps to control.
+macOS access and the Bot’s Allow Once or Always Allow choice are independent.
+App actions return app-scoped
 screenshots; full-display capture is an explicit `desktop.screenshot(displayId)`.
 
 ## Checks

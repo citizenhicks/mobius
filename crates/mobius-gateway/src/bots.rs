@@ -96,7 +96,6 @@ pub(crate) struct BotStore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct StoredRoutine {
     #[serde(default)]
     pub(crate) answer_in: crate::wire::RoutineDestination,
@@ -111,7 +110,6 @@ pub(crate) struct StoredRoutine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct StoredRoutineBinding {
     pub(crate) definition: RoutineBinding,
     pub(crate) next_due_at: Option<i64>,
@@ -322,7 +320,6 @@ pub(crate) struct RoutineDeletion {
 
 /// Durable forward-recovery record for a cross-owner Bot cascade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct PendingBotDeletion {
     pub(crate) bot_id: Arc<str>,
     pub(crate) expected_revision: u64,
@@ -347,7 +344,6 @@ impl ActiveRoutineRun {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BotState {
     bots: Vec<StoredBot>,
     routines: Vec<StoredRoutine>,
@@ -355,7 +351,6 @@ struct BotState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StoredBot {
     id: Arc<str>,
     handle: Arc<str>,
@@ -378,7 +373,19 @@ struct BotConfig {
 impl TryFrom<Arc<VersionedAgentConfig>> for BotConfig {
     type Error = Error;
 
-    fn try_from(versioned: Arc<VersionedAgentConfig>) -> Result<Self> {
+    fn try_from(mut versioned: Arc<VersionedAgentConfig>) -> Result<Self> {
+        if let HarnessConfig::Mobius(composition) = &versioned.config {
+            let mut normalized = composition.middleware.clone(); // rules-allow: disk load drops retired or unrecognized middleware keys before validation
+            crate::harness::mobius::middleware_manifest::normalize_stored(&mut normalized);
+            if normalized != composition.middleware {
+                let mut next_composition = (**composition).clone(); // rules-allow: normalized stored composition owns its cleaned middleware copy
+                next_composition.middleware = normalized;
+                versioned = Arc::new(VersionedAgentConfig {
+                    revision: versioned.revision,
+                    config: HarnessConfig::Mobius(Arc::new(next_composition)),
+                });
+            }
+        }
         let approval = crate::harness::validate_stored(&versioned.config)?;
         Ok(Self {
             versioned,
@@ -549,15 +556,7 @@ impl BotStore {
         if self.storage.load_catalog()?.is_some() {
             return Ok(None);
         }
-        let mut config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
-        let compaction = mobius::middleware::compaction::MANIFEST.id;
-        config.middleware.enabled.clear();
-        config.middleware.set_enabled(compaction, true);
-        config.middleware.set_setting(
-            compaction,
-            "allow_model_compaction",
-            Some(mobius::protocol::FrontendSettingValue::String("on".into())),
-        );
+        let config = defaults.config.clone(); // rules-allow: callers keep their borrowed defaults; the seeded Bot owns its config
         let approval = ApprovalMode::Mobius(Arc::new(
             crate::harness::mobius::middleware_manifest::MobiusSettings::parse(&config.middleware)?,
         ));

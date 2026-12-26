@@ -26,9 +26,8 @@ struct DesktopRuntimeTests {
         defer { runtime.disconnected() }
         runtime.enabled = true
         #expect(prompts.map(\.0) == [.accessibility] && prompts[0].1)
-        #expect(
-            runtime.reason?.contains("Waiting for \(DesktopPermission.accessibility.name)") == true
-                && messages.isEmpty)
+        #expect(runtime.reason?.contains("Waiting for System & App Protection Override") == true)
+        #expect(messages.isEmpty)
         permissions.accessibility = true
         runtime.refreshPermissions()
         #expect(prompts.map(\.0) == [.accessibility, .screenRecording] && messages.isEmpty)
@@ -124,6 +123,54 @@ struct DesktopRuntimeTests {
         #expect(runtime.appChoiceSummary == nil)
     }
 
+    @Test func macOSAccessIsCheckedPerTargetWithoutChangingBotConsent() throws {
+        var allowed: Set<String> = ["com.apple.Safari"]
+        let runtime = DesktopRuntime(
+            defaults: isolatedDefaults(), readPermissions: { (true, true) },
+            canControl: { allowed.contains($0) }, present: { _, _ in Issue.record("Unexpected prompt") },
+            askToUse: { _ in Issue.record("Unexpected bot approval"); return .deny })
+        runtime.onceApps = ["com.apple.mail"]
+        #expect(runtime.hasPermissions && runtime.statusBits & 64 == 0)
+        try runtime.requireTargetAccess("com.apple.Safari")
+        #expect(throws: DesktopError.self) { try runtime.requireTargetAccess("com.apple.mail") }
+        #expect(throws: DesktopError.self) { try runtime.requireTargetAccess(nil) }
+        #expect(throws: DesktopError.self) { try runtime.requirePointerAccess(nil) }
+        allowed = ["com.apple.mail"]
+        #expect(throws: DesktopError.self) { try runtime.requireTargetAccess("com.apple.Safari") }
+        try runtime.requireTargetAccess("com.apple.mail")
+        #expect(runtime.onceApps == ["com.apple.mail"] && runtime.appChoices.isEmpty)
+        allowed.insert(DesktopRuntime.allApplicationsTarget)
+        runtime.refreshPermissions()
+        #expect(runtime.statusBits & 64 != 0)
+        try runtime.requirePointerAccess(nil)
+    }
+
+    @Test(.enabled("Requires an available GUI app") {
+        await DesktopRuntimeTests.runningCaptureApp() != nil
+    })
+    func deniedTargetStopsBeforeBotApprovalAndBlocksRetainedScreenshots() async throws {
+        let app = try #require(Self.runningCaptureApp())
+        let bundle = try #require(app.bundleIdentifier)
+        var allowed = false
+        var prompts = 0
+        let runtime = DesktopRuntime(
+            defaults: isolatedDefaults(), readPermissions: { (true, true) },
+            canControl: { allowed && $0 == bundle }, present: { _, _ in Issue.record("Unexpected prompt") },
+            askToUse: { _ in prompts += 1; return .once })
+        let request = JSONValue.object(["pid": .integer(Int64(app.processIdentifier))])
+        await #expect(throws: DesktopError.self) { _ = try await runtime.screenshotTarget(request) }
+        #expect(prompts == 0)
+        allowed = true
+        _ = try await runtime.screenshotTarget(request)
+        #expect(prompts == 1)
+        runtime.lastActionTarget = (app, nil)
+        allowed = false
+        await #expect(throws: DesktopError.self) {
+            _ = try await runtime.screenshotTarget(.object(["afterAction": .bool(true)]))
+        }
+        #expect(prompts == 1 && runtime.onceApps == [bundle])
+    }
+
     @Test(
         .enabled("Requires an available GUI app") {
             await DesktopRuntimeTests.runningCaptureApp() != nil
@@ -134,7 +181,8 @@ struct DesktopRuntimeTests {
         let app = try #require(Self.runningCaptureApp())
         var pending: CheckedContinuation<DesktopAppChoice, Never>?
         let runtime = DesktopRuntime(
-            defaults: isolatedDefaults(), readPermissions: { (true, true) }, present: { _, _ in },
+            defaults: isolatedDefaults(), readPermissions: { (true, true) },
+            canControl: { _ in true }, present: { _, _ in },
             askToUse: { _ in await withCheckedContinuation { pending = $0 } })
         let action = Task {
             try await runtime.perform(
@@ -195,6 +243,7 @@ struct DesktopRuntimeTests {
         NSWorkspace.shared.runningApplications.first {
             $0.activationPolicy == .regular
                 && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                && $0.bundleIdentifier != nil
                 && !DesktopRuntime.neverControlled.contains($0.bundleIdentifier ?? "")
                 && $0.bundleIdentifier != Bundle.main.bundleIdentifier
         }

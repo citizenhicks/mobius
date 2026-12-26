@@ -99,7 +99,7 @@ macro_rules! embedded_config {
     ) => {
         $(#[$attribute])*
         #[derive(serde::Serialize, serde::Deserialize)]
-        #[serde(default, deny_unknown_fields)]
+        #[serde(default)]
         $visibility struct $name {
             $($(#[$field_attribute])* $field_visibility $field: $type,)*
         }
@@ -127,7 +127,7 @@ macro_rules! embedded_config {
     ) => {
         $(#[$attribute])*
         #[derive(Clone, serde::Serialize, serde::Deserialize)]
-        #[serde(default, deny_unknown_fields)]
+        #[serde(default)]
         $visibility struct $name {
             $($(#[$field_attribute])* $field_visibility $field: $type,)*
         }

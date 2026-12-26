@@ -90,7 +90,7 @@ ditto "$native_dir/LiveKitWebRTC.framework" "$app/Contents/Frameworks/LiveKitWeb
 bash "$app_dir/scripts/channel-art.sh" "$app_dir/platform/resources" "$native_dir/channel-art"
 cp "$native_dir/channel-art/ChannelAppearance.plist" "$app/Contents/Resources/"
 xcrun actool "$native_dir/channel-art/AppIcon.icon" \
-    --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 \
+    --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 27.3 \
     --target-device mac --app-icon AppIcon --output-partial-info-plist "$native_dir/icon-info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Merge '$native_dir/icon-info.plist'" "$app/Contents/Info.plist"
 cp "$core_dir/LICENSE" "$core_dir/NOTICE" "$app/Contents/Resources/"

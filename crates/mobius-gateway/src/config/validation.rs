@@ -16,8 +16,7 @@ pub(crate) fn validate_bot_compatibility(
     config: &AgentComposition,
     catalogs: mobius::middleware::manifest::ModelCatalogs<'_>,
 ) -> Result<MobiusSettings> {
-    let settings =
-        validate_agent_composition_with_ceilings(config, gateway.execution.subagent_ceilings)?;
+    let settings = validate_mobius_settings(config)?;
     let selection = &config.provider;
     let configured = gateway
         .configured_providers
@@ -64,15 +63,6 @@ pub fn validate_agent_composition(
 
 /// Validates a composition's structure, returning its parsed middleware settings.
 pub(crate) fn validate_mobius_settings(config: &AgentComposition) -> Result<MobiusSettings> {
-    let maximum = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
-    let ceilings = mobius::middleware::subagents::SubagentCeilings::new(u8::MAX, maximum, maximum)?;
-    validate_agent_composition_with_ceilings(config, ceilings)
-}
-
-pub(crate) fn validate_agent_composition_with_ceilings(
-    config: &AgentComposition,
-    ceilings: mobius::middleware::subagents::SubagentCeilings,
-) -> Result<MobiusSettings> {
     if config.max_model_steps == 0 {
         return Err(Error::Invalid(
             "maximum model steps must be positive".into(),
@@ -87,7 +77,7 @@ pub(crate) fn validate_agent_composition_with_ceilings(
     }
     crate::harness::mobius::extensions::validate_ids(&config.extensions)?;
     validate_provider_config(&config.provider)?;
-    crate::harness::mobius::middleware_manifest::validate(&config.middleware, ceilings)?;
+    crate::harness::mobius::middleware_manifest::validate(&config.middleware)?;
     let settings = MobiusSettings::parse(&config.middleware)?;
     validate_computer_control_policy(config, settings.approval_policy)?;
     Ok(settings)

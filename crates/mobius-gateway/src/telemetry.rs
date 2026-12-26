@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Durable endpoint configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct TelemetryConfig {
     /// Transport settings controlled locally by the gateway operator.
     pub policy: TelemetryPolicy,
@@ -110,7 +110,6 @@ impl Snapshot {
 
 /// One collector subscription. Secret values are never persisted here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TelemetrySink {
     /// Unique stable identifier.
     pub id: String,

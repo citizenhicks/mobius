@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "MobiusNative",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS("27.0")],
     products: [.library(name: "MobiusNative", type: .dynamic, targets: ["MobiusNative"])],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.4"),

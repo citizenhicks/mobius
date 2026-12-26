@@ -32,7 +32,7 @@ final class NativeDictation {
     /// 0 unsupported, 1 not downloaded, 2 downloading, 3 installed.
     private(set) static var model: UInt8 = 0
     private var analyzer: SpeechAnalyzer?
-    private var input: AsyncStream<AnalyzerInput>.Continuation?
+    private var input: AsyncStream<AVReadOnlyAudioPCMBuffer>.Continuation?
     private var transcription: Task<Void, Never>?
     private var silence: Task<Void, Never>?
     private var generation = UUID()
@@ -122,7 +122,7 @@ final class NativeDictation {
         guard self.generation == generation else { return }
         self.analyzer = analyzer
         let sequence = try capture(format, generation: generation)
-        try await analyzer.start(inputSequence: sequence)
+        try await analyzer.start(inputSequence: sequence.map { AnalyzerInput(buffer: AVAudioPCMBuffer(copying: $0)) })
         guard self.generation == generation else { return }
         recordingStarted()
         endAfterSilence(seconds: 10, generation: generation)
@@ -175,8 +175,8 @@ final class NativeDictation {
         }
     }
 
-    private func capture(_ format: AVAudioFormat, generation: UUID) throws -> AsyncStream<AnalyzerInput> {
-        let (sequence, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
+    private func capture(_ format: AVAudioFormat, generation: UUID) throws -> AsyncStream<AVReadOnlyAudioPCMBuffer> {
+        let (sequence, input) = AsyncStream.makeStream(of: AVReadOnlyAudioPCMBuffer.self)
         self.input = input
         try startEngine(analyzing: format, into: input)
         // AirPods connecting, or any other input switch, stops the engine and changes the
@@ -198,10 +198,10 @@ final class NativeDictation {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: false) else {
             throw DesktopError("Dictation audio format is unavailable.")
         }
-        let samples: AsyncStream<AnalyzerInput>
+        let samples: AsyncStream<AVReadOnlyAudioPCMBuffer>
         #if MOBIUS_SNAPSHOT
         if let file {
-            let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
+            let (stream, continuation) = AsyncStream.makeStream(of: AVReadOnlyAudioPCMBuffer.self)
             input = continuation
             let audio = try AVAudioFile(forReading: file)
             // Exercise capture callbacks larger than a gateway audio frame in snapshot runs.
@@ -211,7 +211,7 @@ final class NativeDictation {
             while audio.framePosition < audio.length {
                 try audio.read(into: source, frameCount: callbackFrames)
                 guard let sample = Self.convert(source, with: converter) else { throw DesktopError("Failed to convert fixture audio.") }
-                continuation.yield(AnalyzerInput(buffer: sample))
+                continuation.yield(AVReadOnlyAudioPCMBuffer(copying: sample))
             }
             samples = stream
         } else { samples = try capture(format, generation: generation) }
@@ -221,11 +221,10 @@ final class NativeDictation {
         remote.start()
         recordingStarted()
         transcription = Task { [weak self] in
-            for await sample in samples {
+            for await buffer in samples {
                 guard self?.generation == generation else { return }
-                let buffer = sample.buffer
-                if let channel = buffer.int16ChannelData {
-                    remote.append(Data(bytes: channel[0], count: Int(buffer.frameLength) * 2))
+                if case .int16(let channel) = buffer.channelData(0) {
+                    remote.append(channel.withUnsafeBytes { Data($0) })
                 }
             }
             guard self?.generation == generation else { return }
@@ -281,7 +280,7 @@ final class NativeDictation {
     /// Taps the engine's current input; a converter adapts each input format to the
     /// analyzer's, so an input switch needs only a fresh tap.
     private func startEngine(
-        analyzing format: AVAudioFormat, into input: AsyncStream<AnalyzerInput>.Continuation
+        analyzing format: AVAudioFormat, into input: AsyncStream<AVReadOnlyAudioPCMBuffer>.Continuation
     ) throws {
         if engine.isRunning { engine.stop() }
         if tapped { engine.inputNode.removeTap(onBus: 0) }
@@ -295,16 +294,17 @@ final class NativeDictation {
     /// The tap runs on the audio render thread, so its closure must not be main-actor code.
     nonisolated private static func installTap(
         on node: AVAudioInputNode, analyzing analyzerFormat: AVAudioFormat,
-        into input: AsyncStream<AnalyzerInput>.Continuation
+        into input: AsyncStream<AVReadOnlyAudioPCMBuffer>.Continuation
     ) throws {
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
             let converter = AVAudioConverter(from: format, to: analyzerFormat)
         else { throw DesktopError("No microphone input is available.") }
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format) { audio, _ in
+            let buffer = AVAudioPCMBuffer(copying: audio)
             DictationMeter.shared.record(buffer)
             if let converted = convert(buffer, with: converter) {
-                input.yield(AnalyzerInput(buffer: converted))
+                input.yield(AVReadOnlyAudioPCMBuffer(copying: converted))
             }
         }
     }

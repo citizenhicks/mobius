@@ -27,8 +27,8 @@ async fn committed_statistics_follow_actual_tool_results_and_match_terminal_work
                         .into_iter()
                         .map(|path| {
                             serde_json::json!({
-                                "type":"function_call", "call_id":path, "name":"read_file",
-                                "arguments":serde_json::json!({"path":path}).to_string()
+                                "type":"function_call", "call_id":path, "name":"execute_code",
+                                "arguments":serde_json::json!({"code":format!("await read_file(path={path:?})")}).to_string()
                             })
                         })
                         .collect()

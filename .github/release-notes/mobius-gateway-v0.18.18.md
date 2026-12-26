@@ -1,0 +1,3 @@
+# mobius-gateway 0.18.18
+
+Includes `mobius 0.18.18`, unifies the built-in `@mobius` Bot and `bot_defaults` onto one manifest-driven default composition (Code Mode tool calling, `compaction` with `allow_model_compaction = "on"`, `subagents` with `max_agents = 1024`, `max_model_steps = 4096`, and `full_access` approval policy), removes host-level `[execution]` subagent ceilings, and makes persisted gateway configuration, Bot records, credentials, usage, and operator policy loading gracefully ignore unrecognized or retired fields without requiring manual migration. Wire 4 and storage 4 are unchanged.

@@ -29,7 +29,7 @@ mobius::embedded_config! {
 
 /// Local foreground command holding a host inhibitor until stdin closes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct ActivityHookConfig {
     /// Absolute trusted executable followed by its arguments; no shell is added.
     pub command: Vec<String>,

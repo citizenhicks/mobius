@@ -295,12 +295,7 @@ pub(crate) fn build_prepared_bot(
         || config
             .middleware
             .enabled(mobius::middleware::subagents::MANIFEST.id))
-    .then(|| {
-        crate::harness::mobius::middleware_manifest::subagent_limits(
-            &config.middleware,
-            gateway.execution.subagent_ceilings,
-        )
-    })
+    .then(|| crate::harness::mobius::middleware_manifest::subagent_limits(&config.middleware))
     .transpose()?;
     Ok(PreparedBot {
         stale: std::sync::atomic::AtomicBool::new(false),

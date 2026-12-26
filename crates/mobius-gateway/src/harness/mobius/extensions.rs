@@ -34,7 +34,6 @@ const MAX_PATH_BYTES: usize = 4_096;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ExtensionSource {
     pub(crate) url: Arc<str>,
     pub(crate) reference: Option<Arc<str>>,
@@ -42,7 +41,6 @@ pub(crate) struct ExtensionSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct InstalledExtension {
     pub(crate) kind: ExtensionKind,
     pub(crate) name: Arc<str>,

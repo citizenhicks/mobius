@@ -245,7 +245,7 @@ async fn automatic_plaintext_checkpoint_survives_recreation_and_keeps_the_prefix
         requests[2]
             .tools
             .iter()
-            .all(|tool| tool.name != "new_context")
+            .any(|tool| tool.name == "new_context")
     );
     assert!(requests[3].input.starts_with(&requests[2].input));
 }

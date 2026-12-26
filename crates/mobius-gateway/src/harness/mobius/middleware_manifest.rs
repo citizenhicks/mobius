@@ -1,13 +1,12 @@
 //! Gateway composition registry for core-owned middleware manifests.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use mobius::backend::sandbox::ApprovalPolicy;
-use mobius::middleware::manifest::{MiddlewareManifest, MiddlewareSettingManifest, ModelCatalogs};
-use mobius::middleware::subagents::{SubagentCeilings, SubagentLimits};
+use mobius::middleware::manifest::{MiddlewareManifest, ModelCatalogs};
+use mobius::middleware::subagents::SubagentLimits;
 use mobius::middleware::tools::ToolMode;
 use mobius::protocol::{ActiveMessageDelivery, FrontendSettingValue, MiddlewareFeature};
 
@@ -40,16 +39,6 @@ pub(crate) enum BuiltinMiddleware {
 pub(crate) struct MiddlewareRegistration {
     pub(crate) kind: BuiltinMiddleware,
     pub(crate) manifest: &'static MiddlewareManifest,
-}
-
-impl MiddlewareRegistration {
-    /// Returns settings bounded by the operator's ceilings.
-    fn settings(&self, ceilings: SubagentCeilings) -> Cow<'static, [MiddlewareSettingManifest]> {
-        match self.kind {
-            BuiltinMiddleware::Subagents => Cow::Owned(ceilings.settings()),
-            _ => Cow::Borrowed(self.manifest.settings),
-        }
-    }
 }
 
 pub(crate) static MIDDLEWARE: std::sync::LazyLock<[MiddlewareRegistration; 19]> =
@@ -134,29 +123,14 @@ pub(crate) static MIDDLEWARE: std::sync::LazyLock<[MiddlewareRegistration; 19]> 
         ]
     });
 
-pub(crate) fn features(
-    catalogs: ModelCatalogs<'_>,
-    ceilings: SubagentCeilings,
-) -> Vec<MiddlewareFeature> {
+pub(crate) fn features(catalogs: ModelCatalogs<'_>) -> Vec<MiddlewareFeature> {
     MIDDLEWARE
         .iter()
-        .map(|entry| {
-            let settings = entry.settings(ceilings);
-            let mut feature = MiddlewareManifest {
-                settings: &[],
-                ..*entry.manifest
-            }
-            .feature(catalogs);
-            feature.settings = settings
-                .iter()
-                .map(|setting| setting.schema(catalogs))
-                .collect();
-            feature
-        })
+        .map(|entry| entry.manifest.feature(catalogs))
         .collect()
 }
 
-pub(crate) fn default_config(ceilings: SubagentCeilings) -> MiddlewareConfig {
+pub(crate) fn default_config() -> MiddlewareConfig {
     let mut config = MiddlewareConfig {
         enabled: BTreeSet::new(),
         settings: BTreeMap::new(),
@@ -166,15 +140,49 @@ pub(crate) fn default_config(ceilings: SubagentCeilings) -> MiddlewareConfig {
         if !manifest.required {
             config.set_enabled(manifest.id, manifest.default_enabled);
         }
-        for setting in entry.settings(ceilings).iter() {
+        for setting in manifest.settings {
             config.set_setting(manifest.id, setting.id(), setting.default_value());
         }
     }
     config
 }
 
-pub(crate) fn validate(config: &MiddlewareConfig, ceilings: SubagentCeilings) -> Result<()> {
-    let features = features(ModelCatalogs::default(), ceilings);
+pub(crate) fn normalize_stored(config: &mut MiddlewareConfig) {
+    config.enabled.retain(|id| {
+        MIDDLEWARE
+            .iter()
+            .any(|entry| entry.manifest.id == id && !entry.manifest.required)
+    });
+    config.settings.retain(|middleware_id, settings| {
+        let Some(entry) = MIDDLEWARE
+            .iter()
+            .find(|entry| entry.manifest.id == middleware_id)
+        else {
+            return false;
+        };
+        settings.retain(|setting_id, _| {
+            entry
+                .manifest
+                .settings
+                .iter()
+                .any(|setting| setting.id() == setting_id)
+        });
+        !settings.is_empty()
+    });
+    for entry in MIDDLEWARE.iter() {
+        for setting in entry.manifest.settings {
+            if config.setting(entry.manifest.id, setting.id()).is_none()
+                && setting.validate(entry.manifest.id, None).is_err()
+                && let Some(default) = setting.default_value()
+            {
+                config.set_setting(entry.manifest.id, setting.id(), Some(default));
+            }
+        }
+    }
+}
+
+pub(crate) fn validate(config: &MiddlewareConfig) -> Result<()> {
+    let features = features(ModelCatalogs::default());
     for id in config.entries() {
         if let Some(policy) = config.disabled_by(&features, id) {
             return Err(Error::Invalid(format!(
@@ -210,15 +218,14 @@ pub(crate) fn validate(config: &MiddlewareConfig, ceilings: SubagentCeilings) ->
         }
     }
     for entry in MIDDLEWARE.iter() {
-        let settings = entry.settings(ceilings);
-        for setting in settings.iter() {
+        for setting in entry.manifest.settings {
             setting.validate(
                 entry.manifest.id,
                 config.setting(entry.manifest.id, setting.id()),
             )?;
         }
     }
-    subagent_limits(config, ceilings)?;
+    subagent_limits(config)?;
     Ok(())
 }
 
@@ -354,10 +361,7 @@ pub(crate) fn integer_setting(
     }
 }
 
-pub(crate) fn subagent_limits(
-    config: &MiddlewareConfig,
-    ceilings: SubagentCeilings,
-) -> Result<SubagentLimits> {
+pub(crate) fn subagent_limits(config: &MiddlewareConfig) -> Result<SubagentLimits> {
     let value = |id| integer_setting(config, mobius::middleware::subagents::MANIFEST.id, id);
     let max_depth = u8::try_from(value("max_depth")?).map_err(|error| {
         Error::Invalid(format!(
@@ -374,7 +378,7 @@ pub(crate) fn subagent_limits(
             "subagent max agents must fit an unsigned integer: {error}"
         ))
     })?;
-    Ok(ceilings.limits(max_depth, max_concurrency, max_agents)?)
+    Ok(SubagentLimits::new(max_depth, max_concurrency, max_agents)?)
 }
 
 fn count_setting(
@@ -423,9 +427,9 @@ mod tests {
 
     #[test]
     fn config_rejects_unknown_mistyped_and_inconsistent_settings() {
-        let mut config = default_config(SubagentCeilings::default());
+        let mut config = default_config();
         config.set_setting("tools", "extra", Some(FrontendSettingValue::Integer(1)));
-        assert!(validate(&config, SubagentCeilings::default()).is_err());
+        assert!(validate(&config).is_err());
 
         config.set_setting("tools", "extra", None);
         config.set_setting(
@@ -433,37 +437,37 @@ mod tests {
             "at_tokens",
             Some(FrontendSettingValue::String("50000".into())),
         );
-        assert!(validate(&config, SubagentCeilings::default()).is_err());
-        let mut config = default_config(SubagentCeilings::default());
+        assert!(validate(&config).is_err());
+        let mut config = default_config();
         config.set_setting(
             "compaction",
             "allow_model_compaction",
             Some(FrontendSettingValue::String("invalid".into())),
         );
-        assert!(validate(&config, SubagentCeilings::default()).is_err());
+        assert!(validate(&config).is_err());
 
-        let mut config = default_config(SubagentCeilings::default());
+        let mut config = default_config();
         config.set_setting(
             "subagents",
             "max_agents",
             Some(FrontendSettingValue::Integer(2)),
         );
-        assert!(validate(&config, SubagentCeilings::default()).is_err());
+        assert!(validate(&config).is_err());
     }
 
     #[test]
-    fn tools_mode_defaults_to_direct_and_accepts_code_mode() {
-        let mut config = default_config(SubagentCeilings::default());
-        validate(&config, SubagentCeilings::default()).expect("default config validates");
+    fn tools_mode_defaults_to_code_and_accepts_unset_direct_mode() {
+        let mut config = default_config();
+        validate(&config).expect("default config validates");
         assert_eq!(
             MobiusSettings::parse(&config)
                 .expect("parse default")
                 .tool_mode,
-            ToolMode::Direct
+            ToolMode::Code
         );
 
         config.set_setting("tools", "mode", None);
-        validate(&config, SubagentCeilings::default()).expect("omitted tools.mode validates");
+        validate(&config).expect("omitted tools.mode validates");
         assert_eq!(
             MobiusSettings::parse(&config)
                 .expect("parse unset")
@@ -476,7 +480,7 @@ mod tests {
             "mode",
             Some(FrontendSettingValue::String("code".into())),
         );
-        validate(&config, SubagentCeilings::default()).expect("code mode validates");
+        validate(&config).expect("code mode validates");
         assert_eq!(
             MobiusSettings::parse(&config)
                 .expect("parse code")
@@ -489,41 +493,69 @@ mod tests {
             "mode",
             Some(FrontendSettingValue::String("invalid".into())),
         );
-        assert!(validate(&config, SubagentCeilings::default()).is_err());
+        assert!(validate(&config).is_err());
     }
 
     #[test]
-    fn lower_subagent_ceilings_bound_explicit_values_and_reject_missing_ones() {
-        let ceilings = SubagentCeilings::new(1, 2, 3).expect("small operator policy");
-        let mut config = default_config(SubagentCeilings::default());
-        config.settings.remove("subagents");
-        assert!(validate(&config, ceilings).is_err());
-        assert!(subagent_limits(&config, ceilings).is_err());
-        for (id, expected) in [("max_depth", 1), ("max_concurrency", 2), ("max_agents", 3)] {
-            let settings = ceilings.settings();
-            let setting = settings
-                .iter()
-                .find(|setting| setting.id() == id)
-                .expect("control");
-            assert_eq!(
-                setting.default_value(),
-                Some(FrontendSettingValue::Integer(expected))
-            );
-        }
-        for (id, value) in [("max_depth", 1), ("max_concurrency", 2), ("max_agents", 3)] {
-            config.set_setting("subagents", id, Some(FrontendSettingValue::Integer(value)));
-        }
-        validate(&config, ceilings).expect("explicit values within operator bounds");
+    fn default_config_enables_compaction_and_subagents_with_manifest_defaults() {
+        let config = default_config();
+        validate(&config).expect("default config validates");
         assert_eq!(
-            subagent_limits(&config, ceilings).expect("projected limits"),
-            ceilings.limits(1, 2, 3).expect("limits")
+            config.entries().collect::<Vec<_>>(),
+            ["compaction", "subagents"]
+        );
+        assert_eq!(
+            config.setting("compaction", "allow_model_compaction"),
+            Some(&FrontendSettingValue::String("on".into()))
+        );
+        assert_eq!(
+            config.setting("subagents", "max_agents"),
+            Some(&FrontendSettingValue::Integer(1024))
+        );
+        assert_eq!(
+            MobiusSettings::parse(&config)
+                .expect("parse defaults")
+                .approval_policy,
+            ApprovalPolicy::FullAccess
+        );
+        assert_eq!(
+            subagent_limits(&config).expect("default subagent limits"),
+            SubagentLimits::new(4, 8, 1024).expect("expected limits")
+        );
+    }
+
+    #[test]
+    fn normalize_stored_drops_unknown_entries_and_preserves_unsettable_choices() {
+        let mut config = default_config();
+        config.set_enabled("retired_middleware", true);
+        config.set_setting(
+            "retired_middleware",
+            "old_key",
+            Some(FrontendSettingValue::Integer(1)),
         );
         config.set_setting(
-            "subagents",
-            "max_depth",
-            Some(FrontendSettingValue::Integer(2)),
+            "tools",
+            "retired_tool_key",
+            Some(FrontendSettingValue::String("legacy".into())),
         );
-        assert!(validate(&config, ceilings).is_err());
-        assert!(subagent_limits(&config, ceilings).is_err());
+        // Omitting an unsettable choice (tools.mode = None -> Direct) must be preserved,
+        // while removing a required integer setting backfills its manifest default.
+        config.set_setting("tools", "mode", None);
+        config.set_setting("tools", "repeat_warning_calls", None);
+
+        normalize_stored(&mut config);
+        validate(&config).expect("normalized stored middleware validates");
+        assert!(!config.enabled("retired_middleware"));
+        assert!(!config.settings.contains_key("retired_middleware"));
+        assert_eq!(config.setting("tools", "retired_tool_key"), None);
+        assert_eq!(config.setting("tools", "mode"), None);
+        assert_eq!(
+            MobiusSettings::parse(&config).expect("parse").tool_mode,
+            ToolMode::Direct
+        );
+        assert_eq!(
+            config.setting("tools", "repeat_warning_calls"),
+            Some(&FrontendSettingValue::Integer(12))
+        );
     }
 }
