@@ -219,9 +219,7 @@ async fn saved_bot_routes_survive_missing_credentials_without_advertising_unavai
         }),
         crate::harness::ApprovalMode::Mobius(std::sync::Arc::new(
             crate::harness::mobius::middleware_manifest::MobiusSettings::parse(
-                &crate::harness::mobius::middleware_manifest::default_config(
-                    mobius::middleware::subagents::SubagentCeilings::default(),
-                ),
+                &crate::harness::mobius::middleware_manifest::default_config(),
             )
             .expect("default settings"),
         )),

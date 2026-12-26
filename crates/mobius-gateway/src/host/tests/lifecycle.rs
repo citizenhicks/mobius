@@ -112,6 +112,8 @@ async fn durable_event_journal_restores_complete_turn_pages() {
     gateway.state.lock().await.sessions.remove(&session_id);
     drop(host);
     let mut latest_start = 0;
+    let mut older_warning = 0;
+    let mut latest_warning = 0;
     for (index, event) in [
         turn_started("older"),
         EventMsg::Warning(mobius::protocol::WarningEvent {
@@ -138,8 +140,11 @@ async fn durable_event_journal_restores_complete_turn_pages() {
             )
             .await
             .expect("append journal event");
-        if index == 3 {
-            latest_start = record.sequence;
+        match index {
+            1 => older_warning = record.sequence,
+            3 => latest_start = record.sequence,
+            4 => latest_warning = record.sequence,
+            _ => {}
         }
     }
     let durable_highwater = checkpoints
@@ -199,16 +204,18 @@ async fn durable_event_journal_restores_complete_turn_pages() {
     };
     assert_eq!(through_sequence, snapshot.ready.latest_sequence);
     assert_eq!(next, None);
+    let older_block = format!("activity:block:{older_warning}:3");
+    let latest_block = format!("activity:block:{latest_warning}:3");
     assert_eq!(
         rows(&page),
         [
-            "worked:older",
-            "activity:block:6:3",
-            "worked:latest",
-            "activity:block:9:3"
+            "worked:older".to_owned(),
+            older_block.clone(),
+            "worked:latest".to_owned(),
+            latest_block,
         ]
     );
-    assert_eq!(rows(&older.page), ["worked:older", "activity:block:6:3"]);
+    assert_eq!(rows(&older.page), ["worked:older".to_owned(), older_block]);
     assert_eq!(older.next, None);
 }
 

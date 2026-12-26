@@ -53,11 +53,10 @@ step = 1
 type = "integer"
 
 [[settings]]
-default = 101
+default = 1024
 description = "Maximum retained agents, including the root"
 id = "max_agents"
 label = "Maximum agents"
-max = 256
 min = 2
 step = 1
 type = "integer"

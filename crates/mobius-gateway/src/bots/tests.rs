@@ -247,9 +247,10 @@ fn concurrent_bot_stores_refresh_the_catalog_before_reads_and_seed() {
         .expect("seed default")
         .expect("first seed");
     let config = mobius.config.config.mobius().expect("Mobius harness");
+    assert_eq!(config.as_ref(), &defaults.config);
     assert_eq!(
         config.middleware.entries().collect::<Vec<_>>(),
-        ["compaction"]
+        ["compaction", "subagents"]
     );
     assert_eq!(
         config
@@ -257,6 +258,17 @@ fn concurrent_bot_stores_refresh_the_catalog_before_reads_and_seed() {
             .setting("compaction", "allow_model_compaction"),
         Some(&mobius::protocol::FrontendSettingValue::String("on".into()))
     );
+    assert_eq!(
+        config.middleware.setting("tools", "mode"),
+        Some(&mobius::protocol::FrontendSettingValue::String(
+            "code".into()
+        ))
+    );
+    assert_eq!(
+        config.middleware.setting("subagents", "max_agents"),
+        Some(&mobius::protocol::FrontendSettingValue::Integer(1024))
+    );
+    assert_eq!(config.max_model_steps, 4096);
     assert_eq!(
         crate::config::validate_agent_composition(config).expect("approval policy"),
         mobius::backend::sandbox::ApprovalPolicy::FullAccess
@@ -580,5 +592,51 @@ fn persisted_routine_paths_must_stay_in_the_private_directory() {
             .expect_err("outside persisted routine must fail")
             .to_string()
             .contains("private gateway routine directory")
+    );
+}
+
+#[test]
+fn stored_bot_config_ignores_unrecognized_fields_and_retired_middleware() {
+    let (_root, store, _workspace) = fixture();
+    let bot = store
+        .bots()
+        .expect("seeded bots")
+        .into_iter()
+        .next()
+        .expect("built-in mobius bot");
+    let mut stored = serde_json::to_value(StoredBot::from(&bot)).expect("serialize bot");
+    let object = stored.as_object_mut().expect("bot object");
+    object.insert("retired_bot_field".into(), serde_json::json!(true));
+    let config = object["config"]["config"].as_object_mut().expect("config");
+    config.insert("retired_composition_field".into(), serde_json::json!("old"));
+    let middleware = config["middleware"].as_object_mut().expect("middleware");
+    middleware["enabled"]
+        .as_array_mut()
+        .expect("enabled")
+        .push(serde_json::json!("retired_middleware"));
+    middleware["settings"]
+        .as_object_mut()
+        .expect("settings")
+        .insert(
+            "retired_middleware".into(),
+            serde_json::json!({"legacy": 1}),
+        );
+    middleware["settings"]["tools"]
+        .as_object_mut()
+        .expect("tools settings")
+        .insert("retired_setting".into(), serde_json::json!(1));
+
+    let decoded: StoredBot =
+        serde_json::from_value(stored).expect("stored bot with legacy fields must decode");
+    let composition = decoded
+        .config
+        .versioned
+        .config
+        .mobius()
+        .expect("Mobius harness");
+    assert!(!composition.middleware.enabled("retired_middleware"));
+    assert_eq!(
+        composition.middleware.setting("tools", "retired_setting"),
+        None
     );
 }

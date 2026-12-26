@@ -57,7 +57,7 @@ pub enum ImageAspect {
 
 /// Defaults attached to one image model by its provider setup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct ImageDefaults {
     /// Optional resolution tier, interpreted by the provider adapter.

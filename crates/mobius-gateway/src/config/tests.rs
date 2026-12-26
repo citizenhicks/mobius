@@ -1054,3 +1054,92 @@ fn tinker_advertises_its_native_chat_endpoint_and_model_presets() {
             .any(|m| m.id == "thinkingmachines/Inkling-2-Small:peft:262144:serving")
     );
 }
+
+#[test]
+fn opening_config_ignores_unrecognized_and_retired_fields() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let state = root.path().join("state");
+    let (store, config) =
+        ConfigStore::initialize(state.clone(), DEFAULT_LISTEN, None).expect("initialize gateway");
+    let config = config
+        .registering_provider(
+            test_provider("openrouter", "openrouter", "openai/gpt-5"),
+            "Test".into(),
+            Default::default(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("register provider");
+    store
+        .save(&config.validated().expect("valid config"))
+        .expect("save config");
+
+    let path = state.join(CONFIG_FILE);
+    let mut table: toml::Table =
+        toml::from_str(&fs::read_to_string(&path).expect("read config")).expect("parse config");
+    table.insert("retired_top_level".into(), toml::Value::Boolean(true));
+    let execution = table["execution"].as_table_mut().expect("execution table");
+    execution.insert("subagent_max_depth".into(), toml::Value::Integer(16));
+    execution.insert("subagent_max_concurrency".into(), toml::Value::Integer(64));
+    execution.insert("subagent_max_agents".into(), toml::Value::Integer(256));
+    table.insert(
+        "auto_routing".into(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "retired_routing_key".into(),
+            toml::Value::Integer(1),
+        )])),
+    );
+    let middleware = table["bot_defaults"]["config"]["middleware"]
+        .as_table_mut()
+        .expect("middleware table");
+    middleware["enabled"]
+        .as_array_mut()
+        .expect("enabled array")
+        .push(toml::Value::String("retired_middleware".into()));
+    let settings = middleware["settings"]
+        .as_table_mut()
+        .expect("settings table");
+    settings.insert(
+        "retired_middleware".into(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "old".into(),
+            toml::Value::Integer(1),
+        )])),
+    );
+    settings["tools"]
+        .as_table_mut()
+        .expect("tools settings")
+        .insert("retired_setting".into(), toml::Value::Integer(1));
+    fs::write(&path, toml::to_string_pretty(&table).expect("encode")).expect("write legacy config");
+
+    let (reopened_store, reopened) =
+        ConfigStore::open(state).expect("legacy storage-4 config must load gracefully");
+    let defaults = reopened.bot_defaults.as_ref().expect("Bot defaults");
+    assert!(!defaults.config.middleware.enabled("retired_middleware"));
+    assert_eq!(
+        defaults
+            .config
+            .middleware
+            .setting("tools", "retired_setting"),
+        None
+    );
+
+    reopened_store
+        .save(&reopened.validated().expect("validated config"))
+        .expect("save cleaned config");
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    for retired in [
+        "retired_top_level",
+        "subagent_max_depth",
+        "subagent_max_concurrency",
+        "subagent_max_agents",
+        "retired_routing_key",
+        "retired_middleware",
+        "retired_setting",
+    ] {
+        assert!(
+            !saved.contains(retired),
+            "{retired} should be omitted on save"
+        );
+    }
+}

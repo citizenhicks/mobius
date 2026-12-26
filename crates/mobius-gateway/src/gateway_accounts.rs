@@ -12,7 +12,6 @@ const MAX_STORE_BYTES: usize = 64 * 1024;
 const MAX_ACCOUNTS: usize = 64;
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct TokenStoreRecord {
     selected_endpoint: Option<String>,
     tokens: BTreeMap<String, String>,

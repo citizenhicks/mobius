@@ -51,7 +51,7 @@ unset_label = "Same as chat"
 [[settings]]
 choices = { options = [{ description = "Automatic compaction only", disables = [], label = "Off", tone = "neutral", value = "off" }, { description = "Also allow the model to request an early context reset", disables = [], label = "On", tone = "neutral", value = "on" }], source = "static" }
 composer = false
-default = "off"
+default = "on"
 description = "Whether the model can request an early checkpoint and context reset"
 id = "allow_model_compaction"
 label = "Early reset"

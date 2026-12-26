@@ -535,7 +535,7 @@ async fn bot_profile_update_rebinds_busy_chat_on_settle_and_idle_chat_on_snapsho
 
     let host = gateway.create_session(&workspace, &bot.id).await.unwrap();
     let id = host.session_id().share();
-    assert!(host.accepts_file_attachments().await.unwrap());
+    assert!(!host.accepts_file_attachments().await.unwrap());
     let initial_model = bot.config.config.mobius().unwrap().provider.model.clone();
 
     // Start a turn and pause it inside the model call so the resident chat is busy.
@@ -562,7 +562,7 @@ async fn bot_profile_update_rebinds_busy_chat_on_settle_and_idle_chat_on_snapsho
     let mut updated_config = (**bot.config.config.mobius().unwrap()).clone();
     updated_config.provider.model = "gpt-6-luna".into();
     updated_config.provider.reasoning_effort = Some("low".into());
-    updated_config.middleware.set_enabled("attachments", false);
+    updated_config.middleware.set_enabled("attachments", true);
     assert_ne!(initial_model, "gpt-6-luna");
     let mut updates = host.subscribe();
     let updated_bot = gateway
@@ -597,13 +597,13 @@ async fn bot_profile_update_rebinds_busy_chat_on_settle_and_idle_chat_on_snapsho
         changed.session.model.reasoning_effort.as_deref(),
         Some("low")
     );
-    assert!(!host.accepts_file_attachments().await.unwrap());
+    assert!(host.accepts_file_attachments().await.unwrap());
 
     // Reopening a resident chat after another Bot update adopts it immediately on Snapshot,
     // without waiting for a separate RefreshBot command or new user message.
     updated_config.provider.model = initial_model.clone();
     updated_config.provider.reasoning_effort = Some("medium".into());
-    updated_config.middleware.set_enabled("attachments", true);
+    updated_config.middleware.set_enabled("attachments", false);
     let _bot = gateway
         .update_bot(
             &updated_bot.id,
@@ -625,5 +625,5 @@ async fn bot_profile_update_rebinds_busy_chat_on_settle_and_idle_chat_on_snapsho
         snapshot.ready.session.model.reasoning_effort.as_deref(),
         Some("medium")
     );
-    assert!(reopened.accepts_file_attachments().await.unwrap());
+    assert!(!reopened.accepts_file_attachments().await.unwrap());
 }

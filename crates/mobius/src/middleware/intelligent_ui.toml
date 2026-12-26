@@ -1,4 +1,4 @@
-default_enabled = true
+default_enabled = false
 # Editable text and defaults owned by this middleware.
 manifest_description = "Let the agent show lists, tables, charts, figures and link previews natively in the chat"
 manifest_label = "Intelligent UI"

@@ -17,7 +17,6 @@ use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ProcessRecord {
     pub(super) pid: u32,
     pub(super) endpoint: Option<String>,

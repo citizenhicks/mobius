@@ -570,6 +570,25 @@ async fn create_session(
         .into_iter()
         .find(|bot| &*bot.name == "File transfer")
         .unwrap();
+    let mut composition = (**bot.config.config.mobius().unwrap()).clone();
+    composition.middleware.set_enabled("attachments", true);
+    sender
+        .send(ClientMessage::UpdateBot {
+            request_id: "bot-attachments".into(),
+            id: Arc::clone(&bot.id),
+            expected_revision: bot.config.revision,
+            name: bot.name,
+            description: bot.description,
+            tint: bot.tint,
+            shape: bot.shape,
+            config: mobius_gateway::wire::HarnessConfig::Mobius(Arc::new(composition)),
+        })
+        .await
+        .unwrap();
+    wait_for(events, |message| {
+        matches!(message, ServerMessage::Bots { request_id: Some(id), .. } if &**id == "bot-attachments")
+    })
+    .await;
     let conversation = bot.conversation_session_id.share();
     sender
         .send(ClientMessage::CreateSession {

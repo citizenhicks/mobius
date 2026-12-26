@@ -19,7 +19,6 @@ use super::RuntimeContext;
 use super::SessionStartContext;
 use super::SessionStartSource;
 use super::SubmissionResult;
-use super::manifest::MiddlewareSettingManifest;
 use super::tools::Catalog;
 use crate::BoxFuture;
 use crate::Error;
@@ -119,67 +118,35 @@ fn agent_label(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Trusted operator ceilings for the per-Bot subagent settings.
-/// These govern resource policy, while Rust's integer representation remains a safety bound.
+/// Validated depth, concurrency, and retained-agent limits for a subagent tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SubagentCeilings {
+pub struct SubagentLimits {
     max_depth: u8,
     max_concurrency: usize,
     max_agents: usize,
 }
 
-impl Default for SubagentCeilings {
-    #[expect(
-        clippy::expect_used,
-        reason = "subagents.toml is compiled in, so invalid ceilings are a build defect"
-    )]
-    fn default() -> Self {
-        Self::embedded().expect("valid embedded subagent ceilings")
-    }
-}
-
-impl SubagentCeilings {
-    fn embedded() -> Result<Self> {
-        let ceiling = |id: &str| match text::DEFINITION
-            .settings
-            .iter()
-            .find(|setting| setting.id() == id)
-        {
-            Some(MiddlewareSettingManifest::Integer { max: Some(max), .. }) => Ok(*max),
-            _ => Err(Error::Internal(format!(
-                "missing embedded subagent ceiling {id}"
-            ))),
-        };
-        let out_of_range = |name: &str, error: std::num::TryFromIntError| {
-            Error::Internal(format!(
-                "embedded subagent {name} ceiling must fit: {error}"
-            ))
-        };
-        Self::new(
-            ceiling("max_depth")?
-                .try_into()
-                .map_err(|error| out_of_range("depth", error))?,
-            ceiling("max_concurrency")?
-                .try_into()
-                .map_err(|error| out_of_range("concurrency", error))?,
-            ceiling("max_agents")?
-                .try_into()
-                .map_err(|error| out_of_range("agent", error))?,
-        )
-    }
-
-    /// Sets operator ceilings independently of a Bot's selected limits.
+impl SubagentLimits {
+    /// Validates subagent tree limits against their structural invariants.
     /// # Errors
     /// Returns an error for zero depth, fewer than two concurrent slots, an agent
-    /// ceiling below concurrency, or values outside signed configuration integers.
+    /// limit below concurrency, or values outside signed configuration integers.
     pub fn new(max_depth: u8, max_concurrency: usize, max_agents: usize) -> Result<Self> {
-        if max_depth == 0
-            || max_concurrency < 2
-            || max_agents < max_concurrency
-            || i64::try_from(max_concurrency).is_err()
-            || i64::try_from(max_agents).is_err()
-        {
-            return Err(Error::Invalid("subagent ceilings require positive depth and at least two agents and concurrent slots within signed integer bounds".into()));
+        if max_depth == 0 {
+            return Err(Error::Invalid(
+                "subagent max depth must be at least 1".into(),
+            ));
+        }
+        if max_concurrency < 2 || i64::try_from(max_concurrency).is_err() {
+            return Err(Error::Invalid(
+                "subagent max concurrency must be at least 2 within signed integer bounds".into(),
+            ));
+        }
+        if max_agents < max_concurrency || i64::try_from(max_agents).is_err() {
+            return Err(Error::Invalid(
+                "subagent max agents must be at least concurrency within signed integer bounds"
+                    .into(),
+            ));
         }
         Ok(Self {
             max_depth,
@@ -187,92 +154,6 @@ impl SubagentCeilings {
             max_agents,
         })
     }
-
-    /// Returns the operator's maximum nesting depth.
-    #[must_use]
-    pub const fn max_depth(self) -> u8 {
-        self.max_depth
-    }
-    /// Returns the operator's maximum concurrent agent count, including the root.
-    #[must_use]
-    pub const fn max_concurrency(self) -> usize {
-        self.max_concurrency
-    }
-    /// Returns the operator's maximum retained agent count, including the root.
-    #[must_use]
-    pub const fn max_agents(self) -> usize {
-        self.max_agents
-    }
-
-    /// Returns this middleware's settings with the trusted operator's bounds.
-    #[must_use]
-    pub fn settings(self) -> Vec<MiddlewareSettingManifest> {
-        text::DEFINITION
-            .settings
-            .iter()
-            .cloned() // rules-allow: each caller gets its own settings, bounded from the static definition
-            .map(|mut setting| {
-                if let MiddlewareSettingManifest::Integer {
-                    id, max, default, ..
-                } = &mut setting
-                {
-                    let ceiling = match id.as_str() {
-                        "max_depth" => i64::from(self.max_depth),
-                        "max_concurrency" => {
-                            i64::try_from(self.max_concurrency).unwrap_or(i64::MAX)
-                        }
-                        "max_agents" => i64::try_from(self.max_agents).unwrap_or(i64::MAX),
-                        _ => return setting,
-                    };
-                    *max = Some(ceiling);
-                    *default = (*default).min(ceiling);
-                }
-                setting
-            })
-            .collect()
-    }
-
-    /// Validates a Bot's configured limits against trusted operator ceilings.
-    /// # Errors
-    /// Returns an error for a limit above the ceilings or an invalid tree relationship.
-    pub fn limits(
-        self,
-        max_depth: u8,
-        max_concurrency: usize,
-        max_agents: usize,
-    ) -> Result<SubagentLimits> {
-        if max_depth == 0 || max_depth > self.max_depth {
-            return Err(Error::Invalid(format!(
-                "subagent max depth must be between 1 and {}",
-                self.max_depth
-            )));
-        }
-        if !(2..=self.max_concurrency).contains(&max_concurrency) {
-            return Err(Error::Invalid(format!(
-                "subagent max concurrency must be between 2 and {}",
-                self.max_concurrency
-            )));
-        }
-        if max_agents < max_concurrency || max_agents > self.max_agents {
-            return Err(Error::Invalid(format!(
-                "subagent max agents must be at least concurrency and no greater than {}",
-                self.max_agents
-            )));
-        }
-        Ok(SubagentLimits {
-            max_depth,
-            max_concurrency,
-            max_agents,
-        })
-    }
-}
-
-/// A Bot's subagent limits, validated against operator ceilings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SubagentLimits {
-    max_depth: u8,
-    max_concurrency: usize,
-    max_agents: usize,
 }
 
 super::manifest::middleware_manifest! {

@@ -48,7 +48,6 @@ pub(super) fn validate_session_context(context: &SessionContext) -> Result<()> {
 
 /// State persisted at each durable loop boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     /// The session identifier.
     pub session_id: SessionId,

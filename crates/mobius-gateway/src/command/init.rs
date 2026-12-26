@@ -57,9 +57,7 @@ pub(super) fn reset_bot_defaults(state_dir: PathBuf) -> Result<()> {
         let (store, _) = ConfigStore::open(state_dir)?;
         let _startup = StartupGuard::stop(store.state_dir())?;
         let (store, mut config) = ConfigStore::open(store.state_dir().to_path_buf())?;
-        let mut composition = crate::wire::AgentComposition::defaults_with_ceilings(
-            config.execution.subagent_ceilings,
-        );
+        let mut composition = crate::wire::AgentComposition::default();
         let current = config.bot_defaults.as_mut().ok_or_else(|| {
             Error::Invalid("configure a provider before resetting defaults".into())
         })?;

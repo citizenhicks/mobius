@@ -422,11 +422,11 @@ fn a_chat_memory_override_wins_over_its_bot_setting() {
         .find(|feature| matches!(feature.kind, BuiltinMiddleware::Memory))
         .expect("memory middleware");
     let mut settings = AgentComposition::default().middleware;
-    assert!(installs(memory, &settings, None));
-    assert!(!installs(memory, &settings, Some(false)));
-    settings.set_enabled(mobius::middleware::memory::MANIFEST.id, false);
     assert!(!installs(memory, &settings, None));
     assert!(installs(memory, &settings, Some(true)));
+    settings.set_enabled(mobius::middleware::memory::MANIFEST.id, true);
+    assert!(installs(memory, &settings, None));
+    assert!(!installs(memory, &settings, Some(false)));
 }
 
 fn composition_capabilities(

@@ -112,9 +112,10 @@ cargo run -p mobius-cli --bin mobius -- run task.md
 ```
 
 Register a chat provider once, either through `mobius` or `mobius-gateway register-provider`.
-The gateway creates one built-in Bot, `@mobius`, which `mobius run task.md` selects automatically.
-On a fresh setup it starts with shell and file tools, context compaction, and model-requested
-handoff. Its full-access policy allows host filesystem and network access without approval prompts.
+The gateway creates one built-in Bot, `@mobius`, using the same default composition as new Bots,
+which `mobius run task.md` selects automatically. On a fresh setup it starts with code-mode shell
+and file tools, context compaction with model-requested handoff, and subagents. Its full-access
+policy allows host filesystem and network access without approval prompts.
 
 Commands run in the selected local conversation workspace. An explicit Bot handle selects that
 Bot and its saved settings. If the selected Bot requires approval, the headless run stops.

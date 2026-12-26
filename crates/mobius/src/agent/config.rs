@@ -26,7 +26,7 @@ type UsageObserver =
     Arc<dyn for<'a> Fn(&'a str, &'a TokenUsage) -> crate::BoxFuture<'a, Result<()>> + Send + Sync>;
 
 /// Default maximum number of primary model steps in one turn.
-pub const DEFAULT_MAX_MODEL_STEPS: usize = 2042;
+pub const DEFAULT_MAX_MODEL_STEPS: usize = 4096;
 
 /// Whether one runtime owns the primary conversation or a delegated child task.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
