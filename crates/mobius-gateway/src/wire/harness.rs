@@ -56,7 +56,6 @@ impl HarnessConfig {
 
 /// Options for a harness driven through its installed CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CliHarnessConfig {
     /// The model id; `None` uses the harness's own default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]

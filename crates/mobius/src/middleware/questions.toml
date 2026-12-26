@@ -1,4 +1,4 @@
-default_enabled = true
+default_enabled = false
 manifest_label = "Questions"
 manifest_symbol = "question"
 manifest_description = "Ask the user for missing information without blocking work"

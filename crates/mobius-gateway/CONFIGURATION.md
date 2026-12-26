@@ -21,9 +21,10 @@ mobius-gateway --state-dir /srv/agent/state serve
 `print-default-config` prints complete default TOML without creating state or exposing
 credentials. Optional paths are omitted until configured. Omitted operator sections use
 their documented defaults.
-Unknown fields fail, so typos cannot silently select defaults. The current configuration
-version is 30. The gateway does not migrate older files: it rejects them without rewriting
-them.
+Unrecognized fields in persisted configuration are ignored so older gateway files keep
+working across upgrades without manual migration. The current storage contract is 4.
+The gateway does not migrate incompatible storage contracts: it rejects them without
+rewriting them.
 
 ## Execution and capacity
 
@@ -36,9 +37,6 @@ approval_expiry_seconds = 300
 shell_executable = "/usr/bin/bash"
 procfs_mode = "private"
 bytes_per_token = 3.0
-subagent_max_depth = 32
-subagent_max_concurrency = 128
-subagent_max_agents = 512
 
 [connections]
 authenticated = 96
@@ -54,7 +52,7 @@ pairing_lifetime_seconds = 1200
 ```
 
 Execution defaults are a 120-second command deadline, a 120-second pending approval expiry, the framework's Bash-compatible
-shell, 4 bytes/token and subagent ceilings 16/64/256. A configured shell must accept
+shell, and 4 bytes/token. A configured shell must accept
 `-c` scripts; isolated execution does not require Bash-specific startup flags. `bubblewrap_executable` accepts a
 trusted absolute executable on Linux. Isolation flags, credential removal and private
 state masking remain safety boundaries. Additional environment names cannot override
@@ -82,12 +80,12 @@ existing identities and blocks new pairing beyond that limit.
 
 Bot middleware settings expose `sandbox.tool_output_bytes` (40000; maximum 1048576)
 and `sandbox.background_commands` (12; maximum 256). Command capture and final tool
-rendering share the output budget. Tools expose `mode` (unset for direct tool calling, or
-`code` for in-process sandboxed Python Code Mode), `repeat_warning_calls` (12), and
+rendering share the output budget. Tools expose `mode` (default `code` for in-process
+sandboxed Python Code Mode, or unset for direct tool calling), `repeat_warning_calls` (12), and
 `repeat_stop_calls` (21): identical calls with identical results in one turn first warn
 the model, then stop the turn with a warning. Polling tools are not counted. Compaction exposes `at_tokens` (250000),
 `reserve_tokens` (16384), `checkpoint_percent` (10 by default, maximum 50), `model_route` (unset uses
-the chat's model), and `allow_model_compaction` (`off` or `on`, default `off`). Idle
+the chat's model), and `allow_model_compaction` (`off` or `on`, default `on`). Idle
 compaction is on by default: `idle_compaction` (`on`), `idle_minutes` (4; maximum 1440),
 and `idle_min_tokens` (100000) compact a large chat while it sits idle.
 Automatic compaction saves a plaintext checkpoint and resets context when the
@@ -96,9 +94,8 @@ token threshold or destination model budget requires it. Enabling
 target relative to the summarizing model's context window. Original messages and
 tool results remain available in searchable history. The host's
 byte/token estimate guides compaction; measured provider usage remains authoritative.
-Advertised subagent controls and absent-setting defaults respect the host ceilings,
-which a paired client cannot raise. Explicit saved values above a lowered ceiling
-are rejected for the operator to resolve.
+Subagents are enabled by default with `max_depth` (4; maximum 16), `max_concurrency`
+(8; maximum 64), and `max_agents` (1024; at least `max_concurrency`).
 
 ## Model transport and provider data
 

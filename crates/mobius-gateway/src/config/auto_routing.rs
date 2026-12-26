@@ -90,6 +90,16 @@ pub(crate) fn targets(values: &Values, decisions: &[ModelChoice]) -> BTreeSet<Ro
         .collect()
 }
 
+/// Drops retired or unrecognized persisted Auto-routing keys before validation.
+pub(crate) fn normalize_stored(stored: &mut Values) {
+    stored.retain(|id, _| {
+        MANIFEST
+            .settings
+            .iter()
+            .any(|setting| setting.id() == id.as_str())
+    });
+}
+
 /// Checks stored values against the schema; with `catalogs`, also that a chosen decision
 /// model is still offered.
 pub(crate) fn validate(stored: &Values, catalogs: Option<ModelCatalogs<'_>>) -> Result<()> {

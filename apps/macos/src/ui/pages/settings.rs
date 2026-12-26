@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::host::platform::{
-    DesktopPermission, DictationModel, FoundationStatus, PermissionStatus,
+    DesktopPermission, DesktopStatus, DictationModel, FoundationStatus, PermissionStatus,
 };
 use crate::numeric::{Saturating, ToFloat};
 use crate::ui::theme::TintPalette;
@@ -752,6 +752,7 @@ impl Workspace {
     fn security_settings(&self, cx: &Context<Self>) -> Page {
         let desktop = self.native.desktop_status();
         let reason = self.native.desktop_reason();
+        let selected_apps = desktop.accessibility && !desktop.all_apps_allowed;
         let toggle = toggle(
             "desktop-control",
             "Allow computer control",
@@ -767,22 +768,17 @@ impl Workspace {
             .control(toggle);
         if desktop.enabled {
             let ready = reason.is_none();
-            switch = switch.status(self.tone(ready), if ready { "Ready" } else { "Not ready" });
+            let status = match (ready, selected_apps) {
+                (false, _) => "Not ready",
+                (true, true) => "Ready for selected apps",
+                (true, false) => "Ready",
+            };
+            switch = switch.status(self.tone(ready), status);
         }
         let mut control = Group::new()
             .child(switch)
-            .child(self.desktop_permission_row(
-                DesktopPermission::Accessibility,
-                desktop.accessibility,
-                desktop.accessibility_requested,
-                cx,
-            ))
-            .child(self.desktop_permission_row(
-                DesktopPermission::ScreenRecording,
-                desktop.screen_recording,
-                desktop.screen_recording_requested,
-                cx,
-            ));
+            .child(self.desktop_permission_row(DesktopPermission::Accessibility, desktop, cx))
+            .child(self.desktop_permission_row(DesktopPermission::ScreenRecording, desktop, cx));
         if let Some(apps) = self.native.desktop_apps() {
             control = control.child(Row::new("desktop-apps", "Apps").subtitle(apps).control(
                 settings_button("desktop-apps-reset", "Reset").on_click(cx.listener(
@@ -807,6 +803,7 @@ impl Workspace {
             "Computer control {}",
             match (desktop.enabled, desktop.registered) {
                 (false, _) => "off",
+                (true, true) if selected_apps => "ready for selected apps",
                 (true, true) => "ready",
                 (true, false) => "not ready",
             }
@@ -898,61 +895,62 @@ impl Workspace {
             )
     }
 
-    /// One computer-control permission: the system prompt the first time, System Settings
-    /// after that, since macOS asks only once.
     fn desktop_permission_row(
         &self,
         permission: DesktopPermission,
-        allowed: bool,
-        requested: bool,
+        desktop: DesktopStatus,
         cx: &Context<Self>,
     ) -> Row {
-        let (id, title, need) = match permission {
+        let (id, title, allowed, requested, hint) = match permission {
             DesktopPermission::Accessibility => (
                 "accessibility",
-                if self.native.desktop_status().device_control {
-                    "Device Control and Data Access"
+                "System & App Protection Override",
+                desktop.accessibility,
+                desktop.accessibility_requested,
+                if desktop.accessibility {
+                    "Manage which apps möbius can control in System Settings."
                 } else {
-                    "Accessibility"
+                    "Under Privacy & Security, click +, select möbius, then choose apps."
                 },
-                "Needed to use the mouse and keyboard.",
             ),
             DesktopPermission::ScreenRecording => (
                 "screen-recording",
                 "Screen Recording",
-                "Needed to see the screen.",
+                desktop.screen_recording,
+                desktop.screen_recording_requested,
+                if desktop.screen_recording_requested && !desktop.screen_recording {
+                    "Turn on möbius under Screen & System Audio Recording in System Settings."
+                } else {
+                    "Needed to see the screen."
+                },
             ),
         };
-        let (status, subtitle) = match (allowed, requested) {
-            (true, _) => ("Allowed", need.to_owned()),
-            (false, false) => ("Not requested", need.to_owned()),
-            (false, true) => (
-                "Waiting",
-                format!(
-                    "Turn on möbius under {title} in System Settings. Already on? Ask Again \
-                     clears the old entry and asks once more."
-                ),
-            ),
+        let selected =
+            permission == DesktopPermission::Accessibility && allowed && !desktop.all_apps_allowed;
+        let status = match (allowed, requested) {
+            (true, _) if selected => "Selected apps",
+            (true, _) => "Allowed",
+            (false, false) => "Not requested",
+            (false, true) => "Waiting",
         };
         let row = Row::new(id, title)
-            .subtitle(subtitle)
+            .subtitle(hint)
             .status(self.tone(allowed), status);
-        if allowed {
+        if allowed && !selected {
             return row;
         }
+        let label = if permission == DesktopPermission::ScreenRecording && !requested {
+            "Allow…"
+        } else {
+            "Open System Settings"
+        };
         row.control(
-            settings_button(
-                SharedString::from(format!("{id}-request")),
-                if requested { "Ask Again" } else { "Allow…" },
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if requested {
-                    this.native.reset_desktop_permission(permission);
-                } else {
+            settings_button(SharedString::from(format!("{id}-request")), label).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.native.request_desktop_permission(permission);
-                }
-                cx.notify();
-            })),
+                    cx.notify();
+                }),
+            ),
         )
     }
 

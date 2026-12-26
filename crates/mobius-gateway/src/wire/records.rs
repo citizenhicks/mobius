@@ -118,7 +118,7 @@ pub struct ReadyPayload {
 
 /// Explicit dictation preference. An absent preference selects automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum DictationTarget {
     /// Use the client's local speech recognizer.
     OnDevice {},
@@ -627,7 +627,6 @@ pub struct VersionedAgentConfig<C = HarnessConfig> {
 
 /// Runtime settings an authenticated client may read and replace atomically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentComposition {
     /// The provider.
     pub provider: ProviderConfig,
@@ -712,7 +711,6 @@ pub struct ExtensionRecord {
 
 /// Provider and model settings. Credentials are resolved only on the gateway host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
     /// Stable identity of one configured setup of `provider`. A gateway may hold
     /// several instances of the same provider with separate credentials.
@@ -754,7 +752,6 @@ pub use mobius::backend::model::endpoints::{ModelEndpointApi, ProviderModelKind}
 
 /// The configured operation for one catalog group in a provider instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct GroupEndpointOverride {
     /// The model catalog section.
     pub kind: ProviderModelKind,
@@ -1143,7 +1140,6 @@ pub enum ProviderAuthKind {
 
 /// Enabled optional middleware IDs and their schema-backed settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MiddlewareConfig {
     pub(crate) enabled: BTreeSet<String>,
     /// The settings.

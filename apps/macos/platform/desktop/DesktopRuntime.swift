@@ -10,13 +10,9 @@ enum DesktopPermission: UInt8 {
     case accessibility = 0
     case screenRecording = 1
 
-    /// The System Settings name, which macOS 27 changed for Accessibility.
     var name: String {
         switch self {
-        case .accessibility:
-            ProcessInfo.processInfo.isOperatingSystemAtLeast(
-                OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0))
-                ? "Device Control and Data Access" : "Accessibility"
+        case .accessibility: "System & App Protection Override"
         case .screenRecording: "Screen Recording"
         }
     }
@@ -42,6 +38,7 @@ final class DesktopRuntime {
         }
     }
     private(set) var hasAccessibility = false
+    private var allAppsAllowed = false
     private(set) var hasScreenRecording = false
     private(set) var isRegistered = false
     var hasPermissions: Bool { hasAccessibility && hasScreenRecording }
@@ -75,6 +72,7 @@ final class DesktopRuntime {
     private var lastStatus: (UInt8, String?) = (0, nil)
     private var permissionMonitor: Task<Void, Never>?
     private let readPermissions: () -> (accessibility: Bool, screenRecording: Bool)
+    private let canControl: (String) -> Bool
     private let present: @MainActor (DesktopPermission, _ firstTime: Bool) -> Void
     private var cursorOverlay: DesktopCursorOverlay?
     private var sessionObservers: [NSObjectProtocol] = []
@@ -108,8 +106,9 @@ final class DesktopRuntime {
     init(
         defaults: UserDefaults = .standard,
         readPermissions: @escaping () -> (accessibility: Bool, screenRecording: Bool) = {
-            (DesktopRuntime.isAccessibilityTrusted(), CGPreflightScreenCaptureAccess())
+            (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess())
         },
+        canControl: @escaping (String) -> Bool = DesktopRuntime.isTargetAllowed,
         present: @escaping @MainActor (DesktopPermission, _ firstTime: Bool) -> Void =
             DesktopRuntime.present,
         askToUse: @escaping @MainActor (String) async -> DesktopAppChoice = DesktopRuntime
@@ -118,6 +117,7 @@ final class DesktopRuntime {
         self.askToUse = askToUse
         self.defaults = defaults
         self.readPermissions = readPermissions
+        self.canControl = canControl
         self.present = present
         enabled = defaults.bool(forKey: Self.enabledKey)
         let center = NSWorkspace.shared.notificationCenter
@@ -189,12 +189,10 @@ final class DesktopRuntime {
         notifyIfChanged()
     }
 
-    /// Whether macOS has already been asked; it shows each prompt only once.
     func wasRequested(_ permission: DesktopPermission) -> Bool {
         defaults.bool(forKey: Self.requestedKey(permission))
     }
 
-    /// Shows the system prompt the first time and System Settings after that.
     func request(_ permission: DesktopPermission) {
         let firstTime = !wasRequested(permission)
         defaults.set(true, forKey: Self.requestedKey(permission))
@@ -203,34 +201,51 @@ final class DesktopRuntime {
         notifyIfChanged()
     }
 
-    static func isAccessibilityTrusted() -> Bool { AXIsProcessTrusted() }
+    /// All-applications target sentinel; weak-linked so native checks run on macOS 27.0+ Xcode 27.3
+    /// runners while using Apple's symbol on macOS 27.3+.
+    nonisolated static var allApplicationsTarget: String {
+        if #available(macOS 27.3, *) {
+            return kAXTrustedCheckTargetAllApplications as String
+        }
+        return "*"
+    }
 
-    /// System Settings can show möbius as allowed while macOS still refuses this copy (an
-    /// entry left by another build). Clears möbius's entry so the next prompt is fresh.
-    func resetAndRequest(_ permission: DesktopPermission) {
-        let reset = Process()
-        reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        reset.arguments = [
-            "reset", permission == .accessibility ? "Accessibility" : "ScreenCapture",
-            Bundle.main.bundleIdentifier ?? "app.mobius.desktop",
-        ]
-        try? reset.run()
-        reset.waitUntilExit()
-        defaults.set(false, forKey: Self.requestedKey(permission))
-        request(permission)
+    /// AXIsProcessTrusted can be true for just one app. Never reuse that result for a target.
+    nonisolated static func isTargetAllowed(_ bundleID: String) -> Bool {
+        if #available(macOS 27.3, *) {
+            return AXIsProcessTrustedWithOptions(
+                [kAXTrustedCheckOptionTargetBundleIdentifier as String: bundleID] as CFDictionary)
+        }
+        return AXIsProcessTrusted()
+    }
+
+    func requireTargetAccess(_ bundleID: String?) throws {
+        guard let bundleID, !bundleID.isEmpty else {
+            throw DesktopError("Cannot verify macOS control access for an app without a bundle ID.")
+        }
+        guard canControl(bundleID) else {
+            throw DesktopError(
+                "macOS hasn’t allowed möbius to control \(bundleID). Check System Settings → Privacy & Security → \(DesktopPermission.accessibility.name) → möbius.")
+        }
+    }
+
+    func requireTargetAccess(pid: pid_t) throws {
+        try requireTargetAccess(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+    }
+
+    func requirePointerAccess(_ target: PointerTarget?) throws {
+        if let target {
+            try requireTargetAccess(pid: target.pid)
+        } else if !canControl(Self.allApplicationsTarget) {
+            throw DesktopError("Choose a point inside an app that macOS allows möbius to control.")
+        }
     }
 
     private static func present(_ permission: DesktopPermission, firstTime: Bool) {
-        guard firstTime else {
-            NSWorkspace.shared.open(permission.settingsURL)
-            return
-        }
-        switch permission {
-        case .accessibility:
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-        case .screenRecording:
+        if permission == .screenRecording && firstTime {
             _ = CGRequestScreenCaptureAccess()
+        } else {
+            NSWorkspace.shared.open(permission.settingsURL)
         }
     }
 
@@ -247,6 +262,7 @@ final class DesktopRuntime {
         let permissions = readPermissions()
         let gainedAccessibility = permissions.accessibility && !hasAccessibility
         hasAccessibility = permissions.accessibility
+        allAppsAllowed = hasAccessibility && canControl(Self.allApplicationsTarget)
         hasScreenRecording = permissions.screenRecording
         if !hasPermissions { pause() }
         if enabled && gainedAccessibility { requestMissingPermission() }
@@ -280,7 +296,7 @@ final class DesktopRuntime {
         if let rejection { return rejection }
         if !hasAccessibility {
             return wasRequested(.accessibility)
-                ? "Waiting for \(DesktopPermission.accessibility.name). Turn on möbius in System Settings."
+                ? "Waiting for \(DesktopPermission.accessibility.name). Click + and select möbius."
                 : "Allow \(DesktopPermission.accessibility.name) so Bots can use the mouse and keyboard."
         }
         if !hasScreenRecording {
@@ -294,13 +310,12 @@ final class DesktopRuntime {
     }
 
     /// enabled 1, Accessibility 2, Screen Recording 4, registered 8, 16 and 32 once each
-    /// permission has been requested, and 64 where Accessibility is called Device Control
-    /// and Data Access.
+    /// permission has been requested, and 64 for access to all apps.
     var statusBits: UInt8 {
         (enabled ? 1 : 0) | (hasAccessibility ? 2 : 0) | (hasScreenRecording ? 4 : 0)
             | (isRegistered ? 8 : 0) | (wasRequested(.accessibility) ? 16 : 0)
             | (wasRequested(.screenRecording) ? 32 : 0)
-            | (DesktopPermission.accessibility.name == "Accessibility" ? 0 : 64)
+            | (allAppsAllowed ? 64 : 0)
     }
 
     func notifyIfChanged() {
@@ -464,7 +479,7 @@ final class DesktopRuntime {
 
     func requireControl() throws {
         try Task.checkCancellation()
-        guard enabled, send != nil, Self.isAccessibilityTrusted(), CGPreflightScreenCaptureAccess()
+        guard enabled, send != nil, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()
         else {
             throw DesktopError(
                 "Computer control isn’t set up on this Mac. Ask the person to finish setup in möbius Settings → Security."
@@ -508,15 +523,18 @@ final class DesktopRuntime {
             guard bundleID != Bundle.main.bundleIdentifier, bundleID.utf8.count <= 256,
                 let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             else { throw DesktopError("The requested installed app is unavailable.") }
+            try requireTargetAccess(bundleID)
             try await authorize(
                 bundle: bundleID,
                 name: FileManager.default.displayName(atPath: url.path)
                     .replacingOccurrences(of: ".app", with: ""))
+            try requireTargetAccess(bundleID)
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             let app = try await NSWorkspace.shared.openApplication(
                 at: url, configuration: configuration)
             try requireControl()
+            try requireTargetAccess(app.bundleIdentifier)
             unminimizeWindows(pid: app.processIdentifier)
             observer.observe(pid: app.processIdentifier)
             lastActionNotifications = observer.notificationCount
@@ -531,6 +549,7 @@ final class DesktopRuntime {
             let app = try application(request)
             try await authorize(pid: app.processIdentifier)
             try requireControl()
+            try requireTargetAccess(app.bundleIdentifier)
             guard app.activate() else { throw DesktopError("The app could not be activated.") }
             unminimizeWindows(pid: app.processIdentifier)
             observer.observe(pid: app.processIdentifier)
@@ -547,7 +566,9 @@ final class DesktopRuntime {
                 changes: request["changes"] == .bool(true))
         case "press", "set_value":
             if let id = request["elementId"]?.stringValue, let element = elements[id] {
+                try requireTargetAccess(pid: element.pid)
                 try await authorize(pid: element.pid)
+                try requireTargetAccess(pid: element.pid)
             }
             try requireControl()
             return try await accessibilityAction(request, action: action)
@@ -571,6 +592,7 @@ final class DesktopRuntime {
             processID != ProcessInfo.processInfo.processIdentifier,
             let app = NSRunningApplication(processIdentifier: processID), !app.isTerminated
         else { throw DesktopError("Choose a running app from desktop.apps().") }
+        try requireTargetAccess(app.bundleIdentifier)
         return app
     }
 

@@ -140,7 +140,6 @@ pub fn http_client_builder() -> Result<reqwest::ClientBuilder> {
 
 /// A reasoning effort, image tier or voice advertised as a variant of one model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ReasoningPreset {
     /// The identifier.
     pub id: String,
@@ -153,7 +152,6 @@ pub struct ReasoningPreset {
 
 /// A model choice advertised by its backend provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ModelPreset {
     /// The identifier.
     pub id: String,
@@ -173,7 +171,6 @@ pub struct ModelPreset {
 
 /// An image or voice model advertised by its backend provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MediaModelPreset {
     /// The identifier.
     pub id: String,

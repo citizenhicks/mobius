@@ -1,4 +1,4 @@
-default_enabled = true
+default_enabled = false
 # Editable text and defaults owned by this middleware.
 manifest_description = "Let chats inspect files attached by the user"
 manifest_label = "Attachments"

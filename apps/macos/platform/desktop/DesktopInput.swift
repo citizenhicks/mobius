@@ -93,8 +93,10 @@ extension DesktopRuntime {
             try Self.requirePointerScope(appPID: app.processIdentifier, target: target)
             target?.screenshotApp = app
         }
+        try requirePointerAccess(target)
         if let target {
             try await authorize(pid: target.pid)
+            try requirePointerAccess(target)
             try requireNoProtectedSystemInput(for: target.pid, isTyping: false)
             observer.observe(pid: target.pid)
             lastActionNotifications = observer.notificationCount
@@ -131,7 +133,7 @@ extension DesktopRuntime {
             try mouse(.mouseMoved, at: point, target: target)
             event.location = point
             if let app = target?.screenshotApp { try requireScreenshotApp(app) }
-            Self.deliver(event, at: point, to: target)
+            try deliver(event, at: point, to: target)
         } else if action == "move" {
             try mouse(.mouseMoved, at: point, target: target)
         } else {
@@ -204,6 +206,7 @@ extension DesktopRuntime {
             allowed: action == "type_text" ? ["pid", "text"] : ["pid", "key", "modifiers"])
         let app = try application(request)
         try await authorize(pid: app.processIdentifier)
+        try requireTargetAccess(app.bundleIdentifier)
         try requireNoProtectedSystemInput(for: app.processIdentifier, isTyping: action == "type_text")
         observer.observe(pid: app.processIdentifier)
         lastActionNotifications = observer.notificationCount
@@ -249,6 +252,7 @@ extension DesktopRuntime {
         for (index, characters) in chunks.enumerated() {
             if index > 0 { try await Task.sleep(for: .milliseconds(5)) }
             try requireControl()
+            try requireTargetAccess(app.bundleIdentifier)
             let events = try [true, false].map { down in
                 guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
                 else {
@@ -363,7 +367,8 @@ extension DesktopRuntime {
     }
 
     /// Straight to the app when its window is known, so the system pointer never moves.
-    static func deliver(_ event: CGEvent, at point: CGPoint, to target: PointerTarget?) {
+    private func deliver(_ event: CGEvent, at point: CGPoint, to target: PointerTarget?) throws {
+        try requirePointerAccess(target)
         guard let target else {
             event.post(tap: .cghidEventTap)
             return
@@ -394,7 +399,7 @@ extension DesktopRuntime {
             SkyLight.set(event, field: 7, to: 3)
             SkyLight.set(event, field: 58, to: Self.gesture)
         }
-        Self.deliver(event, at: point, to: target)
+        try deliver(event, at: point, to: target)
         if point.x >= 0 { moveCursor(to: point) }
     }
 

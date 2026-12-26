@@ -114,9 +114,33 @@ fn user_submission(id: &str, text: &str) -> Submission {
     }
 }
 
+async fn direct_mode_bot(
+    gateway: &GatewayHost,
+    bot: &crate::wire::BotRecord,
+) -> crate::wire::BotRecord {
+    let mut config = (**bot.config.config.mobius().unwrap()).clone();
+    config.middleware.set_setting("tools", "mode", None);
+    (*gateway
+        .update_bot(
+            &bot.id,
+            bot.config.revision,
+            crate::bots::BotIdentity {
+                name: &bot.name,
+                description: &bot.description,
+                tint: bot.tint,
+                shape: bot.shape,
+            },
+            crate::wire::HarnessConfig::Mobius(Arc::new(config)),
+        )
+        .await
+        .unwrap())
+    .clone()
+}
+
 #[tokio::test]
 async fn project_free_chats_expose_reads_without_coding_mutations() {
     let (_root, gateway, bot) = gateway_with_bot().await;
+    let bot = direct_mode_bot(&gateway, &bot).await;
     let model = Arc::new(CaptureModel::default());
     model.release.notify_one();
     install_model(&gateway, &bot, Arc::clone(&model)).await;
@@ -411,6 +435,7 @@ async fn a_steered_idle_turn_publishes_normal_activity_and_hooks_without_an_extr
 #[tokio::test]
 async fn canonical_chat_queues_sources_and_deduplicates_delivery_after_ack_gap() {
     let (root, gateway, bot) = gateway_with_bot().await;
+    let bot = direct_mode_bot(&gateway, &bot).await;
     let model = Arc::new(CaptureModel::default());
     install_model(&gateway, &bot, Arc::clone(&model)).await;
     let (left, right) = tokio::join!(

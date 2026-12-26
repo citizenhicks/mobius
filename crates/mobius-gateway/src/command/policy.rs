@@ -67,6 +67,16 @@ mod tests {
         assert!(updated.runtime.require_access_lease);
         assert_eq!(updated.runtime.access_grace_seconds, 0);
         assert_eq!(updated.listen, config.listen);
-        assert!(apply(&config, r#"{"runtime":{"unknown":1}}"#.as_bytes()).is_err());
+        assert_eq!(
+            apply(&config, r#"{"runtime":{"unknown":1}}"#.as_bytes()).unwrap(),
+            config
+        );
+        assert!(
+            apply(
+                &config,
+                r#"{"runtime":{"idle_exit_seconds":"bad"}}"#.as_bytes()
+            )
+            .is_err()
+        );
     }
 }

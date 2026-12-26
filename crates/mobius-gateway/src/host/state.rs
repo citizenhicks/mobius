@@ -50,7 +50,6 @@ pub(super) struct GatewayReadySnapshot {
     pub(super) bot_defaults: Option<crate::wire::VersionedAgentConfig<AgentComposition>>,
     pub(super) default_dictation: Option<DictationTarget>,
     pub(super) auto_routing: crate::config::auto_routing::Values,
-    pub(super) subagent_ceilings: mobius::middleware::subagents::SubagentCeilings,
     pub(super) extensions: Vec<crate::wire::ExtensionRecord>,
     pub(super) computer_view: crate::wire::ComputerView,
     pub(super) max_active_sessions: usize,
@@ -114,7 +113,6 @@ impl GatewayState {
             bot_defaults: config.bot_defaults.clone(), // rules-allow: the ready snapshot outlives the config lock
             default_dictation: config.default_dictation.clone(), // rules-allow: the ready snapshot outlives the config lock
             auto_routing: config.auto_routing().clone(), // rules-allow: the ready snapshot outlives the config lock
-            subagent_ceilings: config.execution.subagent_ceilings,
             extensions: crate::harness::mobius::extensions::records(&config),
             computer_view: if !config.desktop_enabled {
                 crate::wire::ComputerView::Unavailable

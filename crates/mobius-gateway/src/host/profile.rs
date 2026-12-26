@@ -90,15 +90,13 @@ pub(super) async fn gateway_ready(
     let dictation =
         super::dictation::catalog(state.default_dictation, media.dictations).map_err(internal)?;
     let decision_models = route_choices(media.decisions, &mut model_providers);
-    let subagent_ceilings = state.subagent_ceilings;
     let catalogs = mobius::middleware::manifest::ModelCatalogs {
         models: &models,
         images: &image_models,
         voices: &voice_models,
         decisions: &decision_models,
     };
-    let middleware_features =
-        crate::harness::mobius::middleware_manifest::features(catalogs, subagent_ceilings);
+    let middleware_features = crate::harness::mobius::middleware_manifest::features(catalogs);
     let auto_routing = {
         use crate::config::auto_routing;
         let values = auto_routing::effective(&state.auto_routing);

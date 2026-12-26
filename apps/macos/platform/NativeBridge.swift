@@ -215,20 +215,11 @@ public func nativeDesktop(_ enabled: Bool) {
     MainActor.assumeIsolated { NativeBridge.shared.desktop.enabled = enabled }
 }
 
-/// 0 asks for Accessibility, 1 for Screen Recording: the system prompt the first time,
-/// System Settings after that.
+/// 0 opens System & App Protection Override, 1 requests Screen Recording.
 @_cdecl("mobius_native_desktop_request")
 public func nativeDesktopRequest(_ permission: UInt8) {
     MainActor.assumeIsolated {
         DesktopPermission(rawValue: permission).map(NativeBridge.shared.desktop.request)
-    }
-}
-
-/// Clears möbius's entry for the permission and asks again.
-@_cdecl("mobius_native_desktop_reset")
-public func nativeDesktopReset(_ permission: UInt8) {
-    MainActor.assumeIsolated {
-        DesktopPermission(rawValue: permission).map(NativeBridge.shared.desktop.resetAndRequest)
     }
 }
 

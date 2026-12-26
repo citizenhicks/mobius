@@ -1,7 +1,6 @@
 //! Operator-selected command execution policy.
 
 use crate::{Error, Result};
-use mobius::middleware::subagents::SubagentCeilings;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -21,13 +20,11 @@ pub struct ExecutionConfig {
     pub procfs_mode: mobius::backend::sandbox::ProcfsMode,
     /// Configurable fallback estimate when measured token usage is unavailable.
     pub token_estimate: mobius::middleware::TokenEstimate,
-    /// Host ceilings for each Bot's subagent tree, validated when read.
-    pub subagent_ceilings: SubagentCeilings,
 }
 
 /// The flat on-disk shape of [`ExecutionConfig`].
 #[derive(Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct ExecutionFile {
     command_timeout_seconds: u64,
     #[serde(skip_serializing_if = "is_default_approval_expiry")]
@@ -36,9 +33,6 @@ struct ExecutionFile {
     bubblewrap_executable: Option<PathBuf>,
     procfs_mode: mobius::backend::sandbox::ProcfsMode,
     bytes_per_token: f64,
-    subagent_max_depth: u8,
-    subagent_max_concurrency: usize,
-    subagent_max_agents: usize,
 }
 
 impl Default for ExecutionFile {
@@ -58,11 +52,6 @@ impl TryFrom<ExecutionFile> for ExecutionConfig {
             bubblewrap_executable: file.bubblewrap_executable,
             procfs_mode: file.procfs_mode,
             token_estimate: mobius::middleware::TokenEstimate::new(file.bytes_per_token)?,
-            subagent_ceilings: SubagentCeilings::new(
-                file.subagent_max_depth,
-                file.subagent_max_concurrency,
-                file.subagent_max_agents,
-            )?,
         })
     }
 }
@@ -76,9 +65,6 @@ impl From<ExecutionConfig> for ExecutionFile {
             bubblewrap_executable: config.bubblewrap_executable,
             procfs_mode: config.procfs_mode,
             bytes_per_token: config.token_estimate.bytes_per_token(),
-            subagent_max_depth: config.subagent_ceilings.max_depth(),
-            subagent_max_concurrency: config.subagent_ceilings.max_concurrency(),
-            subagent_max_agents: config.subagent_ceilings.max_agents(),
         }
     }
 }
@@ -92,7 +78,6 @@ impl Default for ExecutionConfig {
             bubblewrap_executable: None,
             procfs_mode: mobius::backend::sandbox::ProcfsMode::default(),
             token_estimate: mobius::middleware::TokenEstimate::default(),
-            subagent_ceilings: SubagentCeilings::default(),
         }
     }
 }
@@ -168,5 +153,21 @@ mod tests {
             ..ExecutionConfig::default()
         };
         assert!(zero.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_subagent_ceiling_fields_are_ignored_on_load_and_omitted_on_save() {
+        let parsed: ExecutionConfig = toml::from_str(
+            "command_timeout_seconds = 90\n\
+             subagent_max_depth = 16\n\
+             subagent_max_concurrency = 64\n\
+             subagent_max_agents = 256\n\
+             unrecognized_legacy_field = true\n",
+        )
+        .expect("legacy execution config should load gracefully");
+        assert_eq!(parsed.command_timeout_seconds, 90);
+        let serialized = toml::to_string(&parsed).expect("serialize execution config");
+        assert!(!serialized.contains("subagent_max_"));
+        assert!(!serialized.contains("unrecognized_legacy_field"));
     }
 }

@@ -59,6 +59,7 @@ extension DesktopRuntime {
             throw DesktopError(
                 "The app is no longer available or allowed. Use desktop.screenshotApp(pid) again.")
         }
+        try requireTargetAccess(app.bundleIdentifier)
     }
 
     func authorize(pid: pid_t) async throws {

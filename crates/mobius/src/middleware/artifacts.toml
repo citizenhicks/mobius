@@ -1,4 +1,4 @@
-default_enabled = true
+default_enabled = false
 # Editable text and defaults owned by this middleware.
 manifest_description = "Let the agent publish workspace files to the current chat"
 manifest_label = "Artifacts"
