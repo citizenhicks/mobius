@@ -201,10 +201,22 @@ final class DesktopRuntime {
         notifyIfChanged()
     }
 
+    /// All-applications target sentinel; weak-linked so native checks run on macOS 27.0+ Xcode 27.3
+    /// runners while using Apple's symbol on macOS 27.3+.
+    nonisolated static var allApplicationsTarget: String {
+        if #available(macOS 27.3, *) {
+            return kAXTrustedCheckTargetAllApplications as String
+        }
+        return "*"
+    }
+
     /// AXIsProcessTrusted can be true for just one app. Never reuse that result for a target.
     nonisolated static func isTargetAllowed(_ bundleID: String) -> Bool {
-        AXIsProcessTrustedWithOptions(
-            [kAXTrustedCheckOptionTargetBundleIdentifier as String: bundleID] as CFDictionary)
+        if #available(macOS 27.3, *) {
+            return AXIsProcessTrustedWithOptions(
+                [kAXTrustedCheckOptionTargetBundleIdentifier as String: bundleID] as CFDictionary)
+        }
+        return AXIsProcessTrusted()
     }
 
     func requireTargetAccess(_ bundleID: String?) throws {
@@ -224,7 +236,7 @@ final class DesktopRuntime {
     func requirePointerAccess(_ target: PointerTarget?) throws {
         if let target {
             try requireTargetAccess(pid: target.pid)
-        } else if !canControl(kAXTrustedCheckTargetAllApplications as String) {
+        } else if !canControl(Self.allApplicationsTarget) {
             throw DesktopError("Choose a point inside an app that macOS allows möbius to control.")
         }
     }
@@ -250,7 +262,7 @@ final class DesktopRuntime {
         let permissions = readPermissions()
         let gainedAccessibility = permissions.accessibility && !hasAccessibility
         hasAccessibility = permissions.accessibility
-        allAppsAllowed = hasAccessibility && canControl(kAXTrustedCheckTargetAllApplications as String)
+        allAppsAllowed = hasAccessibility && canControl(Self.allApplicationsTarget)
         hasScreenRecording = permissions.screenRecording
         if !hasPermissions { pause() }
         if enabled && gainedAccessibility { requestMissingPermission() }

@@ -139,7 +139,7 @@ struct DesktopRuntimeTests {
         #expect(throws: DesktopError.self) { try runtime.requireTargetAccess("com.apple.Safari") }
         try runtime.requireTargetAccess("com.apple.mail")
         #expect(runtime.onceApps == ["com.apple.mail"] && runtime.appChoices.isEmpty)
-        allowed.insert(kAXTrustedCheckTargetAllApplications as String)
+        allowed.insert(DesktopRuntime.allApplicationsTarget)
         runtime.refreshPermissions()
         #expect(runtime.statusBits & 64 != 0)
         try runtime.requirePointerAccess(nil)
