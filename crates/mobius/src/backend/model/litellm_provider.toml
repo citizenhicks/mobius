@@ -1,0 +1,13 @@
+language_apis = ["chat_completions"]
+symbol = "route"
+label = "LiteLLM"
+description = "Chat Completions through a LiteLLM proxy across many model vendors"
+base_url = "http://localhost:4000/v1"
+tool_discovery = "rebuild"
+supported_tool_discovery = ["rebuild"]
+search = ["off"]
+credential_env = "LITELLM_API_KEY"
+# A LiteLLM proxy runs wherever its operator deploys it; the default is a local proxy.
+native_custom_endpoints = true
+# No `required_tool_choice`: whether a forced tool is honoured depends on the upstream model.
+# No model catalog: the proxy's operator names its models, so the model ID is typed in setup.
