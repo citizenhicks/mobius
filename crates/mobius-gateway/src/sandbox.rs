@@ -716,6 +716,7 @@ mod tests {
                 "ANTHROPIC_API_KEY",
                 "DEEPSEEK_API_KEY",
                 "LITELLM_API_KEY",
+                "MARTLLM_API_KEY",
                 "MISTRAL_API_KEY",
                 "MOONSHOT_API_KEY",
                 "OPENAI_API_KEY",

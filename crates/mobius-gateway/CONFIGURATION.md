@@ -140,7 +140,7 @@ that must call one tool, such as checkpoint preparation. The Mistral and OpenAI 
 adapters use this template. Other requests retain the adapter’s usual tool selection.
 
 Model catalogs (`anthropic.toml`, `openai.toml`, `kimi.toml`, `deepseek.toml`,
-`mistral.toml`, `aimlapi.toml`, `tinker.toml`, `trustedrouter.toml`) can be
+`mistral.toml`, `aimlapi.toml`, `tinker.toml`, `trustedrouter.toml`, `martllm.toml`) can be
 replaced without a rebuild: a file with the same name in `<state dir>/models/` is read at
 gateway start instead of the bundled copy. A file that fails to parse or names an
 unlisted default model or reasoning effort is ignored with a warning. For editable
@@ -151,7 +151,7 @@ stored model records to change that setup.
 
 Every provider uses the same setup and registration path. Only Codex and OpenAI
 socket lock their model catalogs; their setup `models` arrays remain empty.
-Anthropic, Kimi, DeepSeek, Mistral, AI/ML API, Tinker and TrustedRouter seed a new setup from their bundled catalogs.
+Anthropic, Kimi, DeepSeek, Mistral, AI/ML API, Tinker, TrustedRouter and MartLLM seed a new setup from their bundled catalogs.
 OpenRouter, LiteLLM and Local start empty. After saving, an editable setup's `models` array
 is authoritative: changing the bundled catalog does not add removed models back.
 

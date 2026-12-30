@@ -251,7 +251,7 @@ per-workspace plugin data under `.mobius/extensions` is retained.
 ## Register a provider from automation
 
 Automation may register an API-key provider by its ID (`openai_socket`, `anthropic`,
-`deepseek`, `kimi`, `mistral`, `openrouter`, `a2agent`, `aimlapi`, `litellm`, `tinker`, `trustedrouter`, or `responses`) with a direct
+`deepseek`, `kimi`, `mistral`, `openrouter`, `a2agent`, `aimlapi`, `litellm`, `tinker`, `trustedrouter`, `martllm`, or `responses`) with a direct
 credential read from bounded standard input, keeping the key out of arguments and
 URLs. For example, OpenRouter:
 
