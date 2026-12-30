@@ -250,7 +250,7 @@ fn concurrent_bot_stores_refresh_the_catalog_before_reads_and_seed() {
     assert_eq!(config.as_ref(), &defaults.config);
     assert_eq!(
         config.middleware.entries().collect::<Vec<_>>(),
-        ["compaction", "subagents"]
+        ["clock", "compaction", "subagents"]
     );
     assert_eq!(
         config

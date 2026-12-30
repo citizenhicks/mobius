@@ -502,11 +502,15 @@ impl Workspace {
         let live = entry.state == mobius_gateway::wire::TranscriptItemState::Streaming;
         let streaming = live && !cx.reduce_motion();
         let finished = !entry.is_pending() && !text.trim().is_empty();
-        let (markdown, text) = self.streaming_transcript_markdown(
+        let is_commentary = is_commentary_entry(entry);
+        let commentary_ts = (is_commentary && finished)
+            .then(|| attribution::compact_timestamp_local(entry.recorded_at_ms))
+            .flatten();
+        let (markdown, text, inline_attached) = self.streaming_transcript_markdown(
             SharedString::from(format!("{scope}:{}", entry.id)),
             entry.generation(),
             text,
-            (live, finished),
+            (live, finished, commentary_ts.as_deref()),
             session_id,
             cx,
         );
@@ -532,6 +536,8 @@ impl Workspace {
             preview_author,
         });
         let chat = scope.starts_with("chat:");
+        let fallback_ts = commentary_ts.filter(|_| !inline_attached);
+        let tertiary = self.palette.muted.opacity(0.72);
         let prose = div()
             .id(SharedString::from(format!("assistant-{}", entry.id)))
             .role(gpui::accesskit::Role::Article)
@@ -540,6 +546,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(space::XS)
+            .when(inline_attached, capture_clean_commentary_copy)
             .children(match &entry.content {
                 TranscriptItemContent::Message { message } => self.file_row(
                     &message.attachments,
@@ -551,6 +558,12 @@ impl Workspace {
                 _ => None,
             })
             .child(markdown)
+            .children(fallback_ts.map(|ts| {
+                div()
+                    .typography(Type::Caption)
+                    .text_color(tertiary)
+                    .child(ts)
+            }))
             .children(turn_changes.and_then(|(transcript, changes)| {
                 self.turn_diff_card(
                     &format!("{scope}:{}", entry.id),
@@ -561,8 +574,9 @@ impl Workspace {
                 )
             }))
             .children(
-                message
-                    .as_ref()
+                (!is_commentary)
+                    .then_some(message.as_ref())
+                    .flatten()
                     .map(|message| self.message_actions(message, chat, cx)),
             );
         #[cfg(feature = "snapshot")]
@@ -819,6 +833,30 @@ pub(in crate::ui) fn row_motion_id(scope: &str, row: &str) -> String {
 /// The id of the space a removed last row leaves at the list's end while it closes.
 pub(in crate::ui) fn tail_slack_id(scope: &str) -> String {
     format!("row:{scope}:\u{0}slack")
+}
+
+fn is_commentary_entry(entry: &TranscriptEntry) -> bool {
+    match &entry.content {
+        TranscriptItemContent::Assistant {
+            phase: ModelStepContentPhase::Commentary,
+            ..
+        } => true,
+        TranscriptItemContent::Assistant {
+            phase: ModelStepContentPhase::FinalAnswer,
+            ..
+        } => !entry.terminal,
+        _ => false,
+    }
+}
+
+fn capture_clean_commentary_copy(this: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    this.capture_action(|_: &gpui_base::input::Copy, window, cx| {
+        let selected = gpui_base::TextSelection::selected_text(window, cx);
+        if let Some(clean) = super::links::strip_inline_timestamp(selected.trim()) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(clean.to_owned()));
+            cx.stop_propagation();
+        }
+    })
 }
 
 fn image_badge(label: &'static str, p: &Palette) -> Div {

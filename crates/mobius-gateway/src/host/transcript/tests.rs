@@ -1424,3 +1424,88 @@ fn late_discovery_moves_the_streamed_answer_after_the_call_without_duplication()
     assert_eq!(chat.client.items.len(), 3);
     assert_eq!(chat.client, Client::from_page(&chat.reducer.snapshot()));
 }
+
+#[test]
+fn live_and_replayed_commentary_keep_the_same_timestamp() {
+    let step_done = Event {
+        submission_id: None,
+        msg: EventMsg::ModelStepCompleted(mobius::protocol::ModelStepCompletedEvent {
+            session_id: "session".parse().expect("session id"),
+            turn_id: "t".into(),
+            model_step_id: "s".into(),
+            step_index: 0,
+            started_at_ms: 10_000,
+            completed_at_ms: 15_000,
+            outcome: mobius::protocol::ModelStepOutcome::Completed {
+                end_turn: false,
+                tool_call_ids: vec!["call-1".into()],
+                usage: mobius::protocol::TokenUsage::default(),
+            },
+            diagnostics: None,
+        }),
+    };
+    let metrics = [mobius::backend::checkpoint::StreamMetrics {
+        phase: Commentary,
+        first_delta_at_ms: 10_500,
+        last_delta_at_ms: 12_345,
+        chunk_count: 2,
+        utf8_bytes: 12,
+        longest_gap_ms: 1_845,
+    }];
+    let finished = Event {
+        submission_id: None,
+        msg: answer("t", "s", &[(Commentary, "Checking now.")]),
+    };
+
+    // Live path: delta at 10_500, step completed + message at 15_000.
+    let mut live = TranscriptReducer::new(0);
+    live.apply(
+        1,
+        10_000,
+        &Event {
+            submission_id: None,
+            msg: started("t"),
+        },
+        vec![],
+    );
+    live.apply(
+        2,
+        10_500,
+        &Event {
+            submission_id: None,
+            msg: delta("t", "s", Commentary, "Checking "),
+        },
+        vec![],
+    );
+    live.apply_with_metrics(3, 15_000, &step_done, &metrics, vec![]);
+    live.apply(4, 15_000, &finished, vec![]);
+
+    // Replay path: deltas were deleted from event_journal; only step_done + message replay.
+    let mut replay = TranscriptReducer::new(0);
+    replay.apply(
+        1,
+        10_000,
+        &Event {
+            submission_id: None,
+            msg: started("t"),
+        },
+        vec![],
+    );
+    replay.apply_with_metrics(3, 15_000, &step_done, &metrics, vec![]);
+    replay.apply(4, 15_000, &finished, vec![]);
+
+    let live_item = live
+        .snapshot()
+        .items
+        .into_iter()
+        .find(|item| &*item.id == "assistant:s:commentary")
+        .expect("live commentary");
+    let replay_item = replay
+        .snapshot()
+        .items
+        .into_iter()
+        .find(|item| &*item.id == "assistant:s:commentary")
+        .expect("replayed commentary");
+    assert_eq!(live_item.recorded_at_ms, 12_345);
+    assert_eq!(replay_item.recorded_at_ms, 12_345);
+}

@@ -4,6 +4,7 @@ use crate::host::session_file_rejection;
 
 mod desktop;
 mod dictation;
+mod keep_awake;
 mod policy;
 pub use policy::ConnectionPolicy;
 mod dispatch;
@@ -530,7 +531,8 @@ impl GatewayServer {
             // Poll activity alongside the whole loop, including awaits inside
             // dispatch branches. This scope cancels both futures before actor cleanup.
             let activity = activity_hook.run(&self.host, || client_connections.presence_count());
-            tokio::pin!(activity, serving);
+            let keep_awake = keep_awake::monitor(&self.host);
+            tokio::pin!(activity, keep_awake, serving);
             tokio::select! {
                 biased;
                 () = &mut shutdown => (Ok(()), false),
@@ -541,6 +543,7 @@ impl GatewayServer {
                     }
                 } => (Ok(()), true),
                 () = &mut activity => (Err(Error::Internal("telemetry activity worker stopped".into())), false),
+                () = &mut keep_awake => (Ok(()), false),
                 result = &mut serving => (result, false),
             }
         };

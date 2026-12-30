@@ -48,6 +48,8 @@ pub(in crate::ui) struct ChatUi {
     /// Disclosures the person opened, which grow open; ones already open when a chat loads
     /// simply show.
     pub(in crate::ui) opened: std::collections::BTreeSet<String>,
+    /// Running `Worked` rows the person explicitly closed; running work defaults open like iOS.
+    pub(in crate::ui) collapsed_work: std::collections::HashSet<String>,
     /// Which session card sections are open.
     pub(in crate::ui) session_sections: session_info::CardSections,
     /// The gateway's reason for rejecting the selected chat.

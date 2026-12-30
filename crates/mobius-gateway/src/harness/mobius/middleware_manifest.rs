@@ -502,7 +502,7 @@ mod tests {
         validate(&config).expect("default config validates");
         assert_eq!(
             config.entries().collect::<Vec<_>>(),
-            ["compaction", "subagents"]
+            ["clock", "compaction", "subagents"]
         );
         assert_eq!(
             config.setting("compaction", "allow_model_compaction"),

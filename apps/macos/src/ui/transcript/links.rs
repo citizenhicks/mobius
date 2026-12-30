@@ -1,16 +1,109 @@
 use crate::ui::Workspace;
-use crate::ui::primitives::{inline_code_ring, markdown_style};
+use crate::ui::primitives::{Type, Typography as _, inline_code_ring, markdown_style};
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, div,
+    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div, px,
+};
+use gpui_base::text::{
+    InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    markdown_ast,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::text::{SelectionFormat, TextView, TextViewState};
 use mobius::SessionId;
+use std::borrow::Cow;
 use std::rc::Rc;
+
+const INLINE_TS_TAG_OPEN: &str = "<mobius-ts data-t=\"";
+const INLINE_TS_CLOSE: &str = "\"/>";
+
+/// True when `text` ends with a plain Markdown paragraph where an inline timestamp can
+/// sit directly after the final word without disturbing a code fence, table, or list.
+pub(super) fn ends_with_paragraph(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    !trimmed.is_empty()
+        && matches!(
+            pulldown_cmark::Parser::new(trimmed).last(),
+            Some(pulldown_cmark::Event::End(
+                pulldown_cmark::TagEnd::Paragraph
+            ))
+        )
+}
+
+fn with_inline_timestamp(text: &str, timestamp: &str) -> String {
+    format!(
+        "{} {INLINE_TS_TAG_OPEN}{timestamp}{INLINE_TS_CLOSE}",
+        text.trim_end()
+    )
+}
+
+fn markdown_source<'a>(text: &'a str, inline_ts: Option<&str>) -> Cow<'a, str> {
+    match inline_ts {
+        Some(ts) => Cow::Owned(with_inline_timestamp(text, ts)),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// Removes the inline commentary timestamp sentinel from clipboard text on Select All + Copy.
+pub(super) fn strip_inline_timestamp(text: &str) -> Option<&str> {
+    let trimmed = text.strip_suffix(INLINE_TS_CLOSE)?;
+    let (prefix, ts) = trimmed.rsplit_once(INLINE_TS_TAG_OPEN)?;
+    let prefix = prefix.strip_suffix(' ')?;
+    (!ts.is_empty() && !ts.contains('"')).then_some(prefix)
+}
+
+struct InlineTimestampPlugin;
+
+impl MarkdownPlugin for InlineTimestampPlugin {
+    fn name(&self) -> &str {
+        "mobius-inline-ts"
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        _cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Html(html) = node else {
+            return None;
+        };
+        let ts = html
+            .value
+            .trim()
+            .strip_prefix(INLINE_TS_TAG_OPEN)?
+            .strip_suffix(INLINE_TS_CLOSE)?;
+        (!ts.is_empty() && !ts.contains('"')).then(|| {
+            MarkdownNode::new("mobius-inline-ts", ts.to_owned())
+                .text("")
+                .markdown("")
+                .accessibility_label(format!("Sent at {ts}"))
+        })
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let ts = node.data::<String>()?;
+        let tertiary = cx.global::<crate::ui::theme::Palette>().muted.opacity(0.72);
+        Some(
+            InlineElement::new(
+                div()
+                    .pl(px(6.))
+                    .typography(Type::Caption)
+                    .text_color(tertiary)
+                    .child(SharedString::from(ts.as_str())),
+            )
+            .with_baseline(px(12.)),
+        )
+    }
+}
 
 pub(in crate::ui) struct StreamingMarkdown {
     state: Entity<TextViewState>,
@@ -18,6 +111,8 @@ pub(in crate::ui) struct StreamingMarkdown {
     /// a frame or a chunk costs nothing for the text streamed so far.
     generation: u64,
     length: usize,
+    /// Trailing inline commentary timestamp currently attached to `state`, when any.
+    inline_ts: Option<String>,
     /// `]:` appeared in this text: a definition may change blocks it is not in.
     defines: bool,
     /// The text length at the last parse of everything.
@@ -34,13 +129,21 @@ fn holds_definition(bytes: &[u8]) -> bool {
 }
 
 impl StreamingMarkdown {
-    fn new(generation: u64, text: &str, session: Option<&SessionId>, cx: &mut App) -> Self {
+    fn new(
+        generation: u64,
+        text: &str,
+        inline_ts: Option<&str>,
+        session: Option<&SessionId>,
+        cx: &mut App,
+    ) -> Self {
+        let rendered = markdown_source(text, inline_ts);
         Self {
-            state: cx.new(|cx| TextViewState::markdown(text, cx)),
+            state: cx.new(|cx| TextViewState::markdown(rendered.as_ref(), cx)),
             generation,
-            length: text.len(),
+            length: rendered.len(),
+            inline_ts: inline_ts.map(String::from),
             defines: holds_definition(text.as_bytes()),
-            parsed: text.len(),
+            parsed: rendered.len(),
             shared: None,
             session: session.map(SessionId::share),
         }
@@ -50,9 +153,17 @@ impl StreamingMarkdown {
     /// anything else again, reparsing only the last block with a chunk: enough for brackets
     /// and tags split across chunks, but definitions in other blocks stay out of its sight,
     /// so a text holding one is parsed whole when it finishes.
-    fn catch_up(&mut self, generation: u64, text: &str, streaming: bool, cx: &mut App) {
-        let grew = self.generation == generation;
-        if !grew || self.length != text.len() {
+    fn catch_up(
+        &mut self,
+        generation: u64,
+        text: &str,
+        streaming: bool,
+        inline_ts: Option<&str>,
+        cx: &mut App,
+    ) {
+        let rendered = markdown_source(text, inline_ts);
+        let grew = self.generation == generation && self.inline_ts.as_deref() == inline_ts;
+        if !grew || self.length != rendered.len() {
             // One byte back: the last chunk may have ended between `]` and `:`.
             let unseen = if grew {
                 self.length.saturating_sub(1)
@@ -61,40 +172,46 @@ impl StreamingMarkdown {
             };
             let bytes = text.as_bytes().get(unseen..).unwrap_or_default();
             self.defines = (grew && self.defines) || holds_definition(bytes);
-            self.state.update(cx, |state, cx| state.set_text(text, cx));
+            self.state
+                .update(cx, |state, cx| state.set_text(rendered.as_ref(), cx));
             self.generation = generation;
-            self.length = text.len();
+            self.length = rendered.len();
+            self.inline_ts = inline_ts.map(String::from);
             self.shared = None;
         }
-        if !streaming && self.defines && self.parsed != text.len() {
+        if !streaming && self.defines && self.parsed != rendered.len() {
             // `set_text` cannot read a shorter text as an extension, so this parses it all,
             // keeping the old document on screen while a long text parses in the background.
             self.state.update(cx, |state, cx| {
                 state.push_str("\n", cx);
-                state.set_text(text, cx);
+                state.set_text(rendered.as_ref(), cx);
             });
-            self.parsed = text.len();
+            self.parsed = rendered.len();
         }
     }
 }
 
 impl Workspace {
-    /// The view of a growing or finished `text`, and the text as actions keep it once it is
-    /// `finished`.
+    /// The view of a growing or finished `text`, the text as actions keep it once it is
+    /// `finished`, and whether an inline trailing timestamp was embedded in the last paragraph.
     pub(super) fn streaming_transcript_markdown(
         &self,
         id: SharedString,
         generation: u64,
         text: &str,
-        (streaming, finished): (bool, bool),
+        (streaming, finished, inline_ts): (bool, bool, Option<&str>),
         session: Option<&SessionId>,
         cx: &mut Context<Self>,
-    ) -> (TextView, Option<SharedString>) {
+    ) -> (TextView, Option<SharedString>, bool) {
+        let attached_ts = (!streaming)
+            .then_some(inline_ts)
+            .flatten()
+            .filter(|_| ends_with_paragraph(text));
         let mut views = self.chat_ui.markdown.borrow_mut();
         let view = views
             .entry(id)
-            .or_insert_with(|| StreamingMarkdown::new(generation, text, session, cx));
-        view.catch_up(generation, text, streaming, cx);
+            .or_insert_with(|| StreamingMarkdown::new(generation, text, attached_ts, session, cx));
+        view.catch_up(generation, text, streaming, attached_ts, cx);
         let shared = finished.then(|| {
             SharedString::clone(
                 view.shared
@@ -102,7 +219,7 @@ impl Workspace {
             )
         });
         let text_view = self.configure_transcript_markdown(TextView::new(&view.state), session, cx);
-        (text_view, shared)
+        (text_view, shared, attached_ts.is_some())
     }
     pub(super) fn transcript_markdown(
         &self,
@@ -125,6 +242,7 @@ impl Workspace {
         view.style(markdown_style(self.palette.button_accent))
             .inline_code_style(inline_code_ring(self.palette.button_accent))
             .text_color(self.palette.ink)
+            .plugin(InlineTimestampPlugin)
             .selectable(true)
             .selection_format(SelectionFormat::SourceAcrossStyles)
             .on_link_click(move |href, _, _, cx| {
@@ -262,10 +380,10 @@ mod streaming_tests {
     fn streamed(chunks: &[&str], cx: &TestAppContext) -> (StreamingMarkdown, String) {
         cx.update(gpui_component::init);
         let mut text = String::new();
-        let mut view = cx.update(|cx| StreamingMarkdown::new(1, &text, None, cx));
+        let mut view = cx.update(|cx| StreamingMarkdown::new(1, &text, None, None, cx));
         for chunk in chunks {
             text.push_str(chunk);
-            cx.update(|cx| view.catch_up(1, &text, true, cx));
+            cx.update(|cx| view.catch_up(1, &text, true, None, cx));
             cx.run_until_parked();
         }
         (view, text)
@@ -276,7 +394,7 @@ mod streaming_tests {
     }
 
     fn fresh_parse(text: &str, cx: &TestAppContext) -> String {
-        let fresh = cx.update(|cx| StreamingMarkdown::new(0, text, None, cx));
+        let fresh = cx.update(|cx| StreamingMarkdown::new(0, text, None, None, cx));
         cx.run_until_parked();
         rendered(&fresh.state, cx)
     }
@@ -293,7 +411,7 @@ mod streaming_tests {
             &["word[^1] here\n\nnext\n\n", "[^1]: the note"],
         ] {
             let (mut view, text) = streamed(chunks, cx);
-            cx.update(|cx| view.catch_up(1, &text, false, cx));
+            cx.update(|cx| view.catch_up(1, &text, false, None, cx));
             cx.run_until_parked();
             assert_eq!(rendered(&view.state, cx), fresh_parse(&text, cx), "{text}");
         }
@@ -313,9 +431,9 @@ mod streaming_tests {
         // An append keeps a selection, a parse of everything does not.
         view.state.update(cx, TextViewState::select_all);
         let more = format!("{text}plain words");
-        cx.update(|cx| view.catch_up(1, &more, true, cx));
+        cx.update(|cx| view.catch_up(1, &more, true, None, cx));
         cx.run_until_parked();
-        cx.update(|cx| view.catch_up(1, &more, false, cx));
+        cx.update(|cx| view.catch_up(1, &more, false, None, cx));
         cx.run_until_parked();
         let selected = |view: &StreamingMarkdown, cx: &mut TestAppContext| {
             view.state.read_with(cx, |state, _| state.selected_text())
@@ -323,10 +441,31 @@ mod streaming_tests {
         assert!(selected(&view, cx).contains("plain words"));
         assert!(!view.defines);
 
-        cx.update(|cx| view.catch_up(2, "corrected", true, cx));
+        cx.update(|cx| view.catch_up(2, "corrected", true, None, cx));
         cx.run_until_parked();
         assert_eq!(rendered(&view.state, cx), fresh_parse("corrected", cx));
         assert!(selected(&view, cx).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod inline_timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn detects_trailing_paragraphs_and_strips_sentinel() {
+        assert!(ends_with_paragraph("Checking step 6,000 now."));
+        assert!(ends_with_paragraph("First.\n\nSecond paragraph.\n"));
+        assert!(!ends_with_paragraph("```rust\nfn main() {}\n```"));
+        assert!(!ends_with_paragraph("# Heading"));
+        assert!(!ends_with_paragraph("   "));
+
+        let tagged = with_inline_timestamp("Checking step 6,000 now.", "08:21");
+        assert_eq!(
+            strip_inline_timestamp(&tagged),
+            Some("Checking step 6,000 now.")
+        );
+        assert_eq!(strip_inline_timestamp("plain text"), None);
     }
 }
 

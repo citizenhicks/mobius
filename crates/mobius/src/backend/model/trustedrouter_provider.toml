@@ -1,0 +1,15 @@
+language_apis = ["chat_completions"]
+symbol = "trustedrouter"
+label = "TrustedRouter"
+description = "Chat Completions API across multiple model vendors"
+base_url = "https://api.trustedrouter.com/v1"
+tool_discovery = "rebuild"
+supported_tool_discovery = ["rebuild"]
+search = ["off"]
+credential_env = "TRUSTEDROUTER_API_KEY"
+# No `required_tool_choice`: whether a forced tool is honoured depends on the upstream model.
+
+# App attribution, as for OpenRouter. The API key and these headers go only to `base_url`'s host.
+[headers]
+HTTP-Referer = "https://mobius.thinkingsand.dev"
+X-Title = "mobius"

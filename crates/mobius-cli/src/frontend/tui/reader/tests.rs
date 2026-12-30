@@ -1016,3 +1016,73 @@ fn closed_tool_diffs_skip_body_layout_until_expanded() {
     assert!(!paint(&mut reader, &state, &mut viewport, 45, 20).contains("new"));
     assert!(reader.cells[0].rows.is_empty());
 }
+
+#[test]
+fn inline_commentary_timestamp_renders_without_polluting_copy() {
+    let mut state = TuiState::default();
+    state.push(
+        "Step 6,000 strengthens the case.",
+        TranscriptTone::Assistant,
+    );
+    let now_ms = chrono::Local::now().timestamp_millis();
+    let expected_ts = crate::frontend::terminal::compact_timestamp(now_ms).unwrap();
+    let entry = &mut state.transcript[0];
+    entry.recorded_at_ms = Some(now_ms);
+    entry.inline_timestamp = true;
+    entry.pending = true;
+
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    // Streamed paint first (no timestamp while pending), then finish in place so incremental
+    // prefix reuse exercises uniquely-owned tail mutation for the inline timestamp.
+    let streaming_screen = paint(&mut reader, &state, &mut viewport, 80, 10);
+    assert!(!streaming_screen.contains(&expected_ts));
+    state.transcript[0].pending = false;
+
+    let screen = paint(&mut reader, &state, &mut viewport, 80, 10);
+    assert!(
+        screen.contains(&format!("Step 6,000 strengthens the case.  {expected_ts}")),
+        "expected timestamp inline on same row, screen: {screen}"
+    );
+
+    let cell = Arc::clone(&reader.cells[0]);
+    reader.selection = Some(Selection {
+        cells: reader.cells.iter().map(Arc::clone).collect(),
+        start: Anchor {
+            entry: cell.id,
+            offset: 0,
+        },
+        end: Anchor {
+            entry: cell.id,
+            offset: cell.text.len(),
+        },
+        dragging: false,
+    });
+    assert_eq!(
+        reader.copy().as_deref(),
+        Some("Step 6,000 strengthens the case.")
+    );
+}
+
+#[test]
+fn clock_tool_entry_renders_clock_marker_and_reason() {
+    let mut state = TuiState::default();
+    state.push_titled(
+        "Waiting for three-quarter checkpoint.",
+        "10m",
+        TranscriptTone::Neutral,
+    );
+    let entry = &mut state.transcript[0];
+    entry.role = Some(FrontendBlockRole::Tool);
+    entry.symbol = Some(mobius::protocol::FrontendSymbol::Clock);
+    entry.pending = true;
+
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let screen = paint(&mut reader, &state, &mut viewport, 80, 10);
+    assert!(screen.contains("◷ "), "screen: {screen}");
+    assert!(
+        screen.contains("Waiting for three-quarter checkpoint."),
+        "screen: {screen}"
+    );
+}

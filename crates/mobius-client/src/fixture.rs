@@ -3,10 +3,11 @@
 
 use mobius::SessionId;
 use mobius::protocol::{
-    AssistantContentDeltaEvent, ErrorEvent, ErrorKind, Event, EventMsg, FrontendBlock,
-    FrontendBlockFormat, FrontendBlockRole, FrontendBlockState, FrontendTone, MessageAuthor,
-    MessageDelivery, MessageEvent, ModelStepContentPhase, RenderedBlock, SessionFileReference,
-    ToolCallBeginEvent, ToolCallEndEvent, ToolContent, TurnCompleteEvent, TurnStartedEvent,
+    AssistantContentDeltaEvent, AssistantMessageEvent, ErrorEvent, ErrorKind, Event, EventMsg,
+    FrontendBlock, FrontendBlockFormat, FrontendBlockRole, FrontendBlockState, FrontendTone,
+    MessageAuthor, MessageDelivery, MessageEvent, ModelStepContent, ModelStepContentPhase,
+    RenderedBlock, SessionFileReference, ToolCallBeginEvent, ToolCallEndEvent, ToolContent,
+    TurnCompleteEvent, TurnStartedEvent,
 };
 use mobius_gateway::TranscriptReducer;
 use mobius_gateway::wire::TranscriptPage;
@@ -53,6 +54,7 @@ pub struct Script {
     reducer: TranscriptReducer,
     session: SessionId,
     sequence: u64,
+    base_ms: i64,
 }
 
 impl Default for Script {
@@ -64,17 +66,23 @@ impl Default for Script {
 impl Script {
     /// History of the chat `depth` forks up, as a fork inherits it.
     pub fn inherited(depth: u32) -> Self {
+        Self::inherited_at(depth, 1_790_000_000_000)
+    }
+
+    /// Scripted history starting from wall-clock `base_ms`.
+    pub fn inherited_at(depth: u32, base_ms: i64) -> Self {
         Self {
             reducer: TranscriptReducer::new(depth),
             session: SessionId::generate(),
             sequence: 0,
+            base_ms,
         }
     }
 
     /// One scripted event and its capability-owned presentation.
     fn apply(&mut self, submission: Option<&str>, msg: EventMsg, blocks: Vec<RenderedBlock>) {
         self.sequence += 1;
-        let at = 1_790_000_000_000 + self.sequence.cast_signed() * 4_000;
+        let at = self.base_ms + self.sequence.cast_signed() * 4_000;
         let event = Event {
             submission_id: submission.map(Into::into),
             msg,
@@ -161,6 +169,35 @@ impl Script {
             phase,
         });
         self.apply(None, msg, Vec::new());
+    }
+
+    /// Records a completed assistant message at an explicit wall-clock timestamp.
+    pub fn assistant_message(
+        &mut self,
+        turn: &str,
+        step: &str,
+        phase: ModelStepContentPhase,
+        text: &str,
+        at_ms: i64,
+    ) {
+        self.sequence += 1;
+        let event = Event {
+            submission_id: None,
+            msg: EventMsg::AssistantMessage(AssistantMessageEvent {
+                session_id: self.session.share(),
+                turn_id: turn.into(),
+                model_step_id: step.into(),
+                content: vec![ModelStepContent {
+                    output_index: 0,
+                    part_index: 0,
+                    phase,
+                    text: text.into(),
+                    annotations: Vec::new(),
+                }],
+                message_target: None,
+            }),
+        };
+        self.reducer.apply(self.sequence, at_ms, &event, Vec::new());
     }
 
     /// A capability's block, replacing the block with its id.

@@ -1,12 +1,20 @@
-default_enabled = false
+default_enabled = true
 # Editable text and defaults owned by this middleware.
 manifest_label = "Clock"
 manifest_symbol = "clock"
-manifest_description = "Tell the model the current date and time, sparingly"
+manifest_description = "Tell the model the current date and time, and let it wait between checks"
 # `{time}` is the gateway's local time, written with `time_format` (chrono strftime).
 prompt_time = "Current time: {time}"
 time_format = "%Y-%m-%d %H:%M %:z (%A)"
 resume_after_seconds = 120
+prompt_sleep = "Use `sleep` when waiting for external work, remote checkpoints, cooldowns, or periodic check-ins instead of running shell sleep commands. Always pass a brief `reason` describing what you are waiting for or will check next; the user sees it while you sleep. New messages and background command completions wake the sleep early."
+min_sleep_ms = 1
+max_sleep_ms = 43200000
+max_reason_bytes = 240
+sleep_completed = "Slept {elapsed}."
+sleep_woke_early = "Woke early for incoming input."
+sleep_error_duration = "duration_ms must be between {min} and {max}"
+sleep_error_reason = "reason must be between 1 and {max} bytes"
 
 [[settings]]
 default = 30
@@ -17,3 +25,23 @@ max = 1440
 min = 1
 step = 5
 type = "integer"
+
+[sleep]
+title = "Sleeping"
+
+[sleep.tool]
+name = "sleep"
+description = "Pause this turn for a bounded duration without consuming tokens. Wakes early when a new message or background command completion arrives. Returns elapsed wall-clock time."
+
+[sleep.tool.parameters]
+type = "object"
+required = ["duration_ms", "reason"]
+additionalProperties = false
+
+[sleep.tool.parameters.properties.duration_ms]
+type = "integer"
+description = "How long to wait in milliseconds."
+
+[sleep.tool.parameters.properties.reason]
+type = "string"
+description = "Short note shown to the user while sleeping, explaining what you are waiting for or will check next."
