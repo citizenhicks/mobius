@@ -1,11 +1,10 @@
 //! Prevents macOS idle system sleep while this gateway has active work (running turns,
 //! sleeping turns, or background commands). On non-macOS hosts this is a no-op.
 
-use std::time::Duration;
-
 use crate::host::GatewayHost;
 
-const RECHECK_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(target_os = "macos")]
+const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
@@ -56,17 +55,9 @@ impl Drop for KeepAwake {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-#[derive(Debug, Default)]
-struct KeepAwake;
-
-#[cfg(not(target_os = "macos"))]
-impl KeepAwake {
-    fn set_active(&mut self, _active: bool) {}
-}
-
 /// Holds a macOS idle-sleep assertion whenever `host` reports non-idle runtime activity,
 /// releasing it immediately on idle or when this future is dropped.
+#[cfg(target_os = "macos")]
 pub(super) async fn monitor(host: &GatewayHost) {
     let mut guard = KeepAwake::default();
     let mut changes = host.activity_changes();
@@ -86,6 +77,12 @@ pub(super) async fn monitor(host: &GatewayHost) {
             () = tokio::time::sleep(RECHECK_INTERVAL) => {}
         }
     }
+}
+
+/// No-op on non-macOS hosts.
+#[cfg(not(target_os = "macos"))]
+pub(super) async fn monitor(_host: &GatewayHost) {
+    std::future::pending::<()>().await;
 }
 
 #[cfg(all(test, target_os = "macos"))]
