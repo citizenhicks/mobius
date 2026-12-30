@@ -519,6 +519,8 @@ pub(super) async fn remove_session_trees(
         )
         .await
         .map_err(internal)?;
+    let mut cleanup_errors =
+        cleanup_session_worktrees(state.checkpoints.as_ref(), session_ids).await;
     if !state
         .checkpoints
         .delete_sessions(roots)
@@ -534,7 +536,6 @@ pub(super) async fn remove_session_trees(
     for id in session_ids {
         state.sessions.remove(id);
     }
-    let mut cleanup_errors = Vec::new();
     if let Err(error) = file_deletion.stage().await {
         cleanup_errors.push(error.to_string());
     }
@@ -561,4 +562,14 @@ pub(super) async fn remove_session_trees(
     catalog.revision = catalog.revision.wrapping_add(1);
     drop(catalog);
     Ok((!cleanup_errors.is_empty()).then(|| internal(cleanup_errors.join("; "))))
+}
+
+async fn cleanup_session_worktrees(
+    checkpoints: &dyn mobius::backend::checkpoint::CheckpointStore,
+    session_ids: &[SessionId],
+) -> Vec<String> {
+    match mobius::middleware::subagents::cleanup_worktrees(checkpoints, session_ids).await {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![error.to_string()],
+    }
 }

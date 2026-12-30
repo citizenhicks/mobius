@@ -132,6 +132,10 @@ pub(super) struct AgentRecord {
     pub(super) depth: u8,
     pub(super) model: Arc<str>,
     spawn_context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree_path: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<Arc<str>>,
     active_turn_id: Option<Arc<str>>,
     status: AgentStatus,
     last_message: Option<Arc<str>>,
@@ -390,6 +394,8 @@ impl Shared {
                     depth,
                     model: presentation.model,
                     spawn_context: presentation.spawn_context,
+                    worktree_path: None,
+                    branch: None,
                     active_turn_id: None,
                     status: AgentStatus::PendingInit,
                     last_message: None,
@@ -416,11 +422,16 @@ impl Shared {
         path: &str,
         sender: AgentSender,
         model: Option<Arc<str>>,
+        worktree: Option<(Arc<str>, Arc<str>)>,
     ) -> Result<()> {
         self.mutate_root(root_id, |root| {
             let entry = root.tree.agent_mut(path)?;
             if let Some(model) = model {
                 entry.model = model;
+            }
+            if let Some((worktree_path, branch)) = worktree {
+                entry.worktree_path = Some(worktree_path);
+                entry.branch = Some(branch);
             }
             entry.status = AgentStatus::Running;
             root.senders.insert(path.into(), sender);
@@ -495,12 +506,24 @@ impl Shared {
             .iter()
             .filter(|(path, _)| prefix.is_none_or(|prefix| path.starts_with(prefix)))
             .map(|(path, entry)| {
-                serde_json::json!({
+                let mut value = serde_json::json!({
                     "task_name": path,
                     "status": entry.status.label(),
                     "model": entry.model,
                     "last_message": entry.last_message.as_deref()
-                })
+                });
+                if let Some(object) = value.as_object_mut() {
+                    if let Some(worktree_path) = &entry.worktree_path {
+                        object.insert(
+                            "worktree_path".into(),
+                            Value::String(worktree_path.to_string()),
+                        );
+                    }
+                    if let Some(branch) = &entry.branch {
+                        object.insert("branch".into(), Value::String(branch.to_string()));
+                    }
+                }
+                value
             })
             .collect())
     }

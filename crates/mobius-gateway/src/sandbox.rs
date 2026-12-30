@@ -235,18 +235,25 @@ impl GatewaySandbox {
         self.desktop_use.lock().await.take();
     }
 
-    fn isolated_backend(&self) -> Result<Self> {
+    fn isolated_backend_in(&self, root: Option<&Path>, extra_writable: &[PathBuf]) -> Result<Self> {
         self.check_execution()?;
-        let delegate = self.delegate.isolated_execution()?;
-        let full_access_delegate = self
-            .full_access_delegate
-            .isolated_execution()?
-            .share_temporary_directory(&delegate)?;
+        let (delegate, full_access_delegate) = match root {
+            Some(root) => (
+                self.delegate.isolated_execution_in(root, extra_writable)?,
+                self.full_access_delegate
+                    .isolated_execution_in(root, extra_writable)?,
+            ),
+            None => (
+                self.delegate.isolated_execution()?,
+                self.full_access_delegate.isolated_execution()?,
+            ),
+        };
+        let full_access_delegate = full_access_delegate.share_temporary_directory(&delegate)?;
         Ok(Self {
             delegate: std::sync::Arc::new(delegate),
             full_access_delegate: std::sync::Arc::new(full_access_delegate),
             // Isolated execution shares desktop devices while giving each backend its own execution state.
-            desktop: self.desktop.clone(), // rules-allow: isolated execution shares desktop devices
+            desktop: self.desktop.as_ref().map(std::sync::Arc::clone),
             remote_desktop: self.remote_desktop.as_ref().map(std::sync::Arc::clone),
             desktop_use: tokio::sync::Mutex::new(None),
         })
@@ -486,7 +493,21 @@ impl SandboxBackend for GatewaySandbox {
     }
 
     fn isolated_execution(&self) -> Result<std::sync::Arc<dyn SandboxBackend>> {
-        Ok(std::sync::Arc::new(self.isolated_backend()?))
+        Ok(std::sync::Arc::new(self.isolated_backend_in(None, &[])?))
+    }
+
+    fn isolated_execution_in(
+        &self,
+        root: &Path,
+        extra_writable: &[PathBuf],
+    ) -> Result<std::sync::Arc<dyn SandboxBackend>> {
+        Ok(std::sync::Arc::new(
+            self.isolated_backend_in(Some(root), extra_writable)?,
+        ))
+    }
+
+    fn workspace_root(&self) -> Option<&Path> {
+        Some(self.delegate.workspace_root())
     }
 
     fn temporary_directory(&self) -> Option<PathBuf> {

@@ -3,7 +3,7 @@
 use crate::SessionId;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::ApprovalPolicy;
@@ -53,6 +53,7 @@ pub struct Sandbox {
     background: BackgroundCommands,
     workers: super::worker::Workers,
     workspace_prompt: Option<Arc<str>>,
+    attached_folders: Arc<[PathBuf]>,
     tool_output_limit: usize,
     approval_expiry: std::time::Duration,
 }
@@ -75,6 +76,24 @@ fn check_write_size(bytes: usize) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "fmt::Write for String never returns an error"
+)]
+fn workspace_prompt_text(primary: &Path, attached: &[PathBuf]) -> Arc<str> {
+    let mut prompt = super::text::DEFINITION
+        .prompt_workspace
+        .replace("{path}", &format!("\"{}\"", primary.display()));
+    if !attached.is_empty() {
+        prompt.push('\n');
+        prompt.push_str(&super::text::DEFINITION.prompt_attached_folders);
+        for path in attached {
+            write!(prompt, "\n- \"{}\"", path.display()).expect("writing to String cannot fail");
+        }
+    }
+    prompt.into()
+}
+
 impl Sandbox {
     /// Creates a sandbox with its initial approval policy.
     #[must_use]
@@ -85,6 +104,7 @@ impl Sandbox {
             background: BackgroundCommands::default(),
             workers: super::worker::Workers::default(),
             workspace_prompt: None,
+            attached_folders: Arc::from([]),
             tool_output_limit: default_tool_output_limit(),
             approval_expiry: std::time::Duration::from_secs(default_approval_expiry_seconds()),
         }
@@ -95,12 +115,44 @@ impl Sandbox {
     ///
     /// Returns an error if validation or an operation required by this function fails.
     pub fn isolated_execution(&self) -> Result<Self> {
-        let mut scoped = Self::new(self.backend.isolated_execution()?, self.approval_policy());
-        scoped.workspace_prompt = self.workspace_prompt.as_ref().map(Arc::clone);
+        Ok(self.with_isolated_backend(
+            self.backend.isolated_execution()?,
+            self.workspace_prompt.as_ref().map(Arc::clone),
+        ))
+    }
+
+    /// Creates a child execution boundary rooted at `root` with optional additional
+    /// writable directories.
+    /// # Errors
+    ///
+    /// Returns an error if validation or an operation required by this function fails.
+    pub fn isolated_execution_in(&self, root: &Path, extra_writable: &[PathBuf]) -> Result<Self> {
+        let backend = self.backend.isolated_execution_in(root, extra_writable)?;
+        let prompt = Some(workspace_prompt_text(
+            backend.workspace_root().unwrap_or(root),
+            &self.attached_folders,
+        ));
+        Ok(self.with_isolated_backend(backend, prompt))
+    }
+
+    fn with_isolated_backend(
+        &self,
+        backend: Arc<dyn SandboxBackend>,
+        workspace_prompt: Option<Arc<str>>,
+    ) -> Self {
+        let mut scoped = Self::new(backend, self.approval_policy());
+        scoped.workspace_prompt = workspace_prompt;
+        scoped.attached_folders = Arc::clone(&self.attached_folders);
         scoped.tool_output_limit = self.tool_output_limit;
         scoped.approval_expiry = self.approval_expiry;
         scoped.background = BackgroundCommands::new(self.background.limit());
-        Ok(scoped)
+        scoped
+    }
+
+    /// Returns the primary workspace root directory, when backed by a local filesystem.
+    #[must_use]
+    pub fn workspace_root(&self) -> Option<&Path> {
+        self.backend.workspace_root()
     }
 
     /// Sets how long a pending approval request remains executable after it is requested.
@@ -159,23 +211,9 @@ impl Sandbox {
         clippy::needless_pass_by_value,
         reason = "public builder signature shared with gateway assembly"
     )]
-    #[expect(
-        clippy::expect_used,
-        reason = "fmt::Write for String never returns an error"
-    )]
     pub fn attached_folders(mut self, primary: PathBuf, attached: Vec<PathBuf>) -> Self {
-        let mut prompt = super::text::DEFINITION
-            .prompt_workspace
-            .replace("{path}", &format!("\"{}\"", primary.display()));
-        if !attached.is_empty() {
-            prompt.push('\n');
-            prompt.push_str(&super::text::DEFINITION.prompt_attached_folders);
-            for path in attached {
-                write!(prompt, "\n- \"{}\"", path.display())
-                    .expect("writing to String cannot fail");
-            }
-        }
-        self.workspace_prompt = Some(prompt.into());
+        self.workspace_prompt = Some(workspace_prompt_text(&primary, &attached));
+        self.attached_folders = Arc::from(attached);
         self
     }
 
