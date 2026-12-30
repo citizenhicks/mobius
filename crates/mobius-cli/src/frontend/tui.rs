@@ -87,12 +87,15 @@ struct TranscriptEntry {
     group: Option<BlockKey>,
     title: Option<String>,
     role: Option<FrontendBlockRole>,
+    symbol: Option<mobius::protocol::FrontendSymbol>,
     detail: Option<String>,
     text: String,
     format: FrontendBlockFormat,
     tone: TranscriptTone,
     pending: bool,
     final_answer: bool,
+    recorded_at_ms: Option<i64>,
+    inline_timestamp: bool,
     rendered: Option<(u16, RenderedTranscript)>,
     /// Incremental Markdown state while gateway text deltas extend this entry.
     stream: Option<Box<markdown::StreamCache>>,
@@ -988,12 +991,15 @@ impl TuiState {
             group,
             title: (!title.is_empty()).then_some(title),
             role: Some(block.role),
+            symbol: block.symbol,
             detail,
             text,
             format: block.format,
             tone: block.tone.into(),
             pending: block.state == FrontendBlockState::Pending,
             final_answer: false,
+            recorded_at_ms: None,
+            inline_timestamp: false,
             rendered: None,
             stream: None,
         });
@@ -1042,6 +1048,7 @@ impl TuiState {
             });
         }
         entry.role = Some(block.role);
+        entry.symbol.clone_from(&block.symbol); // rules-allow: the entry keeps the block's symbol beside the retained block copy
         entry.format = block.format;
         entry.tone = block.tone.into();
         entry.pending = block.state == FrontendBlockState::Pending;
@@ -1082,12 +1089,15 @@ impl TuiState {
             group: None,
             title,
             role: None,
+            symbol: None,
             detail: None,
             text,
             format: FrontendBlockFormat::PlainText,
             tone,
             pending: false,
             final_answer: false,
+            recorded_at_ms: None,
+            inline_timestamp: false,
             rendered: None,
             stream: None,
         });

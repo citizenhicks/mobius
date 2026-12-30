@@ -60,6 +60,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Running turn work opens by default and closes on finish unless toggled, matching iOS.
+    fn work_expanded(&self, id: &str, running: bool) -> bool {
+        if running {
+            !self.chat_ui.collapsed_work.contains(id)
+        } else {
+            self.expanded.contains(id)
+        }
+    }
+
+    fn toggle_work_disclosure(
+        &mut self,
+        id: &str,
+        scope: &str,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !running {
+            self.toggle_disclosure(id, scope, cx);
+            return;
+        }
+        self.stop_following_transcript(scope);
+        if self.chat_ui.collapsed_work.remove(id) {
+            self.expanded.insert(id.to_owned());
+            self.chat_ui.opened.insert(id.to_owned());
+        } else {
+            self.expanded.remove(id);
+            self.chat_ui.collapsed_work.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
     /// A native keyboard-accessible disclosure trigger; resource actions remain siblings.
     pub(super) fn disclosure_button(
         &self,
@@ -70,7 +101,29 @@ impl Workspace {
         heading: Div,
         cx: &Context<Self>,
     ) -> Button {
-        let (toggle, scope) = (id.to_owned(), scope.to_owned());
+        Self::disclosure_button_with_state(
+            button_id,
+            DisclosureTarget {
+                id,
+                scope,
+                expanded: self.expanded.contains(id),
+                running_work: false,
+            },
+            label,
+            heading,
+            cx,
+        )
+    }
+
+    fn disclosure_button_with_state(
+        button_id: SharedString,
+        target: DisclosureTarget<'_>,
+        label: &str,
+        heading: Div,
+        cx: &Context<Self>,
+    ) -> Button {
+        let (toggle, scope) = (target.id.to_owned(), target.scope.to_owned());
+        let running_work = target.running_work;
         Button::new(button_id)
             .ghost()
             .px_0()
@@ -80,16 +133,16 @@ impl Workspace {
             .flex_shrink(1.)
             .accessibility_label(format!(
                 "{label}, {}",
-                if self.expanded.contains(id) {
+                if target.expanded {
                     "expanded"
                 } else {
                     "collapsed"
                 }
             ))
             .child(heading)
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.toggle_disclosure(&toggle, &scope, cx)),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_work_disclosure(&toggle, &scope, running_work, cx);
+            }))
     }
 
     /// Whether a disclosure's body shows: expanded, or still closing.
@@ -104,9 +157,20 @@ impl Workspace {
         header: impl IntoElement,
         body: Option<AnyElement>,
         spacing: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.disclosure_state(id, self.expanded.contains(id), header, body, spacing, cx)
+    }
+
+    fn disclosure_state(
+        &self,
+        id: &str,
+        expanded: bool,
+        header: impl IntoElement,
+        body: Option<AnyElement>,
+        spacing: Pixels,
         _: &mut Context<Self>,
     ) -> AnyElement {
-        let expanded = self.expanded.contains(id);
         let body_id = format!("{id}:body");
         let body = body
             .filter(|_| expanded || motion::visible(&body_id))
@@ -142,31 +206,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("{scope}:{}", row.id);
-        let caret = chevron(self.expanded.contains(&id), &self.palette).into_any_element();
-        let label = match duration_ms {
-            Some(duration) => format!("Worked for {}", clock_duration(duration)),
-            None => format!(
-                "Working {}",
-                clock_duration(
-                    chat::now_ms()
-                        .saturating_sub(started_at_ms)
-                        .max(0)
-                        .cast_unsigned()
-                )
-            ),
-        };
+        let running = duration_ms.is_none();
+        let expanded = self.work_expanded(&id, running);
+        let caret = chevron(expanded, &self.palette).into_any_element();
+        let label = work_title(started_at_ms, duration_ms);
         // A closed running turn names its current step in place of its title, its glyph
         // morphing and its text wiping in as the steps change.
-        let live = (duration_ms.is_none() && !self.expanded.contains(&id)).then(|| {
-            let step = transcript
-                .row_items(row)
-                .rev()
-                .find_map(|entry| activity_line(entry).map(|line| (entry, line)));
-            match step {
-                Some((entry, line)) => (activity_glyph(entry), line),
-                None => (THINKING, "thinking".into()),
-            }
-        });
+        let live = (running && !expanded).then(|| live_step(transcript, row));
         let (glyph_name, text) = match &live {
             Some((glyph_name, line)) => (
                 *glyph_name,
@@ -174,7 +220,7 @@ impl Workspace {
                     .swaps("live")
                     .into_any_element(),
             ),
-            None if duration_ms.is_none() => (
+            None if running => (
                 "hi.combine",
                 Self::running_summary(label.clone()), // rules-allow: the shimmer and the accessibility label each own the text
             ),
@@ -196,19 +242,24 @@ impl Workspace {
         );
         let label = live.map_or(label, |(_, line)| line);
         let summary = activity_summary(counts);
-        let header = self.disclosure_button(
+        let heading_label = if summary.is_empty() {
+            label
+        } else {
+            format!("{label}, {summary}")
+        };
+        let header = Self::disclosure_button_with_state(
             format!("{id}:heading").into(),
-            &id,
-            scope,
-            &if summary.is_empty() {
-                label
-            } else {
-                format!("{label}, {summary}")
+            DisclosureTarget {
+                id: &id,
+                scope,
+                expanded,
+                running_work: running,
             },
+            &heading_label,
             header,
             cx,
         );
-        let body = self.disclosure_shows(&id).then(|| {
+        let body = (expanded || motion::visible(&format!("{id}:body"))).then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -240,7 +291,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(space::S)
-            .child(self.disclosure(&id, header, body, space::S, cx))
+            .child(self.disclosure_state(&id, expanded, header, body, space::S, cx))
             .children(files)
             .into_any_element()
     }
@@ -284,7 +335,20 @@ impl Workspace {
         let id = format!("{scope}:{}", row.id);
         let mark = chevron(self.expanded.contains(&id), &palette(cx)).into_any_element();
         let last = transcript.row_items(row).next_back();
-        let label = activity_summary(counts);
+        let live_line = (!self.expanded.contains(&id))
+            .then_some(last)
+            .flatten()
+            .filter(|entry| entry.is_pending())
+            .and_then(activity_line);
+        let is_live = live_line.is_some();
+        let label = live_line.unwrap_or_else(|| activity_summary(counts));
+        let title_el = if is_live {
+            Shimmer::new(SharedString::from(label.as_str()))
+                .swaps("live")
+                .into_any_element()
+        } else {
+            SharedString::from(label.as_str()).into_any_element()
+        };
         let heading = summary_row(
             morph_icon(
                 format!("{id}:glyph"),
@@ -292,7 +356,7 @@ impl Workspace {
                 glyph::INLINE,
                 p.icon_ink(),
             ),
-            SharedString::from(label.clone()), // rules-allow: the row and the accessibility label each own the text
+            title_el,
             div().into_any_element(),
             &p,
         );
@@ -711,6 +775,37 @@ pub(in crate::ui) fn activity_summary(counts: ActivityCounts) -> String {
 /// The mark a step carries in its own line and, while it is the newest, in its run's header.
 fn activity_glyph(entry: &TranscriptEntry) -> &'static str {
     entry.block().map_or(THINKING, event_glyph)
+}
+
+#[derive(Clone, Copy)]
+struct DisclosureTarget<'a> {
+    id: &'a str,
+    scope: &'a str,
+    expanded: bool,
+    running_work: bool,
+}
+
+fn work_title(started_at_ms: i64, duration_ms: Option<u64>) -> String {
+    match duration_ms {
+        Some(duration) => format!("Worked for {}", clock_duration(duration)),
+        None => format!(
+            "Working {}",
+            clock_duration(
+                chat::now_ms()
+                    .saturating_sub(started_at_ms)
+                    .max(0)
+                    .cast_unsigned()
+            )
+        ),
+    }
+}
+
+fn live_step(transcript: &TranscriptStore, row: &TranscriptRow) -> (&'static str, String) {
+    transcript
+        .row_items(row)
+        .rev()
+        .find_map(|entry| activity_line(entry).map(|line| (activity_glyph(entry), line)))
+        .unwrap_or_else(|| (THINKING, "thinking".into()))
 }
 
 /// What a step says it is doing: a reasoning title, or the block's title with the block

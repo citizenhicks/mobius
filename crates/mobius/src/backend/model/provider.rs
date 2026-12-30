@@ -1233,7 +1233,7 @@ impl std::fmt::Display for BaseUrl {
     }
 }
 
-static PROVIDERS: std::sync::LazyLock<[ProviderDefinition; 11]> = std::sync::LazyLock::new(|| {
+static PROVIDERS: std::sync::LazyLock<[ProviderDefinition; 14]> = std::sync::LazyLock::new(|| {
     [
         super::openai_socket::provider(),
         super::openai_codex::provider(),
@@ -1243,7 +1243,10 @@ static PROVIDERS: std::sync::LazyLock<[ProviderDefinition; 11]> = std::sync::Laz
         super::openrouter::provider(),
         super::a2agent::provider(),
         super::aimlapi::provider(),
+        super::litellm::provider(),
         super::tinker::provider(),
+        super::trustedrouter::provider(),
+        super::martllm::provider(),
         super::anthropic::provider(),
         super::openai::generic_provider(),
     ]

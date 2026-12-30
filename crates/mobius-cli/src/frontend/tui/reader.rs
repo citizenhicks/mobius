@@ -159,6 +159,8 @@ struct Cell {
     detail: Option<Arc<str>>,
     format: FrontendBlockFormat,
     tone: TranscriptTone,
+    clock: bool,
+    timestamp: Option<Arc<str>>,
     pending: bool,
     tool: bool,
     body_ready: bool,
@@ -170,12 +172,15 @@ struct Cell {
 
 impl Cell {
     fn matches(&self, entry: &TranscriptEntry, width: u16) -> bool {
+        let timestamp = entry_inline_timestamp(entry);
         self.width == width
             && self.source.as_ref() == entry.text.as_str()
             && self.title.as_deref() == entry.title.as_deref()
             && self.detail.as_deref() == entry.detail.as_deref()
             && self.format == entry.format
             && self.tone == entry.tone
+            && self.clock == is_clock_entry(entry)
+            && self.timestamp.as_deref() == timestamp.as_deref()
             && self.pending == entry.pending
             && self.tool == is_tool(entry.role)
     }
@@ -188,6 +193,7 @@ impl Cell {
         streams: &mut HashMap<u64, StreamLayout>,
     ) -> Self {
         let tool = is_tool(entry.role);
+        let timestamp = entry_inline_timestamp(entry);
         let base = current().style(match entry.tone {
             TranscriptTone::Reasoning => Role::Reasoning,
             TranscriptTone::Error => Role::Error,
@@ -211,13 +217,13 @@ impl Cell {
             && entry.detail.is_none()
             && !source.is_empty();
         let body_ready = !tool || expanded;
-        let (text, links, rows) = if streamable {
+        let (text, links, mut rows) = if streamable {
             build_streaming_markdown(
                 entry,
                 source,
                 base,
-                width,
-                wrap_width,
+                (width, wrap_width),
+                timestamp.is_some(),
                 previous,
                 streams.entry(entry.serial).or_default(),
             )
@@ -229,6 +235,9 @@ impl Cell {
                 Default::default()
             }
         };
+        if let Some(ts) = timestamp.as_deref() {
+            append_inline_timestamp(&mut rows, entry.serial, text.len(), wrap_width, ts);
+        }
         Self {
             id: entry.serial,
             source: Arc::from(entry.text.as_str()),
@@ -236,6 +245,8 @@ impl Cell {
             detail: entry.detail.as_deref().map(Arc::from),
             format: entry.format,
             tone: entry.tone,
+            clock: is_clock_entry(entry),
+            timestamp: timestamp.map(Arc::from),
             pending: entry.pending,
             tool,
             body_ready,
@@ -244,6 +255,10 @@ impl Cell {
             links,
             rows,
         }
+    }
+
+    const fn is_clock(&self) -> bool {
+        self.clock
     }
 
     fn tool_label(&self) -> &str {
@@ -256,6 +271,18 @@ impl Cell {
 
     fn call_heading(&self) -> Arc<Row> {
         let theme = current();
+        if self.is_clock() {
+            let marker_role = if self.pending {
+                Role::Warm
+            } else {
+                Role::Muted
+            };
+            let spans = vec![
+                Span::styled("◷ ", theme.style(marker_role)),
+                Span::styled(self.tool_label().to_owned(), theme.style(Role::Muted)),
+            ];
+            return disclosure_row(Disclosure::Entry(self.id), Line::from(spans));
+        }
         let (status, status_role) = match self.tone {
             TranscriptTone::Error => (Some("failed · "), Role::Error),
             TranscriptTone::Warning => (Some("warning · "), Role::Warning),
@@ -311,6 +338,14 @@ impl Cell {
 
     fn marker(&self, animated: bool) -> Span<'static> {
         let (symbol, role) = match (self.tool, self.tone) {
+            (true, _) if self.is_clock() => (
+                "◷ ",
+                if self.pending {
+                    Role::Warm
+                } else {
+                    Role::Muted
+                },
+            ),
             (true, _) if self.pending && animated => (motion::spinner_marker(), Role::Warm),
             (true, _) if self.pending => ("◌ ", Role::Warm),
             (true, TranscriptTone::Error) => ("✕ ", Role::Error),
@@ -354,12 +389,53 @@ impl Cell {
     }
 }
 
+fn is_clock_entry(entry: &TranscriptEntry) -> bool {
+    is_tool(entry.role)
+        && entry.symbol == Some(mobius::protocol::FrontendSymbol::Clock)
+        && entry.tone != TranscriptTone::Error
+}
+
+fn entry_inline_timestamp(entry: &TranscriptEntry) -> Option<String> {
+    if entry.pending || !entry.inline_timestamp {
+        return None;
+    }
+    crate::frontend::terminal::compact_timestamp(entry.recorded_at_ms?)
+}
+
+/// Appends a visual-only muted timestamp span to the last text row (or adds a trailing row
+/// when the last row lacks room), leaving `Row::hits` untouched so copy/selection stays clean.
+fn append_inline_timestamp(
+    rows: &mut Vec<Arc<Row>>,
+    entry_id: u64,
+    end_offset: usize,
+    wrap_width: u16,
+    timestamp: &str,
+) {
+    let style = current().style(Role::Muted);
+    let inline = format!("  {timestamp}");
+    let inline_width = Span::raw(inline.as_str()).width();
+    if let Some(last) = rows.last_mut().and_then(Arc::get_mut)
+        && last.kind == RowKind::Text
+        && last.line.width().saturating_add(inline_width) <= usize::from(wrap_width)
+    {
+        last.line.push_span(Span::styled(inline, style));
+    } else if !rows.is_empty() {
+        rows.push(Arc::new(Row {
+            entry: entry_id,
+            range: end_offset..end_offset,
+            line: Line::styled(timestamp.to_owned(), style),
+            hits: Vec::new(),
+            kind: RowKind::Text,
+        }));
+    }
+}
+
 fn build_streaming_markdown(
     entry: &TranscriptEntry,
     source: &str,
     base: ratatui::style::Style,
-    width: u16,
-    wrap_width: u16,
+    (width, wrap_width): (u16, u16),
+    has_timestamp: bool,
     previous: Option<&Cell>,
     stream: &mut StreamLayout,
 ) -> (String, Vec<markdown::LinkSpan>, Vec<Arc<Row>>) {
@@ -368,6 +444,7 @@ fn build_streaming_markdown(
             && prev.tone == entry.tone
             && prev.format == entry.format
             && !prev.tool
+            && prev.timestamp.is_none()
             && prev.title.is_none()
             && prev.detail.is_none()
             && entry.text.starts_with(prev.source.as_ref())
@@ -377,12 +454,16 @@ fn build_streaming_markdown(
         stream.logical.clear();
         stream.line_starts.clear();
     }
-    let keep = stream.cache.render_logical_links_into(
+    let mut keep = stream.cache.render_logical_links_into(
         source,
         base,
         usize::from(wrap_width),
         &mut stream.logical,
     );
+    if has_timestamp {
+        // Rebuild the last logical line so its final `Row` stays uniquely owned for in-place mutation.
+        keep = keep.min(stream.line_starts.len().saturating_sub(1));
+    }
     let (mut text, mut links, mut rows, start_line) = if can_reuse
         && keep > 0
         && let Some(prev) = previous
@@ -1252,6 +1333,13 @@ impl Reader {
                     first.append_rows(&mut self.rows, self.area, true);
                     continue;
                 }
+                if run.len() == 1 && first.is_clock() {
+                    if !self.rows.is_empty() {
+                        self.rows.push(Arc::new(blank()));
+                    }
+                    self.rows.push(first.call_heading());
+                    continue;
+                }
                 let latest = run
                     .iter()
                     .rev()
@@ -1488,7 +1576,7 @@ fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
 }
 
 fn transcript_runs(cells: &[Arc<Cell>]) -> impl Iterator<Item = &[Arc<Cell>]> {
-    cells.chunk_by(|a, b| a.tool && b.tool)
+    cells.chunk_by(|a, b| a.tool && b.tool && !a.is_clock() && !b.is_clock())
 }
 
 fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {

@@ -160,6 +160,32 @@ pub(super) fn relative_time(timestamp_secs: i64, now_secs: i64) -> String {
     }
 }
 
+/// Compact local message timestamp matching the Apple clients: `HH:mm`, `Mon, HH:mm`,
+/// or `Apr 12, HH:mm`.
+pub(super) fn compact_timestamp(recorded_at_ms: i64) -> Option<String> {
+    compact_timestamp_at(recorded_at_ms, &chrono::Local::now())
+}
+
+pub(super) fn compact_timestamp_at<Tz: chrono::TimeZone>(
+    recorded_at_ms: i64,
+    now: &chrono::DateTime<Tz>,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if recorded_at_ms <= 0 {
+        return None;
+    }
+    let at =
+        chrono::DateTime::from_timestamp_millis(recorded_at_ms)?.with_timezone(&now.timezone());
+    let format = match (now.date_naive() - at.date_naive()).num_days() {
+        0 => "%H:%M",
+        1..=6 => "%a, %H:%M",
+        _ => "%b %-d, %H:%M",
+    };
+    Some(at.format(format).to_string())
+}
+
 /// Replaces a leading `$HOME` prefix (or its canonical path) with `~` for compact display.
 pub(super) fn shorten_home(path: &str) -> String {
     let clean = terminal_line(path);
@@ -629,6 +655,33 @@ pub(super) fn choice_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_timestamp_matches_mobius_apple_format() {
+        use chrono::TimeZone;
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 10, 25, 18, 0, 0)
+            .unwrap();
+        let at = |y, m, d| {
+            chrono::Utc
+                .with_ymd_and_hms(y, m, d, 8, 21, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        assert_eq!(
+            compact_timestamp_at(at(2026, 10, 25), &now),
+            Some("08:21".into())
+        );
+        assert_eq!(
+            compact_timestamp_at(at(2026, 10, 22), &now),
+            Some("Thu, 08:21".into())
+        );
+        assert_eq!(
+            compact_timestamp_at(at(2026, 10, 5), &now),
+            Some("Oct 5, 08:21".into())
+        );
+        assert_eq!(compact_timestamp_at(0, &now), None);
+    }
 
     #[test]
     fn bounded_input_preserves_utf8_and_filters_control_characters() {
