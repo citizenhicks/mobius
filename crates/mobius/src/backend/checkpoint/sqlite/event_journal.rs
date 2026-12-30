@@ -296,6 +296,7 @@ fn event_index(event: &EventMsg) -> Result<EventIndex<'_>> {
         EventMsg::ToolCallBegin(_) => plain("tool_call_begin"),
         EventMsg::ToolCallEnd(_) => plain("tool_call_end"),
         EventMsg::ToolLoad(_) => plain("tool_load"),
+        EventMsg::HookEmitted(_) => plain("hook_emitted"),
         EventMsg::ExecApprovalRequest(_) => plain("exec_approval_request"),
         EventMsg::ExecApprovalDecided(_) => plain("exec_approval_decided"),
         EventMsg::TokenCount(_) => plain("token_count"),

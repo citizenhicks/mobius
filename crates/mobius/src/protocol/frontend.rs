@@ -805,6 +805,7 @@ impl EventMsg {
             | Self::SessionConfigured(_)
             | Self::TurnStarted(_)
             | Self::TurnComplete(_)
+            | Self::HookEmitted(_)
             | Self::Message(_)
             | Self::AssistantMessage(_)
             | Self::AssistantContentDelta(_)

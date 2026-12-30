@@ -172,6 +172,7 @@ pub struct ToolContext {
     model_route: Arc<str>,
     model_step_id: Option<Arc<str>>,
     usage: ToolUsage,
+    events: ToolEvents,
     frontend: Option<super::FrontendEventSink>,
 }
 
@@ -203,6 +204,7 @@ impl ToolContext {
             model_route: Arc::default(),
             model_step_id: None,
             usage: ToolUsage::default(),
+            events: ToolEvents::default(),
             frontend: None,
         }
     }
@@ -242,6 +244,33 @@ impl ToolContext {
     /// Returns an error if usage was already recorded or its state is unavailable.
     pub fn report_usage(&self, route: impl Into<Arc<str>>, usage: TokenUsage) -> Result<()> {
         self.usage.record(route.into(), usage)
+    }
+
+    /// Appends one durable protocol event to commit atomically with this tool result.
+    /// # Errors
+    ///
+    /// Returns an error if the event collector is unavailable.
+    pub fn emit_event(&self, event: EventMsg) -> Result<()> {
+        self.events.push(event)
+    }
+}
+
+#[derive(Default)]
+struct ToolEvents(Arc<Mutex<Vec<EventMsg>>>);
+
+impl ToolEvents {
+    fn push(&self, event: EventMsg) -> Result<()> {
+        self.0
+            .lock()
+            .map_err(|error| Error::Tool(format!("tool event state is unavailable: {error}")))?
+            .push(event);
+        Ok(())
+    }
+
+    fn take(&self) -> Result<Vec<EventMsg>> {
+        Ok(std::mem::take(&mut *self.0.lock().map_err(|error| {
+            Error::Tool(format!("tool event state is unavailable: {error}"))
+        })?))
     }
 }
 
@@ -1465,6 +1494,20 @@ impl ToolResult {
         }
         self
     }
+
+    fn with_events(mut self, pending_events: &ToolEvents) -> Self {
+        if self.is_error {
+            return self;
+        }
+        match pending_events.take() {
+            Ok(mut events) => self.events.append(&mut events),
+            Err(error) => {
+                self.replace(error.to_string());
+                self.is_error = true;
+            }
+        }
+        self
+    }
 }
 
 /// Shared execution provenance for calls from one provider response.
@@ -1579,6 +1622,7 @@ async fn run_call(
         arguments,
     } = call;
     let pending_usage = ToolUsage::default();
+    let pending_events = ToolEvents::default();
     let result = match &tool.handler {
         RegisteredHandler::Tool(handler) => {
             let context = ToolContext {
@@ -1591,6 +1635,7 @@ async fn run_call(
                 call_id: Arc::clone(&call_id),
                 frontend: catalog.frontend.as_ref().map(Arc::clone),
                 usage: ToolUsage(Arc::clone(&pending_usage.0)),
+                events: ToolEvents(Arc::clone(&pending_events.0)),
             };
             handler
                 .call(context, arguments)
@@ -1664,6 +1709,7 @@ async fn run_call(
         Err(error) => ToolResult::failure(call_id, name, &error.to_string(), true, output_limit),
     }
     .with_usage(&pending_usage)
+    .with_events(&pending_events)
 }
 
 /// What an asynchronous call answers at once: the model reads that the result comes later.

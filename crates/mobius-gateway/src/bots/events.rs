@@ -219,12 +219,22 @@ impl BotStorage {
             Ok(())
         })
     }
-    pub(crate) fn project_session(&self, event: &HookEvent, sequence: u64) -> Result<bool> {
-        let HookSource::Session { session_id } = &event.source else {
-            return Err(Error::Internal(
-                "session projection requires a session source".into(),
-            ));
+    pub(crate) fn project_session(
+        &self,
+        session_id: &SessionId,
+        event: &HookEvent,
+        sequence: u64,
+    ) -> Result<bool> {
+        let valid_source = match &event.source {
+            HookSource::Session { session_id: source } => source == session_id,
+            HookSource::Bot { bot_id } => **bot_id == *event.bot_id,
+            _ => false,
         };
+        if !valid_source {
+            return Err(Error::Internal(
+                "session projection requires a matching session or owning Bot source".into(),
+            ));
+        }
         self.transaction(|tx| {
             if !advance_cursor(tx, session_id, &event.bot_id, sequence)? {
                 return Ok(false);

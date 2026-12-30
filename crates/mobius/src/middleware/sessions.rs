@@ -48,6 +48,7 @@ mod text {
         pub(super) search_memory: crate::middleware::tools::ToolSpec,
         pub(super) message_chat: crate::middleware::tools::ToolSpec,
         pub(super) list_chats: crate::middleware::tools::ToolSpec,
+        pub(super) emit_hook: crate::middleware::tools::ToolSpec,
         #[serde(deserialize_with = "crate::middleware::manifest::deserialize_settings")]
         pub(super) settings: Vec<crate::middleware::manifest::MiddlewareSettingManifest>,
         pub(super) default_enabled: bool,
@@ -286,6 +287,7 @@ impl Middleware for Sessions {
         });
         catalog.register(Arc::new(SearchMemory(Arc::clone(&history))))?;
         catalog.register(Arc::new(ReadMemory(Arc::clone(&history))))?;
+        catalog.register(Arc::new(EmitHook))?;
         let (Some(chats), crate::agent::AgentRole::Main) = (&self.live_chats, &runtime.role) else {
             return Ok(());
         };
@@ -347,6 +349,7 @@ impl Middleware for Sessions {
             &text::DEFINITION.search_memory,
             &text::DEFINITION.message_chat,
             &text::DEFINITION.list_chats,
+            &text::DEFINITION.emit_hook,
         ]
         .into_iter()
         .find_map(|spec| spec.render(event))
@@ -578,6 +581,57 @@ impl MessageChatArgs {
                     .into(),
             )),
         }
+    }
+}
+
+struct EmitHook;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmitHookArgs {
+    name: String,
+    data: Value,
+}
+
+impl Tool for EmitHook {
+    fn definition(&self) -> &Arc<ToolDefinition> {
+        &text::DEFINITION.emit_hook.tool
+    }
+
+    fn call(
+        &self,
+        context: ToolContext,
+        arguments: Value,
+    ) -> BoxFuture<'_, Result<crate::protocol::ToolResponse>> {
+        Box::pin(async move {
+            let args: EmitHookArgs = serde_json::from_value(arguments)?;
+            let name = args.name.trim();
+            if name.is_empty()
+                || name.len() > crate::protocol::MAX_HOOK_NAME_BYTES
+                || name.chars().any(char::is_control)
+            {
+                return Err(Error::Tool(format!(
+                    "hook name must contain 1–{} single-line UTF-8 bytes",
+                    crate::protocol::MAX_HOOK_NAME_BYTES
+                )));
+            }
+            if crate::serialized_len(&args.data)? > crate::protocol::MAX_HOOK_DATA_BYTES {
+                return Err(Error::Tool(format!(
+                    "hook data exceeds {} bytes",
+                    crate::protocol::MAX_HOOK_DATA_BYTES
+                )));
+            }
+            let name: Arc<str> = name.into();
+            context.emit_event(EventMsg::HookEmitted(crate::protocol::HookEmittedEvent {
+                turn_id: Arc::clone(&context.turn_id),
+                call_id: Arc::clone(&context.call_id),
+                name: Arc::clone(&name),
+                data: args.data,
+            }))?;
+            Ok(serde_json::json!({ "emitted": true, "name": name })
+                .to_string()
+                .into())
+        })
     }
 }
 

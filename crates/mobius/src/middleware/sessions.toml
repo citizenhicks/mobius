@@ -5,8 +5,8 @@ command_resume_description = "resume a saved chat"
 manifest_description = "Resume, fork, and recover owner-scoped durable history"
 manifest_label = "Sessions"
 manifest_symbol = "note"
-prompt_history = "Memory pages and earlier conversations: `search_memory`, `read_memory`."
-prompt_chats = "Memory pages and earlier conversations: `search_memory`, `read_memory`; other open chats: `list_chats`, `message_chat`."
+prompt_history = "Memory pages and earlier conversations: `search_memory`, `read_memory`; custom events: `emit_hook`."
+prompt_chats = "Memory pages and earlier conversations: `search_memory`, `read_memory`; other open chats: `list_chats`, `message_chat`; custom events: `emit_hook`."
 message_fork_usage = "! usage: fork"
 message_forked = "◇ forked chat {id}"
 message_no_fork_messages = "no messages to fork"
@@ -157,3 +157,26 @@ type = "object"
 additionalProperties = false
 
 [list_chats.tool.parameters.properties]
+
+[emit_hook]
+result_title = "emit_hook"
+title = "Emit hook"
+detail = "name"
+
+[emit_hook.tool]
+name = "emit_hook"
+description = "Emit a named custom hook event with bounded JSON evidence attributed to this session's owner. Built-in lifecycle events cannot be emitted by agents."
+
+[emit_hook.tool.parameters]
+type = "object"
+required = ["name", "data"]
+additionalProperties = false
+
+[emit_hook.tool.parameters.properties.name]
+type = "string"
+minLength = 1
+maxLength = 128
+description = "Single-line custom hook event name."
+
+[emit_hook.tool.parameters.properties.data]
+description = "Bounded JSON evidence payload (at most 16 KiB serialized)."

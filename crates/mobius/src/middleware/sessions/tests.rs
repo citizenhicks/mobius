@@ -665,3 +665,101 @@ async fn sessions_materializes_memory_tools_only_on_compaction_and_merges_tool_l
     assert_eq!(loads[0].tools, ["patch_memory"]);
     assert_eq!(loads[1].tools, ["read_memory", "search_memory"]);
 }
+
+#[tokio::test]
+async fn emit_hook_is_inherited_by_subagents_and_emits_protocol_event() {
+    let temp = tempfile::tempdir().expect("temp");
+    let checkpoints: Arc<dyn crate::backend::checkpoint::CheckpointStore> = Arc::new(
+        crate::backend::checkpoint::sqlite::SqliteCheckpoint::new(
+            temp.path().join("checkpoints.sqlite3"),
+        )
+        .expect("checkpoints"),
+    );
+    let mut runtime = crate::middleware::tests::runtime_with_store(
+        Arc::clone(&checkpoints),
+        "child-session",
+        "test",
+        Arc::new(|_| Ok(())),
+    );
+    runtime.role = crate::agent::AgentRole::Subagent {
+        parent_session_id: "root-session".parse().expect("root id"),
+        parent_turn_id: "turn-0".into(),
+    };
+    let sessions = Sessions::new(std::num::NonZeroUsize::new(10).expect("page"), None, None);
+    let catalog = crate::middleware::MiddlewareStack::new(vec![
+        Arc::new(crate::middleware::tools::Tools::new(Vec::new())),
+        Arc::new(sessions),
+    ])
+    .expect("stack")
+    .catalog(&runtime)
+    .expect("catalog on subagent");
+    assert!(
+        catalog
+            .registered_definitions()
+            .iter()
+            .any(|tool| tool.name == "emit_hook"),
+        "subagents must inherit emit_hook"
+    );
+
+    let sandbox = Arc::new(crate::backend::sandbox::Sandbox::new(
+        Arc::new(
+            crate::backend::sandbox::local::LocalSandbox::new(temp.path()).expect("local sandbox"),
+        ),
+        crate::backend::sandbox::ApprovalPolicy::Ask,
+    ));
+    let permissions = crate::backend::sandbox::SandboxPermissions::restore(
+        &runtime.session_id,
+        crate::backend::sandbox::SandboxMode::WorkspaceWrite,
+        crate::backend::sandbox::NetworkAccess::Denied,
+        std::iter::empty(),
+    );
+    let materialized = std::collections::BTreeSet::from(["emit_hook".to_owned()]);
+    let step = crate::middleware::tools::ToolStep {
+        turn_id: &"turn-1".into(),
+        model_step_id: None,
+        model_route: &"test".into(),
+        author: &Arc::new(crate::protocol::MessageAuthor::User),
+    };
+    let ok_call = catalog
+        .bind_call(
+            crate::protocol::ToolCall {
+                call_id: "call-1".into(),
+                name: "emit_hook".into(),
+                arguments: serde_json::json!({"name": "candidate_found", "data": {"branch": "mobius/scout-1"}}),
+            },
+            &materialized,
+            &materialized,
+        )
+        .expect("bind emit_hook");
+    let ok =
+        crate::middleware::tools::execute_call(&catalog, ok_call, &sandbox, &permissions, &step)
+            .await;
+    assert!(!ok.is_error, "emit_hook failed: {}", ok.output.text());
+    assert_eq!(ok.events.len(), 1);
+    assert_eq!(
+        ok.events[0],
+        EventMsg::HookEmitted(crate::protocol::HookEmittedEvent {
+            turn_id: "turn-1".into(),
+            call_id: "call-1".into(),
+            name: "candidate_found".into(),
+            data: serde_json::json!({"branch": "mobius/scout-1"}),
+        })
+    );
+
+    let bad_call = catalog
+        .bind_call(
+            crate::protocol::ToolCall {
+                call_id: "call-2".into(),
+                name: "emit_hook".into(),
+                arguments: serde_json::json!({"name": "bad\nname", "data": {}}),
+            },
+            &materialized,
+            &materialized,
+        )
+        .expect("bind bad emit_hook");
+    let bad =
+        crate::middleware::tools::execute_call(&catalog, bad_call, &sandbox, &permissions, &step)
+            .await;
+    assert!(bad.is_error);
+    assert!(bad.events.is_empty());
+}
