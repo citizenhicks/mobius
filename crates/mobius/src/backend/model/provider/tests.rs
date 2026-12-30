@@ -159,6 +159,7 @@ fn configured_discovery_is_applied_by_each_api_key_transport() {
         "openrouter",
         "aimlapi",
         "tinker",
+        "trustedrouter",
         "a2agent",
         "anthropic",
         "deepseek",

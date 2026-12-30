@@ -720,6 +720,7 @@ mod tests {
                 "OPENAI_API_KEY",
                 "OPENROUTER_API_KEY",
                 "TINKER_API_KEY",
+                "TRUSTEDROUTER_API_KEY",
             ])
         );
     }
