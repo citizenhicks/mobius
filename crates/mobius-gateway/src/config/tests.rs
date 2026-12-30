@@ -1166,3 +1166,31 @@ fn opening_config_ignores_unrecognized_and_retired_fields() {
         );
     }
 }
+
+#[test]
+fn litellm_offers_its_chat_endpoint_at_the_operators_proxy() {
+    use crate::wire::ProviderModelKind;
+    use mobius::protocol::FrontendSettingValue;
+
+    let definition = provider("litellm").unwrap();
+    assert_eq!(
+        definition.default_base_url().as_str(),
+        "http://localhost:4000/v1"
+    );
+    for base in [
+        definition.default_base_url().clone(),
+        BaseUrl::new("https://litellm.example.com/v1").unwrap(),
+    ] {
+        let groups = provider_catalog::model_groups(definition, &base, None);
+        let supported: Vec<_> = groups.iter().filter(|g| g.supported).collect();
+        let [language] = supported.as_slice() else {
+            panic!("only the language group is supported at {base}")
+        };
+        assert_eq!(language.kind, ProviderModelKind::Language);
+        assert!(language.editable && language.test_description.is_some());
+        assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
+            && f.value == FrontendSettingValue::String("chat/completions".into())));
+        // The proxy's operator names its models, so none are preset.
+        assert!(language.models.is_empty(), "{base}");
+    }
+}
