@@ -152,7 +152,7 @@ stored model records to change that setup.
 Every provider uses the same setup and registration path. Only Codex and OpenAI
 socket lock their model catalogs; their setup `models` arrays remain empty.
 Anthropic, Kimi, DeepSeek, Mistral, AI/ML API, Tinker and TrustedRouter seed a new setup from their bundled catalogs.
-OpenRouter and Local start empty. After saving, an editable setup's `models` array
+OpenRouter, LiteLLM and Local start empty. After saving, an editable setup's `models` array
 is authoritative: changing the bundled catalog does not add removed models back.
 
 Each stored model has the same full record as a bundled model. Operators may edit

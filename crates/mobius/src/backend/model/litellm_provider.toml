@@ -1,5 +1,5 @@
 language_apis = ["chat_completions"]
-symbol = "route"
+symbol = "litellm"
 label = "LiteLLM"
 description = "Chat Completions through a LiteLLM proxy across many model vendors"
 base_url = "http://localhost:4000/v1"
