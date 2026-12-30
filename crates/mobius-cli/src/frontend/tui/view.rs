@@ -1741,10 +1741,21 @@ fn activity_line(state: &TuiState, width: u16) -> Line<'static> {
     } else {
         " · Esc stop".to_owned()
     };
-    let loader = if motion::enabled() {
-        format!("{} ", dither::sweep(LOADER_COLUMNS, motion::elapsed()))
+    let sleeping = state
+        .transcript
+        .iter()
+        .rev()
+        .find(|entry| entry.pending && entry.role == Some(FrontendBlockRole::Tool))
+        .is_some_and(|entry| entry.symbol == Some(mobius::protocol::FrontendSymbol::Clock));
+    let (loader, loader_role) = if sleeping {
+        ("◷ ".into(), Role::Muted)
+    } else if motion::enabled() {
+        (
+            format!("{} ", dither::sweep(LOADER_COLUMNS, motion::elapsed())),
+            Role::Accent,
+        )
     } else {
-        "◌ ".into()
+        ("◌ ".into(), Role::Accent)
     };
     let room = usize::from(width)
         .saturating_sub(Span::raw(loader.as_str()).width() + Span::raw(elapsed.as_str()).width());
@@ -1760,7 +1771,7 @@ fn activity_line(state: &TuiState, width: u16) -> Line<'static> {
         label.push('…');
     }
     let mut spans = vec![
-        Span::styled(loader, theme.style(Role::Accent)),
+        Span::styled(loader, theme.style(loader_role)),
         Span::styled(label, theme.style(Role::Text).add_modifier(Modifier::BOLD)),
     ];
     spans.push(Span::styled(elapsed, theme.style(Role::Text)));

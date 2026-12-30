@@ -25,6 +25,90 @@ use std::sync::Arc;
     reason = "fixed scenario identities must be valid"
 )]
 pub(super) const SCENARIOS: &[Scenario] = &[
+    ("chat-sleep-commentary", |this, window, cx| {
+        use mobius::protocol::{
+            FrontendBlockFormat, FrontendBlockState, FrontendSymbol, MessageDelivery,
+            ModelStepContentPhase,
+        };
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mut script = crate::gateway::fixture::Script::inherited_at(0, now_ms - 320_000);
+        let today = chrono::Local::now().date_naive();
+        let at = |h, m| {
+            today
+                .and_hms_opt(h, m, 0)
+                .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
+                .map_or(0, |dt| dt.timestamp_millis())
+        };
+        script.turn("sleep-turn", true);
+        script.user(
+            "ask-sleep",
+            "Monitor SO(64) pull training and compare against Arm 3.",
+            MessageDelivery::Turn,
+            Vec::new(),
+        );
+        script.tool(crate::gateway::fixture::tool(
+            "check-perf",
+            "sleep-turn",
+            "Checked SO(64) pull performance",
+            "step=5750 targets=22.20M/40M (55.5%)",
+            FrontendBlockFormat::PlainText,
+        ));
+        script.assistant_message(
+            "sleep-turn",
+            "step-1",
+            ModelStepContentPhase::Commentary,
+            "**22.20M of 40M targets processed (55.5%).** The latest logged step is 5,750. \
+At the recent rate, training has roughly 45–55 minutes left, then the final reasoning comparison. \
+My recommendation is to keep Arm 3 unchanged. SO(64) would need a clear reasoning gain to justify adding it.",
+            at(8, 21),
+        );
+        script.tool(crate::gateway::fixture::tool(
+            "check-6000",
+            "sleep-turn",
+            "Check step 6,000 metrics",
+            "Tech3 gap: +0.0240 nats (pass 5), +0.0264 (pass 16)",
+            FrontendBlockFormat::PlainText,
+        ));
+        script.tool(crate::gateway::fixture::tool(
+            "check-orth",
+            "sleep-turn",
+            "Verify rotation orthogonality",
+            "max ||R^T R - I|| = 1.2e-6",
+            FrontendBlockFormat::PlainText,
+        ));
+        script.assistant_message(
+            "sleep-turn",
+            "step-2",
+            ModelStepContentPhase::Commentary,
+            "Step 6,000 strengthens the case for keeping pure pull. SO(64) trails on all four language splits, \
+with a Tech3 gap of +0.0240 nats at pass 5 and +0.0264 at pass 16. The rotation matrices remain orthogonal. \
+The issue is prediction quality.",
+            at(8, 24),
+        );
+        let mut sleep_call = crate::gateway::fixture::tool(
+            "clock-sleep",
+            "sleep-turn",
+            "I'll check the three-quarter checkpoint for a change in the ranking.",
+            "10m",
+            FrontendBlockFormat::PlainText,
+        );
+        sleep_call.block.group = None;
+        sleep_call.block.state = FrontendBlockState::Pending;
+        sleep_call.block.symbol = Some(FrontendSymbol::Clock);
+        script.tool(sleep_call);
+        super::documents::open_demo(
+            this,
+            window,
+            cx,
+            "fixture-sleep-commentary",
+            "SO(64) pull training",
+            script.store(),
+        );
+        if let Some(session) = this.client.state.session.as_mut() {
+            session.active_turn_ids = vec!["sleep-turn".into()];
+        }
+        cx.notify();
+    }),
     ("chat-history-opening", |this, window, cx| {
         use mobius::protocol::{MessageDelivery, ModelStepContentPhase};
         let mut script = crate::gateway::fixture::Script::default();

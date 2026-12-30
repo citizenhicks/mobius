@@ -400,3 +400,153 @@ fn transient_live_tool_tail_waits_for_reveal_delay_while_queued_tail_shows_immed
     );
     assert!(state.next_tail_reveal(std::time::Instant::now()).is_none());
 }
+
+#[test]
+fn sleep_and_inline_commentary_render_with_clock_marker_and_muted_timestamps() {
+    use mobius::protocol::{
+        FrontendBlock, FrontendBlockRole, FrontendBlockState, FrontendSymbol, FrontendTone,
+        RenderedBlock,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let today = chrono::Local::now().date_naive();
+    let at = |h, m| {
+        today
+            .and_hms_opt(h, m, 0)
+            .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
+            .map_or(0, |dt| dt.timestamp_millis())
+    };
+    let mut state = state();
+    state.start_turn("sleep-turn".into());
+    state.turn_started_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(320));
+    state.push(
+        "› Monitor SO(64) pull training and compare against Arm 3.",
+        TranscriptTone::User,
+    );
+    state.apply_block(RenderedBlock {
+        capability: "tools".into(),
+        block: FrontendBlock {
+            id: Some("check-perf".into()),
+            role: FrontendBlockRole::Tool,
+            state: FrontendBlockState::Complete,
+            title: "Checked SO(64) pull performance".into(),
+            text: "step=5750 targets=22.20M/40M (55.5%)".into(),
+            tone: FrontendTone::Neutral,
+            ..Default::default()
+        },
+    });
+    state.push(
+        "**22.20M of 40M targets processed (55.5%).** The latest logged step is 5,750. At the recent rate, training has roughly 45–55 minutes left, then the final reasoning comparison. My recommendation is to keep Arm 3 unchanged. SO(64) would need a clear reasoning gain to justify adding it.",
+        TranscriptTone::Assistant,
+    );
+    if let Some(entry) = state.transcript.back_mut() {
+        entry.recorded_at_ms = Some(at(8, 21));
+        entry.inline_timestamp = true;
+    }
+    state.apply_block(RenderedBlock {
+        capability: "tools".into(),
+        block: FrontendBlock {
+            id: Some("check-6000".into()),
+            role: FrontendBlockRole::Tool,
+            state: FrontendBlockState::Complete,
+            title: "Check step 6,000 metrics".into(),
+            tone: FrontendTone::Neutral,
+            ..Default::default()
+        },
+    });
+    state.apply_block(RenderedBlock {
+        capability: "tools".into(),
+        block: FrontendBlock {
+            id: Some("check-orth".into()),
+            role: FrontendBlockRole::Tool,
+            state: FrontendBlockState::Complete,
+            title: "Verify rotation orthogonality".into(),
+            tone: FrontendTone::Neutral,
+            ..Default::default()
+        },
+    });
+    state.push(
+        "Step 6,000 strengthens the case for keeping pure pull. SO(64) trails on all four language splits, with a Tech3 gap of +0.0240 nats at pass 5 and +0.0264 at pass 16. The rotation matrices remain orthogonal. The issue is prediction quality.",
+        TranscriptTone::Assistant,
+    );
+    if let Some(entry) = state.transcript.back_mut() {
+        entry.recorded_at_ms = Some(at(8, 24));
+        entry.inline_timestamp = true;
+    }
+    state.apply_block(RenderedBlock {
+        capability: "clock".into(),
+        block: FrontendBlock {
+            id: Some("clock-sleep".into()),
+            role: FrontendBlockRole::Tool,
+            state: FrontendBlockState::Pending,
+            symbol: Some(FrontendSymbol::Clock),
+            title: "I'll check the three-quarter checkpoint for a change in the ranking.".into(),
+            text: "10m".into(),
+            tone: FrontendTone::Neutral,
+            ..Default::default()
+        },
+    });
+    let mut terminal = Terminal::new(TestBackend::new(96, 26)).expect("test backend");
+    let catalog = default_catalog();
+    terminal
+        .draw(|frame| view::render(frame, &mut state, &catalog))
+        .expect("render");
+    let buffer = terminal.backend().buffer();
+    let mut rows = Vec::with_capacity(usize::from(buffer.area.height));
+    for y in 0..buffer.area.height {
+        let mut line = String::new();
+        for x in 0..buffer.area.width {
+            line.push_str(buffer[(x, y)].symbol());
+        }
+        rows.push(line);
+    }
+    let full = rows.join("\n");
+    assert!(full.contains("08:21"), "missing 08:21:\n{full}");
+    assert!(full.contains("08:24"), "missing 08:24:\n{full}");
+    assert!(
+        full.contains("◷ I'll check the three-quarter checkpoint"),
+        "missing standalone clock sleep row:\n{full}"
+    );
+    assert!(
+        full.contains("2 tool calls"),
+        "adjacent non-clock tools should stay grouped:\n{full}"
+    );
+
+    if let Ok(path) = std::env::var("MOBIUS_CLI_CAPTURE_JSON") {
+        use std::fmt::Write as _;
+
+        let mut out = format!(
+            "{{\"width\":{},\"height\":{},\"rows\":[",
+            buffer.area.width, buffer.area.height
+        );
+        for y in 0..buffer.area.height {
+            if y > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            for x in 0..buffer.area.width {
+                if x > 0 {
+                    out.push(',');
+                }
+                let cell = &buffer[(x, y)];
+                let fmt_rgb = |color: ratatui::style::Color| match color {
+                    ratatui::style::Color::Rgb(r, g, b) => format!("[{r},{g},{b}]"),
+                    _ => "null".into(),
+                };
+                let sym = cell.symbol().replace('\\', "\\\\").replace('"', "\\\"");
+                let bold = cell.modifier.contains(ratatui::style::Modifier::BOLD);
+                let dim = cell.modifier.contains(ratatui::style::Modifier::DIM);
+                write!(
+                    out,
+                    "{{\"s\":\"{sym}\",\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim}}}",
+                    fmt_rgb(cell.fg),
+                    fmt_rgb(cell.bg)
+                )
+                .expect("format cell");
+            }
+            out.push(']');
+        }
+        out.push_str("]}");
+        std::fs::write(path, out).expect("write cli capture");
+    }
+}

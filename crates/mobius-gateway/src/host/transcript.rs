@@ -14,6 +14,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use mobius::SessionId;
+use mobius::backend::checkpoint::StreamMetrics;
 use mobius::protocol::{
     AssistantContentDeltaEvent, AssistantMessageEvent, Event, EventMsg, FrontendBlock,
     FrontendBlockFormat, FrontendBlockRole, FrontendBlockState, FrontendBlockUpdate, FrontendTone,
@@ -151,6 +152,9 @@ pub struct TranscriptReducer {
     awaiting_input: Option<Arc<str>>,
     /// The last reduced sequence and its next free index, for events sharing a sequence.
     last_event: Option<(u64, u32)>,
+    /// Last-delta timestamps recorded on `ModelStepCompleted`, keyed by `(model_step_id, phase_name)`.
+    /// Keeps live streaming and replay timestamps identical once `AssistantMessage` arrives.
+    step_phase_times: HashMap<(Arc<str>, &'static str), i64>,
     /// Events before this sequence were left out or trimmed.
     cut: Option<u64>,
     /// A turn started before the newest agent start.
@@ -178,6 +182,7 @@ impl TranscriptReducer {
             current_turn: None,
             awaiting_input: None,
             last_event: None,
+            step_phase_times: HashMap::new(),
             cut: None,
             follows_turn: false,
             resumed: false,
@@ -190,8 +195,28 @@ impl TranscriptReducer {
         sequence: u64,
         recorded_at_ms: i64,
         event: &Event,
+        blocks: Vec<RenderedBlock>,
+    ) -> Vec<TranscriptOp> {
+        self.apply_with_metrics(sequence, recorded_at_ms, event, &[], blocks)
+    }
+
+    /// Reduces one event, its persisted stream metrics, and its rendered blocks.
+    pub(super) fn apply_with_metrics(
+        &mut self,
+        sequence: u64,
+        recorded_at_ms: i64,
+        event: &Event,
+        stream_metrics: &[StreamMetrics],
         mut blocks: Vec<RenderedBlock>,
     ) -> Vec<TranscriptOp> {
+        if let EventMsg::ModelStepCompleted(done) = &event.msg {
+            for metric in stream_metrics {
+                self.step_phase_times.insert(
+                    (Arc::clone(&done.model_step_id), phase_name(metric.phase)),
+                    metric.last_delta_at_ms,
+                );
+            }
+        }
         let base = match self.last_event {
             Some((last, next)) if last == sequence => next,
             _ => 0,
@@ -278,6 +303,7 @@ impl TranscriptReducer {
         {
             self.current_turn = None;
             self.awaiting_input = None;
+            self.step_phase_times.clear();
         }
         self.publish(step)
     }
@@ -731,8 +757,13 @@ impl TranscriptReducer {
                 annotations,
             };
             let index = phase_index(phase);
+            let completed_at = self
+                .step_phase_times
+                .remove(&(Arc::clone(&message.model_step_id), phase_name(phase)))
+                .unwrap_or(step.at);
             let item = self.set(step, Arc::clone(&id), index, content);
             item.state = TranscriptItemState::Complete;
+            item.recorded_at_ms = completed_at;
             item.target = target;
             if let Some(call) = before
                 && let Some(slot) = self.items.get_mut(&id)

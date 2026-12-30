@@ -102,6 +102,10 @@ where
     Some(time.format(format).to_string())
 }
 
+pub(super) fn compact_timestamp_local(milliseconds: i64) -> Option<String> {
+    compact_timestamp(milliseconds, &chrono::Local::now())
+}
+
 fn compact_timestamp<Tz: TimeZone>(milliseconds: i64, now: &DateTime<Tz>) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,

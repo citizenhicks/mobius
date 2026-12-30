@@ -97,7 +97,9 @@ impl Workspace {
                 TranscriptRowKind::Worked { .. } | TranscriptRowKind::Activity { .. }
             )
         {
-            self.expanded.insert(format!("{scope}:{}", row.id));
+            let key = format!("{scope}:{}", row.id);
+            self.chat_ui.collapsed_work.remove(&key);
+            self.expanded.insert(key);
         }
         self.reveal_chat_item(scope, index, cx);
     }

@@ -144,8 +144,13 @@ impl HostState {
         }
         let (mut record, blocks) = project_record(&*self.running, journal);
         let transcript = if sequence_kind == JournalSequence::Next {
-            self.transcript
-                .apply(sequence, record.recorded_at_ms, &record.event, blocks)
+            self.transcript.apply_with_metrics(
+                sequence,
+                record.recorded_at_ms,
+                &record.event,
+                &record.stream_metrics,
+                blocks,
+            )
         } else {
             Vec::new()
         };

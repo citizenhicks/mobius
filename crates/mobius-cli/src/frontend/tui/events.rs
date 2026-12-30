@@ -185,26 +185,31 @@ impl TuiState {
         tone: TranscriptTone,
         pending: bool,
         final_answer: bool,
-    ) {
+    ) -> Option<&mut super::TranscriptEntry> {
         let text = bounded_terminal_text(text, MAX_ENTRY_BYTES);
-        if let Some(entry) = self
+        if let Some(index) = self
             .transcript
-            .iter_mut()
-            .find(|entry| entry.id.as_ref() == Some(&id))
+            .iter()
+            .position(|entry| entry.id.as_ref() == Some(&id))
         {
+            let entry = self.transcript.get_mut(index)?;
             entry.text = text;
             entry.pending = pending;
             entry.final_answer = final_answer;
             entry.rendered = None;
             entry.stream = None;
-        } else if !text.is_empty() {
+            return Some(entry);
+        }
+        if !text.is_empty() {
             self.push_entry(text, tone);
             if let Some(entry) = self.transcript.back_mut() {
                 entry.id = Some(id);
                 entry.pending = pending;
                 entry.final_answer = final_answer;
+                return Some(entry);
             }
         }
+        None
     }
 
     fn handle_model_step_completed(&mut self, step: &ModelStepCompletedEvent) {
@@ -572,7 +577,9 @@ impl TuiState {
                 if phase == ModelStepContentPhase::Reasoning {
                     self.reasoning_title = super::latest_summary_line(&terminal_text(&text));
                 }
-                self.upsert_text(
+                let inline_timestamp = matches!(phase, ModelStepContentPhase::Commentary)
+                    || (phase == ModelStepContentPhase::FinalAnswer && !item.terminal);
+                if let Some(entry) = self.upsert_text(
                     BlockKey {
                         capability: "assistant".into(),
                         value: item.id.to_string(),
@@ -581,7 +588,10 @@ impl TuiState {
                     narrative_tone(phase),
                     item.state == TranscriptItemState::Streaming,
                     phase == ModelStepContentPhase::FinalAnswer,
-                );
+                ) {
+                    entry.recorded_at_ms = (item.recorded_at_ms > 0).then_some(item.recorded_at_ms);
+                    entry.inline_timestamp = inline_timestamp;
+                }
             }
             TranscriptItemContent::Block {
                 capability, block, ..

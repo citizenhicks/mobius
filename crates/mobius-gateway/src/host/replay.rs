@@ -147,10 +147,11 @@ pub(super) async fn load_replay(
     let mut truncated = false;
     for journal in events {
         let (mut record, blocks) = project_record(frontend, journal);
-        let ops = transcript.apply(
+        let ops = transcript.apply_with_metrics(
             record.sequence,
             record.recorded_at_ms,
             &record.event,
+            &record.stream_metrics,
             blocks,
         );
         strip_streamed_text(&mut record, &ops);
@@ -244,10 +245,11 @@ pub(super) async fn durable_history_page(
     }
     for journal in page.into_chronological() {
         let blocks = frontend.render(&journal.event.msg);
-        transcript.apply(
+        transcript.apply_with_metrics(
             journal.sequence,
             journal.recorded_at_ms,
             &journal.event,
+            &journal.stream_metrics,
             blocks,
         );
     }
