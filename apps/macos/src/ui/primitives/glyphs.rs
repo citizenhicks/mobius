@@ -100,6 +100,7 @@ pub fn known_symbol_icon(symbol: Option<&FrontendSymbol>) -> Option<&'static str
         ("a2agent", "provider.a2agent"),
         ("aimlapi", "provider.aimlapi"),
         ("litellm", "provider.litellm"),
+        ("martllm", "provider.martllm"),
         ("tinker", "provider.tinker"),
         ("trustedrouter", "provider.trustedrouter"),
         ("agent", "bot.face"),

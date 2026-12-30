@@ -34,6 +34,7 @@ pub mod endpoints;
 mod image_generation;
 pub mod kimi;
 mod litellm;
+mod martllm;
 pub(crate) mod media;
 pub mod mistral;
 pub mod openai;
