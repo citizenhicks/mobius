@@ -124,7 +124,7 @@ impl BotStorage {
                 super::watches::activate_setup(tx, id, now)?;
             }
             for event in events {
-                record_event(tx, event, None)?;
+                record_event(tx, event, None, self.bot_swarm())?;
             }
             Ok(())
         })?;
@@ -133,7 +133,8 @@ impl BotStorage {
     }
 
     pub(crate) fn record_hook(&self, event: &HookEvent) -> Result<bool> {
-        self.transaction(|tx| record_incoming_hook(tx, event))
+        let cross_bot = self.bot_swarm();
+        self.transaction(|tx| record_incoming_hook(tx, event, cross_bot))
     }
 
     pub(crate) fn hook_event(&self, id: &str) -> Result<Option<HookEvent>> {
@@ -235,11 +236,12 @@ impl BotStorage {
                 "session projection requires a matching session or owning Bot source".into(),
             ));
         }
+        let cross_bot = self.bot_swarm();
         self.transaction(|tx| {
             if !advance_cursor(tx, session_id, &event.bot_id, sequence)? {
                 return Ok(false);
             }
-            record_event(tx, event, Some(sequence))
+            record_event(tx, event, Some(sequence), cross_bot)
         })
     }
 
@@ -347,6 +349,7 @@ impl BotStorage {
         routines: &[StoredRoutine],
         removed: &[StoredRoutine],
     ) -> Result<()> {
+        let cross_bot = self.bot_swarm();
         self.transaction(|tx| {
             for event in events {
                 let HookSource::Session { session_id } = &event.source else {return Err(Error::Internal("closing a source requires a session event".into()));};
@@ -359,14 +362,14 @@ impl BotStorage {
                 cancel_source_pending(tx, &event.source)?;
                 tx.execute("DELETE FROM hook_outbox WHERE accepted=0 AND EXISTS(SELECT 1 FROM hook_bindings b WHERE b.bot_id=hook_outbox.bot_id AND b.id=hook_outbox.binding_id AND json_extract(b.action_json,'$.session_id')=?1)", [session_id])?;
                 tx.execute("DELETE FROM hook_bindings WHERE json_extract(action_json,'$.session_id')=?1", [session_id])?;
-                record_event(tx, event, None)?;
+                record_event(tx, event, None, cross_bot)?;
                 tx.execute("DELETE FROM hook_bindings WHERE json_extract(selector_json,'$.source.type')='session' AND json_extract(selector_json,'$.source.session_id')=?1", [session_id])?;
                 tx.execute("DELETE FROM bot_session_cursors WHERE session_id=?1", [session_id])?;
             }
             let now = chrono::Utc::now().timestamp();
             for routine in removed {
                 let deleted = super::routine_event(routine, |routine_id| HookData::RoutineDeleted {routine_id}, now, None)?;
-                record_event(tx, &deleted, None)?;
+                record_event(tx, &deleted, None, cross_bot)?;
             }
             sync_routine_bindings(tx, routines, now)?;
             save_catalog_row(tx, state_json)
@@ -603,7 +606,7 @@ fn sync_routine_bindings(tx: &Transaction<'_>, routines: &[StoredRoutine], now: 
     Ok(())
 }
 
-pub(super) fn record_run(tx: &Transaction<'_>, run: &RoutineRun) -> Result<()> {
+pub(super) fn record_run(tx: &Transaction<'_>, run: &RoutineRun, cross_bot: bool) -> Result<()> {
     let cause=tx.query_row("SELECT COALESCE((SELECT cause_json FROM routine_stop_requests WHERE run_id=?1),(SELECT cause_json FROM routine_commands WHERE run_id=?1))",[&run.id],|row|row.get::<_,Option<String>>(0))?.map(|json|serde_json::from_str::<HookEvent>(&json)).transpose()?;
     let routine_id = || Arc::clone(&run.routine_id);
     let run_id = || Arc::clone(&run.id);
@@ -641,7 +644,7 @@ pub(super) fn record_run(tx: &Transaction<'_>, run: &RoutineRun) -> Result<()> {
         run.finished_at.unwrap_or(run.started_at),
         cause.as_ref(),
     )?;
-    record_event(tx, &event, None)?;
+    record_event(tx, &event, None, cross_bot)?;
     // Only a private check with a completion policy succeeds with a message: its notice.
     if let (RoutineRunStatus::Succeeded, Some(notice)) = (run.status, &run.message) {
         let action = crate::wire::BotAction::Report {
@@ -671,8 +674,12 @@ const BOT_BINDINGS: &str =
     "SELECT id, selector_json, action_json, after_sequence, starts_at, bot_id, routine_id
     FROM hook_bindings WHERE enabled = 1 AND bot_id = ?1";
 
-pub(super) fn record_incoming_hook(tx: &Transaction<'_>, event: &HookEvent) -> Result<bool> {
-    let inserted = record_event(tx, event, None)?;
+pub(super) fn record_incoming_hook(
+    tx: &Transaction<'_>,
+    event: &HookEvent,
+    cross_bot: bool,
+) -> Result<bool> {
+    let inserted = record_event(tx, event, None, cross_bot)?;
     if inserted && let HookData::CustomReceived { name, .. } = &event.data {
         tx.execute(
             "UPDATE watch_setups SET received_at=?1 WHERE bot_id=?2 AND name=?3 AND expires_at>?1",
@@ -686,8 +693,9 @@ pub(super) fn record_event(
     tx: &Transaction<'_>,
     event: &HookEvent,
     sequence: Option<u64>,
+    cross_bot: bool,
 ) -> Result<bool> {
-    record_for_receiver(tx, event, sequence, None)
+    record_for_receiver(tx, event, sequence, None, cross_bot)
 }
 
 /// Restricts a watch producer to the single saved binding it was connected to.
@@ -696,6 +704,7 @@ pub(super) fn record_for_receiver(
     event: &HookEvent,
     sequence: Option<u64>,
     receiver: Option<&str>,
+    cross_bot: bool,
 ) -> Result<bool> {
     let json = validate_event(event)?;
     if let Some(previous) = tx
@@ -727,9 +736,15 @@ pub(super) fn record_for_receiver(
     if event.ancestry.len() >= MAX_HOOK_ANCESTRY {
         return Ok(true);
     }
+    let match_all_bots = matches!(event.source, HookSource::Bot { .. })
+        || (cross_bot
+            && matches!(
+                event.source,
+                HookSource::Routine { .. } | HookSource::Session { .. }
+            ));
     let sql = if receiver.is_some() {
         "SELECT id,selector_json,action_json,after_sequence,starts_at,bot_id,routine_id FROM hook_bindings WHERE enabled=1 AND bot_id=?1 AND id=?2"
-    } else if matches!(event.source, HookSource::Bot { .. }) {
+    } else if match_all_bots {
         ENABLED_BINDINGS
     } else {
         BOT_BINDINGS
@@ -737,7 +752,7 @@ pub(super) fn record_for_receiver(
     let mut query = tx.prepare_cached(sql)?;
     let mut bindings = match receiver {
         Some(id) => query.query(params![event.bot_id, id])?,
-        None if matches!(event.source, HookSource::Bot { .. }) => query.query([])?,
+        None if match_all_bots => query.query([])?,
         None => query.query([&event.bot_id])?,
     };
     while let Some(row) = bindings.next()? {

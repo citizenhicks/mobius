@@ -569,9 +569,14 @@ pub(super) async fn validate_source(
     bot_id: &str,
     source: &HookSource,
 ) -> std::result::Result<u64, Rejection> {
+    let bot_swarm = state.config()?.bot_swarm;
     match source {
         HookSource::Routine { routine_id } => {
-            require_routine_owner_local(&state.bots, routine_id, bot_id)?;
+            if bot_swarm {
+                state.bots.routine(routine_id).map_err(invalid_routine)?;
+            } else {
+                require_routine_owner_local(&state.bots, routine_id, bot_id)?;
+            }
             Ok(0)
         }
         HookSource::Session { session_id } => {
@@ -586,7 +591,12 @@ pub(super) async fn validate_source(
                     "a Bot cannot subscribe to its main conversation",
                 ));
             }
-            if *summary.session_context.owner_id != *bot_id {
+            if bot_swarm {
+                state
+                    .bots
+                    .require_bot(&summary.session_context.owner_id)
+                    .map_err(|_missing| unknown_session())?;
+            } else if *summary.session_context.owner_id != *bot_id {
                 return Err(unknown_session());
             }
             state

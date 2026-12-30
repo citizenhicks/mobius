@@ -196,6 +196,13 @@ pub(super) async fn handle_key(
                     .err()
                     .map(|error| error.to_string());
         }
+        KeyCode::Char('s') => {
+            state.error =
+                crate::frontend::gateway::bot_swarm(terminal, sender, events, &mut state.gateway)
+                    .await
+                    .err()
+                    .map(|error| error.to_string());
+        }
         KeyCode::Char('p') => {
             state.error = setup::run_gateway(terminal, sender, events, &mut state.gateway)
                 .await

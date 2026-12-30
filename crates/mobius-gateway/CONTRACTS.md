@@ -1,8 +1,8 @@
 # Gateway wire and storage contracts
 
-Version 0.18.0 uses wire-4. A wire-3 peer strictly decoding a session turn-ended hook rejects the new end_reason or silent fields. Upgrade clients and their relay with the gateway. Storage-4 records the session kind in the checkpoint header and sessions table. A storage-3 volume requires a verified offline conversion. Preserve the original config and both databases for rollback with the original binary.
+Wire-5 adds core custom hook emission (`hook_emitted`) and gateway-wide cross-Bot coordination (`bot_swarm`, `configure_bot_swarm`). A wire-4 peer strictly decoding session events or `agent_catalog` rejects the new event or fields. Upgrade clients and their relay with the gateway. Storage-4 is unchanged; older storage-3 volumes still require a verified offline conversion.
 
-The public contracts are **wire-4** for gateway communication and **storage-4**
+The public contracts are **wire-5** for gateway communication and **storage-4**
 for durable state. The frame carries the numeric `wire` field. Wire covers the
 encrypted WebSocket and direct connections, gateway operations and events,
 and the Mobius-owned interfaces used by clients, relays and provider adapters.

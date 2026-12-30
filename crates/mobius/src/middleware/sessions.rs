@@ -120,11 +120,13 @@ super::manifest::middleware_manifest! {
     "sessions", text::DEFINITION, required: true, settings: &text::DEFINITION.settings
 }
 
-/// One open chat of an owner that can receive peer messages from its sibling chats.
+/// One open chat that can receive peer messages from another chat.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LiveChat {
     /// The durable chat identifier.
     pub session_id: SessionId,
+    /// Optional Bot handle when cross-Bot coordination is enabled.
+    pub bot: Option<Arc<str>>,
     /// The user-visible chat title.
     pub title: Option<String>,
     /// The workspace label.
@@ -140,7 +142,7 @@ impl LiveChat {
     #[must_use]
     pub fn handle(&self) -> String {
         let id = compact_id(&self.session_id);
-        match &self.title {
+        let name = match &self.title {
             Some(title) => format!(
                 "{} #{id}",
                 title
@@ -148,6 +150,10 @@ impl LiveChat {
                     .unwrap_or(title)
             ),
             None => format!("chat #{id}"),
+        };
+        match &self.bot {
+            Some(bot) => format!("@{bot} {name}"),
+            None => name,
         }
     }
 
@@ -660,6 +666,7 @@ impl Tool for ListChats {
                 .map(|chat| {
                     serde_json::json!({
                         "target": chat.session_id,
+                        "bot": chat.bot,
                         "title": chat.title,
                         "workspace": chat.workspace,
                         "running": chat.running,

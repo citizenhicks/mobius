@@ -49,6 +49,7 @@ pub(super) struct GatewayReadySnapshot {
     pub(super) configured_providers: BTreeMap<String, crate::config::ConfiguredProvider>,
     pub(super) bot_defaults: Option<crate::wire::VersionedAgentConfig<AgentComposition>>,
     pub(super) default_dictation: Option<DictationTarget>,
+    pub(super) bot_swarm: bool,
     pub(super) auto_routing: crate::config::auto_routing::Values,
     pub(super) extensions: Vec<crate::wire::ExtensionRecord>,
     pub(super) computer_view: crate::wire::ComputerView,
@@ -112,6 +113,7 @@ impl GatewayState {
             configured_providers: config.configured_providers.clone(), // rules-allow: the ready snapshot outlives the config lock
             bot_defaults: config.bot_defaults.clone(), // rules-allow: the ready snapshot outlives the config lock
             default_dictation: config.default_dictation.clone(), // rules-allow: the ready snapshot outlives the config lock
+            bot_swarm: config.bot_swarm,
             auto_routing: config.auto_routing().clone(), // rules-allow: the ready snapshot outlives the config lock
             extensions: crate::harness::mobius::extensions::records(&config),
             computer_view: if !config.desktop_enabled {

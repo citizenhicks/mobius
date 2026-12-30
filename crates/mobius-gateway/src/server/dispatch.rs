@@ -568,6 +568,13 @@ async fn dispatch_message(
             let result = gateway.configure_dictation(target).await;
             return write_gateway_result(writer, connection.view, request_id, result).await;
         }
+        ClientMessage::ConfigureBotSwarm {
+            request_id,
+            enabled,
+        } => {
+            let result = gateway.configure_bot_swarm(enabled).await;
+            return write_gateway_result(writer, connection.view, request_id, result).await;
+        }
         ClientMessage::StartDictation {
             request_id,
             route,

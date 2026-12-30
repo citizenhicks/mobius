@@ -1,6 +1,6 @@
 //! Focused saved-gateway settings.
 
-use super::routing::{dictation, new_chats};
+use super::routing::{bot_swarm, dictation, new_chats};
 
 use crate::frontend::terminal::masked_credential as masked;
 
@@ -64,6 +64,12 @@ pub(crate) async fn run(
                 }
                 Ok(Action::Dictation) => {
                     state.error = dictation(terminal, sender, events, gateway)
+                        .await
+                        .err()
+                        .map(|error| error.to_string());
+                }
+                Ok(Action::BotSwarm) => {
+                    state.error = bot_swarm(terminal, sender, events, gateway)
                         .await
                         .err()
                         .map(|error| error.to_string());
@@ -142,6 +148,7 @@ enum Action {
     Pair,
     NewChats,
     Dictation,
+    BotSwarm,
 }
 
 struct State {
@@ -208,6 +215,7 @@ impl State {
                 Ok(Action::None)
             }
             KeyCode::Char('i') => Ok(Action::Dictation),
+            KeyCode::Char('s') => Ok(Action::BotSwarm),
             KeyCode::Char('n') => Ok(Action::NewChats),
             KeyCode::Char('a') => self.open_add(),
             KeyCode::Char('d') | KeyCode::Delete => self.forget_selected(),
@@ -429,6 +437,7 @@ fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
         key_legend_indented(&[
             ("n", "new chats"),
             ("i", "dictation"),
+            ("s", "bot swarm"),
             ("↑↓/jk", "inspect"),
             ("esc/q", "return"),
         ])
@@ -436,6 +445,7 @@ fn render_accounts(lines: &mut Vec<Line<'static>>, state: &State) {
         key_legend_indented(&[
             ("n", "new chats"),
             ("i", "dictation"),
+            ("s", "bot swarm"),
             ("enter/r", "reconnect"),
             ("a", "add"),
             ("d", "delete"),

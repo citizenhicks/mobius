@@ -117,6 +117,29 @@ impl GatewayHost {
         Ok(payload)
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "publish_ready_after_unlock takes ownership of the guard and releases it"
+    )]
+    pub(crate) async fn configure_bot_swarm(
+        &self,
+        enabled: bool,
+    ) -> std::result::Result<Arc<ReadyPayload>, Rejection> {
+        let _mutation = self.begin_mutation().await?;
+        let state = self.state.lock().await;
+        let publication = {
+            let mut current = state.config()?;
+            let next = current.replacing_bot_swarm(enabled);
+            let result =
+                crate::publication::Outcome::applied(state.store.save(&next)).map_err(internal)?;
+            *current = next.into_inner();
+            state.bots.storage.set_bot_swarm(enabled);
+            result
+        };
+        let ready = self.publish_ready_after_unlock(state).await;
+        super::publication::finish_publication(publication.confirm(), ready)
+    }
+
     pub(crate) async fn pending_upload_capacity(&self) -> Result<usize> {
         let state = self.state.lock().await;
         let config = crate::config::lock(&state.config)?;
@@ -215,6 +238,7 @@ impl GatewayHost {
             store.state_dir(),
         ));
         let work_activity = Arc::new(WorkActivity::new());
+        bots.storage.set_bot_swarm(config.bot_swarm);
         bots.storage
             .attach_telemetry_notify(&telemetry.notify, &work_activity);
         let usage = Arc::new(crate::config::UsageStore::open(store.usage_path())?);
