@@ -7,4 +7,7 @@ tool_discovery = "rebuild"
 supported_tool_discovery = ["rebuild"]
 search = ["off"]
 credential_env = "INFER_API_KEY"
+# Infer holds the largest possible cost of each request against the wallet; a ceiling keeps
+# parallel Bots from holding each model's full output limit (128,000 tokens or more).
+max_output_tokens = 32000
 # No `required_tool_choice`: whether a forced tool is honoured depends on the upstream model.
