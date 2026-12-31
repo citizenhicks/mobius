@@ -162,6 +162,7 @@ fn configured_discovery_is_applied_by_each_api_key_transport() {
         "tinker",
         "trustedrouter",
         "martllm",
+        "aiapi_network",
         "a2agent",
         "anthropic",
         "deepseek",
