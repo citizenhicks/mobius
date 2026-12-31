@@ -475,6 +475,8 @@ pub enum CloudAction {
     ConfirmAge,
     /// Forgets the sign-in on this Mac without asking Cloud to revoke it.
     SignOutLocal,
+    /// Loads the paid Cloud Connector catalog on demand.
+    RefreshExtensions,
 }
 
 impl CloudAction {
@@ -486,6 +488,7 @@ impl CloudAction {
             Self::SignOut => 3,
             Self::ConfirmAge => 4,
             Self::SignOutLocal => 5,
+            Self::RefreshExtensions => 6,
             Self::SignIn(provider) => 16 + provider,
         }
     }

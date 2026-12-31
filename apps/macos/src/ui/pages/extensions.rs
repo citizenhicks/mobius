@@ -39,6 +39,16 @@ impl Workspace {
         self.config.cloud_extensions = extensions.into_iter().map(Arc::new).collect();
     }
 
+    pub(in crate::ui) fn maybe_refresh_cloud_extensions(&self) {
+        if self.config.cloud.signed_in
+            && self.config.cloud.subscribed
+            && self.config.cloud_extensions.is_empty()
+        {
+            self.native
+                .cloud(crate::host::platform::CloudAction::RefreshExtensions);
+        }
+    }
+
     pub(in crate::ui) fn complete_connector_oauth(
         &mut self,
         connector_id: String,

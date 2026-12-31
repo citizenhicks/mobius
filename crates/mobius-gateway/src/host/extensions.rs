@@ -1043,7 +1043,7 @@ mod tests {
                                 ("POST", "/mcp") => {
                                     let body: serde_json::Value =
                                         serde_json::from_slice(&raw).unwrap_or(json!({}));
-                                    let id = body.get("id").cloned().unwrap_or(json!(1));
+                                    let id = body.get("id").cloned().unwrap_or_else(|| json!(1));
                                     let payload = match body.get("method").and_then(|v| v.as_str()) {
                                         Some("initialize") => json!({
                                             "jsonrpc": "2.0", "id": id,

@@ -191,6 +191,9 @@ impl Workspace {
         if let Some(section) = tab.section() {
             self.navigation_section = section;
         }
+        if matches!(tab, PageTab::Extensions) {
+            self.maybe_refresh_cloud_extensions();
+        }
         self.activate_tab(tab.clone()); // rules-allow: selecting the requested chat must still load it when its restored document is active
         self.select_route(tab, window, cx);
     }

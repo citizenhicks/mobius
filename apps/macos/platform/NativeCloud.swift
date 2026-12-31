@@ -62,6 +62,7 @@ final class NativeCloud: NSObject {
     private var oauthSession: ASWebAuthenticationSession?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
 
     init(
         config: CloudConfig, client: CloudClient? = nil, keychain: CloudKeychain? = nil,
@@ -182,9 +183,15 @@ final class NativeCloud: NSObject {
         guard account.subscribed, account.ageEligible == true || config.ageGate == nil else {
             return
         }
-        let catalogToken = credential.token
-        Task { [weak self, client] in
-            guard let data = try? await client.extensionCatalog(token: catalogToken),
+        try await checkGateway(&credential, connect: connect)
+    }
+
+    func refreshExtensionCatalog() {
+        guard status.signedIn, status.subscribed else { return }
+        catalogTask?.cancel()
+        catalogTask = Task { [weak self, client, keychain] in
+            guard let credential = try? keychain.load(),
+                let data = try? await client.extensionCatalog(token: credential.token),
                 let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
                 case .object(let obj) = parsed,
                 let list = obj["extensions"]
@@ -197,7 +204,6 @@ final class NativeCloud: NSObject {
                     ]))
             }
         }
-        try await checkGateway(&credential, connect: connect)
     }
 
     private func verifiedAccount(_ credential: CloudCredential) async throws -> CloudAccount {
@@ -326,6 +332,8 @@ final class NativeCloud: NSObject {
         generation += 1
         webSession?.cancel()
         webSession = nil
+        catalogTask?.cancel()
+        catalogTask = nil
         task?.cancel()
         ageAnswer = nil
         pendingAgeRange = nil
@@ -554,6 +562,7 @@ public func nativeCloud(_ action: UInt8) {
         case 3: cloud.signOut()
         case 4: cloud.retryAge()
         case 5: cloud.signOut(localOnly: true)
+        case 6: cloud.refreshExtensionCatalog()
         // 16 + n signs in with the configured provider n.
         case 16...: cloud.signIn(provider: Int(action) - 16)
         default: cloud.refresh()
