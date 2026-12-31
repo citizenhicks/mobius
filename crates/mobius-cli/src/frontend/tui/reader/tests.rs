@@ -1202,7 +1202,7 @@ fn streaming_reasoning_tracks_live_thinking_without_grouping_clocks() {
     let mut viewport = Viewport::default();
     assert!(
         paint(&mut reader, &state, &mut viewport, 72, 8)
-            .starts_with("▸ 1 thought · thinking · Checking build_rows")
+            .starts_with("▸ 1 thought · thinking · Inspecting")
     );
 
     // Expanding while streaming updates incrementally.
