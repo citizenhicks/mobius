@@ -76,6 +76,11 @@ Source: https://aiapi.network/icon.svg
 provider.aiapiNetwork.svg is a single-colour currentColor rendering of AI API's official
 monogram mark without its background badge, used nominatively to identify the AI API provider.
 
+Infer artwork — https://infer.flow7.org/
+Source: https://infer.flow7.org/assets/favicon.svg, supplied by the Infer team
+provider.infer.svg is Infer's own mark from that file, filled with currentColor and without
+its background badge, used to identify the Infer provider.
+
 Mobius logos, bot face, composer gauges, and spinner are first-party Mobius artwork.
 
 --------------------------------------------------------------------------------

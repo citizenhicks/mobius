@@ -1,8 +1,8 @@
 default_enabled = false
 # Editable text and defaults owned by this middleware.
 fallback_skill_description = "Local workflow instructions."
-manifest_description = "Load standalone Agent Skills and activated OpenAI plugin packages"
-manifest_label = "Extensions"
+manifest_description = "Connect remote MCP services, Agent Skills, and plugin packages"
+manifest_label = "Connectors"
 manifest_symbol = "capability"
 prompt_default = "Honor user requests to skip skills. Otherwise, when a skill is named or matches the task, use `read_file` to read its complete `SKILL.md` at the advertised location before following it. Resolve referenced paths relative to that skill directory and use their absolute paths with normal tools. Each JSON row below is [name, description, absolute SKILL.md path]."
 workspace_skill_roots = [".agents/skills", ".codex/skills"]
@@ -10,4 +10,14 @@ notice_omitted = "additional extension hook notices were omitted"
 hook_stopped = "stopped by extension hook"
 hook_conflicting_rewrites = "conflicting extension hook tool rewrites"
 stop_hook_repeated = "extension stop hook cannot continue a turn twice"
-widget_count = "extensions {count}"
+widget_count = "connectors {count}"
+
+[[settings]]
+choices = { options = [{ description = "Only expose connector tools marked read-only", disables = [], label = "Read only", tone = "neutral", value = "read_only" }, { description = "Ask before running write or unmarked connector tools", disables = [], label = "Ask before write", tone = "neutral", value = "ask" }, { description = "Allow connector write tools without asking", disables = [], label = "Allow writes", tone = "warning", value = "allow" }], source = "static" }
+composer = false
+default = "ask"
+description = "Control whether connected MCP tools may modify external state"
+id = "connector_writes"
+label = "Connector writes"
+max_bytes = 16
+type = "select"

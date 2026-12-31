@@ -300,7 +300,7 @@ impl Workspace {
             PageTab::AgentDefaults(section) => {
                 self.render_agent_page(pages::bots::AgentScope::Defaults, section, window, cx)
             }
-            PageTab::Extension(id) => self.render_extension(&id),
+            PageTab::Extension(id) => self.render_extension(&id, cx),
             PageTab::Provider(id) => self.render_provider(&id, window, cx),
             PageTab::ProviderPart(id, part) => self.render_provider_part(&id, part, window, cx),
             PageTab::ProviderDraft(service) => self.render_provider_draft(&service, window, cx),

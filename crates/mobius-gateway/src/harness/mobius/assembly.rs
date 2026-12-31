@@ -31,6 +31,7 @@ use mobius::middleware::{Middleware, MiddlewareStack};
 use mobius::protocol::{ModelChoice, ModelInfo, SessionContext, TokenUsage};
 
 use crate::config::{ChatSpec, ConfigStore, CredentialStore, GatewayConfig, local_user_name};
+use crate::harness::mobius::extensions::credentials::ConnectorCredentialStore;
 use crate::harness::mobius::extensions::{ExtensionStore, ResolvedExtensions};
 use crate::harness::mobius::middleware_manifest::{
     BuiltinMiddleware, MIDDLEWARE, MiddlewareRegistration, MobiusSettings,
@@ -168,6 +169,7 @@ pub(crate) struct PreparedBot {
     /// The configured voice route when voice is on; `Some(None)` uses the default voice.
     pub(crate) voice: Option<Option<Arc<str>>>,
     extensions: ResolvedExtensions,
+    connector_credentials: Arc<ConnectorCredentialStore>,
     computer_runtime: Option<crate::computer_runtime::PreparedComputer>,
     computer_config: Arc<crate::computer_runtime::ComputerConfig>,
     subagent_limits: Option<mobius::middleware::subagents::SubagentLimits>,
@@ -206,11 +208,16 @@ impl PreparedBot {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bot preparation passes each owned runtime handle explicitly"
+)]
 pub(crate) fn prepare_bot<'a>(
     gateway: &GatewayConfig,
     bot: crate::bots::RuntimeBot,
     store: &'a ConfigStore,
     credentials: &CredentialStore,
+    connector_credentials: Arc<ConnectorCredentialStore>,
     session_files: Arc<SessionFileStore>,
     epoch: u64,
     computer_config: Arc<crate::computer_runtime::ComputerConfig>,
@@ -221,6 +228,7 @@ pub(crate) fn prepare_bot<'a>(
         bot,
         store,
         credentials,
+        connector_credentials,
         session_files,
         epoch,
         computer_config,
@@ -237,6 +245,10 @@ pub(crate) fn prepare_bot<'a>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bot preparation passes each owned runtime handle explicitly"
+)]
 pub(crate) fn build_prepared_bot(
     gateway: &GatewayConfig,
     crate::bots::RuntimeBot {
@@ -246,6 +258,7 @@ pub(crate) fn build_prepared_bot(
     }: crate::bots::RuntimeBot,
     store: &ConfigStore,
     credentials: &CredentialStore,
+    connector_credentials: Arc<ConnectorCredentialStore>,
     session_files: Arc<SessionFileStore>,
     epoch: u64,
     computer_config: Arc<crate::computer_runtime::ComputerConfig>,
@@ -281,7 +294,8 @@ pub(crate) fn build_prepared_bot(
         .middleware
         .enabled(mobius::middleware::voice::MANIFEST.id)
         .then(|| settings.voice_model.as_ref().map(Arc::clone));
-    let extensions = ExtensionStore::new(store).resolve(gateway, &config.extensions)?;
+    let extensions =
+        ExtensionStore::new(store).resolve(gateway, &config.extensions, &connector_credentials)?;
     let providers = std::iter::once(config.provider.clone()) // rules-allow: the prepared catalog owns its provider selections
         .chain(
             gateway
@@ -309,6 +323,7 @@ pub(crate) fn build_prepared_bot(
         settings,
         voice,
         extensions,
+        connector_credentials,
         computer_runtime: None,
         computer_config,
         subagent_limits,
@@ -384,6 +399,10 @@ pub(crate) async fn assemble(
         let resolved_extensions = &resources.extensions;
         let extensions = (EXTENSIONS_MANIFEST.required || settings.enabled(EXTENSIONS_MANIFEST.id))
             .then(|| {
+                let (connector_count, remote_tools) = resolved_extensions.remote_tools(
+                    &resources.connector_credentials,
+                    resources.settings.connector_writes,
+                );
                 Extensions::installed(
                     &workspace_path,
                     resolved_extensions.skill_roots.iter().cloned(), // rules-allow: the prepared Bot keeps its roots for later chats
@@ -392,6 +411,7 @@ pub(crate) async fn assemble(
                         .iter()
                         .map(|plugin| plugin.activation(&gateway_for_middleware)),
                 )
+                .map(|ext| ext.with_tools(connector_count, remote_tools))
             })
             .transpose()?;
         let mut read_roots = extensions

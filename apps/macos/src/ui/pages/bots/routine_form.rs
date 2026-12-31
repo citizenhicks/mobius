@@ -139,6 +139,7 @@ pub(in crate::ui) struct RoutineForm {
     pub(super) watch_source: Option<usize>,
     pub(super) watch_origin: Option<String>,
     pub(super) watch_presets: Arc<[ReceiverPreset]>,
+    pub(super) connected_connectors: std::collections::BTreeSet<Arc<str>>,
     pub(super) prepare_task: Option<gpui::Task<()>>,
     pub(super) mode: Mode,
     pub(super) unit: usize,
@@ -226,6 +227,12 @@ impl RoutineForm {
         self.watch_presets.get(self.watch_source?)
     }
 
+    /// Whether the chosen watch source already has an active shared Connector webhook.
+    pub(super) fn uses_connected_connector(&self) -> bool {
+        self.source()
+            .is_some_and(|source| self.connected_connectors.contains(source.id.as_str()))
+    }
+
     /// The event filter the cards ask for.
     pub(super) fn selected_events(&self) -> Vec<String> {
         selected_events(self.rules.iter().map(|rule| rule.event.as_deref()))
@@ -303,6 +310,7 @@ impl RoutineForm {
             watch_source: None,
             watch_origin: None,
             watch_presets: Default::default(),
+            connected_connectors: std::collections::BTreeSet::new(),
             prepare_task: None,
             save: SaveState::Editing,
             workspace: routine

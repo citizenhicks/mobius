@@ -742,6 +742,11 @@ async fn serve_connection_inner<S: AsyncRead + AsyncWrite + Unpin>(
                     .websocket_host
                     .as_ref()
                     .is_some_and(|host| host.get().is_some()),
+            public_base_url: shared
+                .websocket_host
+                .as_ref()
+                .and_then(|host| host.get())
+                .map(|host| Arc::<str>::from(format!("https://{host}"))),
             connection_id: Uuid::new_v4(),
             access_lease,
             client,
@@ -819,8 +824,9 @@ async fn serve_authenticated_connection(
     let mut gateway_broadcasts = host.subscribe();
     let mut samples = bots.storage.samples.subscribe();
     let mut desktop_changes = host.remote_desktop.subscribe();
+    view.watch_https = client.watch_https;
+    view.public_base_url = client.public_base_url.as_ref().map(Arc::clone);
     view.watch_presets = super::watch_http::presets(client.watch_https)?;
-    view.automation_recipes = crate::bots::automation_recipes(client.watch_https);
     view.desktop_transport = client.desktop_transport;
     view.local = client.local;
     view.client = client.client;

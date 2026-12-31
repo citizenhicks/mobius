@@ -160,6 +160,7 @@ struct CloudConfig: Codable, Equatable, Sendable {
     var publicJSON: String {
         let value: [String: Any] = [
             "site": site, "providers": providers,
+            "api": api.absoluteString,
             "age_gate": ageGate.map { $0 as Any } ?? NSNull(),
         ]
         let data = try? JSONSerialization.data(withJSONObject: value)
@@ -497,6 +498,10 @@ final class CloudClient {
 
     func signOut(token: String) async throws {
         _ = try await authorized("api/mobile/sign-out", method: "POST", token: token)
+    }
+
+    func extensionCatalog(token: String) async throws -> Data {
+        try await authorized("api/mobile/extensions/catalog", method: "GET", token: token)
     }
 
     private func authorized(

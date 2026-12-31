@@ -5,7 +5,7 @@ mod catalog;
 mod deletion;
 mod desktop;
 mod dictation;
-mod extensions;
+pub(crate) mod extensions;
 mod files;
 pub(crate) mod git;
 mod harnesses;

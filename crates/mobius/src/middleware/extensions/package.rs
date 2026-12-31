@@ -9,6 +9,7 @@ use super::ExtensionPackage;
 use super::ExtensionPackageKind;
 use super::MAX_PLUGIN_ID_BYTES;
 use super::MAX_SKILL_BYTES;
+use super::RemoteMcpServer;
 use super::SKILL_FILE;
 use super::Skill;
 use super::confined_path;
@@ -22,6 +23,8 @@ use crate::Result;
 
 const MAX_PLUGIN_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PLUGIN_VERSION_BYTES: usize = 128;
+const MAX_MCP_SERVERS: usize = 16;
+const MAX_MCP_URL_BYTES: usize = 2_048;
 const OPENAI_PLUGIN_MANIFEST: &str = ".codex-plugin/plugin.json";
 const AGENT_PLUGIN_MANIFEST: &str = "plugin.json";
 const MCP_COMPONENTS: [&str; 2] = [".mcp.json", "mcp.json"];
@@ -36,15 +39,23 @@ pub(super) struct LoadedPackage {
 
 pub(super) fn load(root: PathBuf) -> Result<LoadedPackage> {
     let mut skills = BTreeMap::new();
-    let (name, version, description, hooks) = match load_agent_plugin_manifest(&root)? {
+    let (name, version, description, hooks, mcp_servers) = match load_agent_plugin_manifest(&root)?
+    {
         Some(manifest) => {
-            reject_mcp_components(&root, &manifest.name)?;
+            let mcp_servers = load_mcp_servers(&root, &manifest.name, None)?;
             discover_agent_plugin_skills(&root, &manifest.name, &mut skills)?;
-            (manifest.name, manifest.version, manifest.description, None)
+            (
+                manifest.name,
+                manifest.version,
+                manifest.description,
+                None,
+                mcp_servers,
+            )
         }
         None if root.join(OPENAI_PLUGIN_MANIFEST).exists() => {
             let manifest = load_openai_plugin_manifest(&root)?;
-            reject_mcp_components(&root, &manifest.name)?;
+            let mcp_servers =
+                load_mcp_servers(&root, &manifest.name, manifest.mcp_servers.as_ref())?;
             discover_openai_plugin_skills(&root, &manifest, &mut skills)?;
             let hooks = hooks::HookDefinitions::load(&root, manifest.hooks.as_ref())?;
             (
@@ -52,6 +63,7 @@ pub(super) fn load(root: PathBuf) -> Result<LoadedPackage> {
                 manifest.version,
                 manifest.description,
                 Some(hooks),
+                mcp_servers,
             )
         }
         None => return load_skill(root),
@@ -59,7 +71,7 @@ pub(super) fn load(root: PathBuf) -> Result<LoadedPackage> {
     let inspected_hooks = hooks
         .as_ref()
         .map_or_else(Vec::new, hooks::HookDefinitions::inspect);
-    if skills.is_empty() && inspected_hooks.is_empty() {
+    if skills.is_empty() && inspected_hooks.is_empty() && mcp_servers.is_empty() {
         return Err(Error::Invalid(format!(
             "plugin `{name}` has no supported contributions"
         )));
@@ -73,6 +85,7 @@ pub(super) fn load(root: PathBuf) -> Result<LoadedPackage> {
             description: description.unwrap_or_default(),
             skills: skills.keys().cloned().collect(), // rules-allow: the package metadata and the skill map each own the names
             hooks: inspected_hooks,
+            mcp_servers,
         },
         skills,
         hooks,
@@ -107,6 +120,7 @@ fn load_skill(root: PathBuf) -> Result<LoadedPackage> {
             version: None,
             description,
             hooks: Vec::new(),
+            mcp_servers: Vec::new(),
         },
         skills,
         hooks: None,
@@ -193,7 +207,7 @@ fn load_openai_plugin_manifest(root: &Path) -> Result<OpenAiPluginManifest> {
         "plugin manifest",
     )?)?;
     manifest.validate()?;
-    if manifest.mcp_servers.is_some() || manifest.apps.is_some() {
+    if manifest.apps.is_some() {
         return Err(Error::Invalid(format!(
             "legacy plugin `{}` declares an unsupported remote contribution",
             manifest.name
@@ -310,17 +324,118 @@ impl AgentPluginAuthor {
     }
 }
 
-fn reject_mcp_components(root: &Path, plugin_name: &str) -> Result<()> {
+fn load_mcp_servers(
+    root: &Path,
+    plugin_name: &str,
+    inline: Option<&Value>,
+) -> Result<Vec<RemoteMcpServer>> {
+    let mut servers = BTreeMap::new();
     for component in MCP_COMPONENTS {
         match root.join(component).symlink_metadata() {
             Ok(_) => {
-                return Err(Error::Invalid(format!(
-                    "plugin `{plugin_name}` declares an unsupported MCP contribution"
-                )));
+                let path = confined_path(root, component, false)?;
+                let value: Value = serde_json::from_slice(&read_bounded_file(
+                    &path,
+                    MAX_PLUGIN_MANIFEST_BYTES,
+                    "MCP configuration",
+                )?)?;
+                parse_mcp_value(&value, plugin_name, &mut servers)?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+    }
+    if let Some(inline) = inline {
+        match inline {
+            Value::String(path) => {
+                let path = confined_path(root, path, true)?;
+                let value: Value = serde_json::from_slice(&read_bounded_file(
+                    &path,
+                    MAX_PLUGIN_MANIFEST_BYTES,
+                    "MCP configuration",
+                )?)?;
+                parse_mcp_value(&value, plugin_name, &mut servers)?;
+            }
+            Value::Object(_) => parse_mcp_value(inline, plugin_name, &mut servers)?,
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "plugin `{plugin_name}` has an invalid `mcpServers` field"
+                )));
+            }
+        }
+    }
+    Ok(servers
+        .into_iter()
+        .map(|(name, url)| RemoteMcpServer { name, url })
+        .collect())
+}
+
+fn parse_mcp_value(
+    value: &Value,
+    plugin_name: &str,
+    servers: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let map = value
+        .get("mcpServers")
+        .unwrap_or(value)
+        .as_object()
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP configuration must be a JSON object"
+            ))
+        })?;
+    for (name, entry) in map {
+        if !valid_package_name(name) {
+            return Err(Error::Invalid(format!(
+                "plugin `{plugin_name}` has invalid MCP server name `{name}`"
+            )));
+        }
+        let object = entry.as_object().ok_or_else(|| {
+            Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP server `{name}` must be an object"
+            ))
+        })?;
+        if object.contains_key("command") || object.contains_key("args") {
+            return Err(Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP server `{name}` uses unsupported local stdio command"
+            )));
+        }
+        if let Some(transport) = object.get("type").and_then(Value::as_str)
+            && !matches!(transport, "http" | "streamable-http" | "streamable_http")
+        {
+            return Err(Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP server `{name}` uses unsupported transport `{transport}`"
+            )));
+        }
+        let url = object
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty() && url.len() <= MAX_MCP_URL_BYTES)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "plugin `{plugin_name}` MCP server `{name}` must declare a bounded `url`"
+                ))
+            })?;
+        let parsed = reqwest::Url::parse(url).map_err(|error| {
+            Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP server `{name}` URL is invalid: {error}"
+            ))
+        })?;
+        if !crate::protocol::tls::external::is_clean_https_url(&parsed) {
+            return Err(Error::Invalid(format!(
+                "plugin `{plugin_name}` MCP server `{name}` requires a clean HTTPS URL"
+            )));
+        }
+        if servers.contains_key(name) {
+            return Err(Error::Duplicate(format!("MCP server `{name}`")));
+        }
+        if servers.len() == MAX_MCP_SERVERS {
+            return Err(Error::Invalid(format!(
+                "plugin `{plugin_name}` declares more than {MAX_MCP_SERVERS} MCP servers"
+            )));
+        }
+        servers.insert(name.to_owned(), parsed.to_string());
     }
     Ok(())
 }
@@ -419,6 +534,43 @@ mod tests {
         let error = inspect_package(&plugin).expect_err("manifest symlink must be rejected");
 
         assert!(error.to_string().contains("contains a symlink"));
+    }
+
+    #[test]
+    fn mcp_json_accepts_remote_https_and_rejects_local_stdio() {
+        let temporary = tempfile::tempdir().expect("temporary plugin");
+        let remote = temporary.path().join("remote-mcp");
+        std::fs::create_dir(&remote).expect("remote plugin");
+        std::fs::write(
+            remote.join("plugin.json"),
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"remote-mcp"}"#,
+        )
+        .expect("manifest");
+        std::fs::write(
+            remote.join(".mcp.json"),
+            r#"{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.com/mcp"}}}"#,
+        )
+        .expect("remote mcp");
+
+        let inspected = inspect_package(&remote).expect("remote HTTPS MCP should pass");
+        assert_eq!(inspected.mcp_servers.len(), 1);
+        assert_eq!(inspected.mcp_servers[0].url, "https://mcp.example.com/mcp");
+
+        let local = temporary.path().join("stdio-mcp");
+        std::fs::create_dir(&local).expect("local plugin");
+        std::fs::write(
+            local.join("plugin.json"),
+            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"stdio-mcp"}"#,
+        )
+        .expect("manifest");
+        std::fs::write(
+            local.join(".mcp.json"),
+            r#"{"mcpServers":{"bad":{"command":"npx","args":["-y","server"]}}}"#,
+        )
+        .expect("stdio mcp");
+
+        let error = inspect_package(&local).expect_err("local stdio MCP must be rejected");
+        assert!(error.to_string().contains("unsupported local stdio"));
     }
 
     fn write_skill(root: &Path, directory: &str, name: &str, description: &str) {

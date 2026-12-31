@@ -18,7 +18,7 @@ use gpui::{
 use gpui_component::Disableable as _;
 use gpui_component::input::InputEvent;
 use mobius_gateway::wire::{
-    ClientMessage, ReceiverPreset, ReceiverSecretSource, ServerMessage, WatchSample,
+    ClientMessage, ExtensionKind, ReceiverPreset, ReceiverSecretSource, ServerMessage, WatchSample,
     WebhookReceiverConfig,
 };
 use std::sync::Arc;
@@ -90,9 +90,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(gateway) = &self.client.state.gateway {
+            let connected: std::collections::BTreeSet<Arc<str>> = gateway
+                .agent_catalog
+                .extensions
+                .iter()
+                .filter(|ext| ext.kind == ExtensionKind::Connector && ext.webhook_connected)
+                .map(|ext| Arc::clone(&ext.name))
+                .collect();
             form.update(cx, |f, _| {
                 f.watch_presets = Arc::clone(&gateway.watch_presets);
                 f.watch_origin = self.watch_public_address();
+                f.connected_connectors = connected;
             });
         }
         let editor = form.downgrade();
@@ -166,6 +174,7 @@ impl Workspace {
             || draft.busy()
             || !draft.watch
             || !matches!(draft.stage, Stage::Connect(_))
+            || draft.uses_connected_connector()
             || !reachable(draft)
             || draft.watch_source.is_none()
             || name.is_empty()
@@ -285,6 +294,7 @@ impl Workspace {
         let Some(source) = draft.source() else { return };
         let listed = !source.suggested_events.is_empty();
         let name = if listed { source.id.as_str() } else { "" }.to_owned();
+        let connected = draft.uses_connected_connector();
         let event = Entity::clone(&draft.inputs.event);
         event.update(cx, |input, cx| input.set_value(&name, window, cx));
         let rule = listed.then(|| EventRule {
@@ -292,10 +302,16 @@ impl Workspace {
             instruction: rule_field("", window, cx),
         });
         form.update(cx, |form, _| {
-            form.stage = Stage::Connect(0);
+            form.stage = if connected {
+                Stage::Connect(2)
+            } else {
+                Stage::Connect(0)
+            };
             form.rules = rule.into_iter().collect();
         });
-        self.prepare_watch(form, bot, window, cx);
+        if !connected {
+            self.prepare_watch(form, bot, window, cx);
+        }
     }
 
     /// Back from the first step: the source's page again, and nothing reserved for it.
@@ -566,14 +582,22 @@ pub(super) fn source_page(editor: &Editor, cx: &App) -> Vec<AnyElement> {
 }
 
 /// Pair the source, see an event arrive, then say what to do with each one.
-pub(super) fn connect_flow(editor: &Editor, step: usize, cx: &App) -> Vec<AnyElement> {
+/// A connected Connector skips pairing and testing and lands directly on the rules step.
+pub(super) fn connect_flow(
+    editor: &Editor,
+    step: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
     let p = palette(cx);
     let draft = editor.form.read(cx);
     let Some(source) = draft.source() else {
         return Vec::new();
     };
+    let single_step = draft.uses_connected_connector();
+    let active_step = if single_step { 2 } else { step };
     let label = source.label.as_str();
-    let (title, caption) = match step {
+    let (title, caption) = match active_step {
         0 => (
             format!("Connect {label}"),
             source.instructions.as_str().to_owned(),
@@ -584,30 +608,52 @@ pub(super) fn connect_flow(editor: &Editor, step: usize, cx: &App) -> Vec<AnyEle
         ),
         _ => (
             "Choose what happens".to_owned(),
-            "Say what this bot does with each event, and where it answers.".to_owned(),
+            if draft.reports() {
+                "Say what this bot does with each event.".to_owned()
+            } else {
+                "Say what this bot does with each event, and where it answers.".to_owned()
+            },
         ),
     };
-    let progress = div().flex().gap(space::XS).children((0..3).map(|index| {
-        div()
-            .flex_1()
-            .h(space::XS)
-            .pill_corners()
-            .bg(if index <= step { p.accent } else { p.separator })
-    }));
-    let header = div()
+    let scene = match active_step {
+        0 => crate::ui::welcome::SetupScene::Gateway,
+        1 => crate::ui::welcome::SetupScene::Provider,
+        _ => crate::ui::welcome::SetupScene::Chat,
+    };
+    let artwork = crate::ui::welcome::setup_artwork(scene, 0.72, window, cx);
+    let mut header = div()
         .flex()
         .flex_col()
+        .items_center()
         .gap(space::S)
-        .child(progress)
-        .child(heading(title))
-        .child(
-            div()
-                .typography(Type::Caption)
-                .text_color(p.muted)
-                .child(caption),
-        );
+        .child(artwork);
+    if !single_step {
+        let progress = div()
+            .w_full()
+            .flex()
+            .gap(space::XS)
+            .children((0..3).map(|index| {
+                div()
+                    .flex_1()
+                    .h(space::XS)
+                    .pill_corners()
+                    .bg(if index <= active_step {
+                        p.accent
+                    } else {
+                        p.separator
+                    })
+            }));
+        header = header.child(progress);
+    }
+    let header = header.child(heading(title)).child(
+        div()
+            .typography(Type::Caption)
+            .text_color(p.muted)
+            .text_center()
+            .child(caption),
+    );
     let mut flow = vec![header.into_any_element()];
-    match step {
+    match active_step {
         0 => flow.push(pair_card(editor, cx).into_any_element()),
         1 => flow.push(test_card(editor, cx).into_any_element()),
         _ => flow.extend(instruction_cards(editor, cx)),

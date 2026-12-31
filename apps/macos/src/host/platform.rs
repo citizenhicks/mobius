@@ -331,6 +331,19 @@ pub enum NativeEvent {
         endpoint: String,
         code: Redacted,
     },
+    /// Paid Cloud Connector catalog streamed once per signed-in Cloud session.
+    CloudExtensionCatalog {
+        extensions: Vec<CloudCatalogEntry>,
+    },
+    /// Result of a native `ASWebAuthenticationSession` OAuth callback for a remote Connector.
+    OauthCallback {
+        connector_id: String,
+        state: String,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// Sign-out removed the Cloud bearer; forget the gateway it paired.
     CloudForget {
         endpoint: String,
@@ -392,6 +405,39 @@ pub struct CloudStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CloudCatalogGitSource {
+    pub url: String,
+    #[serde(default)]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub subdirectory: Option<String>,
+}
+
+/// One streamed paid-Cloud Connector marketplace item (zero connector-specific fields).
+#[derive(Debug, Deserialize)]
+pub struct CloudCatalogEntry {
+    pub id: std::sync::Arc<str>,
+    pub name: std::sync::Arc<str>,
+    #[serde(default)]
+    pub symbol: Option<mobius::protocol::FrontendSymbol>,
+    #[serde(default)]
+    pub icon_url: Option<std::sync::Arc<str>>,
+    #[serde(default)]
+    pub source: Option<CloudCatalogGitSource>,
+    #[serde(default)]
+    pub spec: Option<mobius_gateway::wire::ConnectorSpec>,
+}
+
+/// Opens a native `ASWebAuthenticationSession` for a remote Connector OAuth flow.
+pub fn start_oauth_session(connector_id: &str, url: &str) {
+    let (Ok(id), Ok(url)) = (CString::new(connector_id), CString::new(url)) else {
+        return;
+    };
+    // SAFETY: Swift copies both NUL-terminated strings synchronously on the main thread.
+    unsafe { mobius_native_oauth_session(id.as_ptr(), url.as_ptr()) }
+}
+
 /// Cloud's age decision, or this Mac's attempt to share Apple's age range while none exists.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -429,6 +475,8 @@ pub enum CloudAction {
     ConfirmAge,
     /// Forgets the sign-in on this Mac without asking Cloud to revoke it.
     SignOutLocal,
+    /// Loads the paid Cloud Connector catalog on demand.
+    RefreshExtensions,
 }
 
 impl CloudAction {
@@ -440,6 +488,7 @@ impl CloudAction {
             Self::SignOut => 3,
             Self::ConfirmAge => 4,
             Self::SignOutLocal => 5,
+            Self::RefreshExtensions => 6,
             Self::SignIn(provider) => 16 + provider,
         }
     }
@@ -448,6 +497,8 @@ impl CloudAction {
 /// `~/.mobius/cloud.json` as Swift read it: the parts the UI needs.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CloudConfig {
+    #[serde(default)]
+    pub api: Option<String>,
     pub site: String,
     pub providers: Vec<String>,
     pub age_gate: Option<u8>,
@@ -1081,6 +1132,7 @@ unsafe extern "C" {
     fn mobius_native_audio_status() -> u8;
     fn mobius_native_notification_status() -> u8;
     fn mobius_native_cloud(action: u8);
+    fn mobius_native_oauth_session(connector_id: *const c_char, url: *const c_char);
     fn mobius_native_cloud_gateway_token(
         endpoint: *const c_char,
         output: *mut u8,

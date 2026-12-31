@@ -22,12 +22,7 @@ fn preset_catalog_advertises_focused_sources_and_secret_directions() {
         .collect();
     assert_eq!(
         catalog,
-        [
-            ("github", "github", true),
-            ("agentmail", "mail_02", true),
-            ("custom", "webhook", true),
-            ("local", "terminal", false),
-        ]
+        [("custom", "webhook", true), ("local", "terminal", false),]
     );
     assert!(
         list.iter()
@@ -35,24 +30,7 @@ fn preset_catalog_advertises_focused_sources_and_secret_directions() {
             .all(valid)
     );
 
-    let github = &list[0];
-    assert_eq!(github.secret_source, ReceiverSecretSource::Generated);
-    assert!(github.suggested_events.iter().any(|e| e == "issues"));
-
-    let agentmail = &list[1];
-    assert_eq!(agentmail.secret_source, ReceiverSecretSource::Provided);
-    assert_eq!(
-        agentmail.config.as_ref().unwrap().secret_source,
-        agentmail.secret_source
-    );
-    assert!(
-        agentmail
-            .suggested_events
-            .iter()
-            .any(|e| e == "message.received")
-    );
-
-    let custom = &list[2];
+    let custom = &list[0];
     assert_eq!(custom.secret_source, ReceiverSecretSource::Generated);
     assert!(custom.suggested_events.is_empty());
 }
@@ -68,20 +46,40 @@ fn signed_senders_accept_the_original_bytes_and_enforce_their_timestamp() {
         bool,
     );
     let body = br#"{"type":"build","webhookTimestamp":1700000000000}"#;
-    let preset_config = |id: &str| {
-        presets(true)
-            .unwrap()
-            .iter()
-            .find(|p| p.id == id)
-            .unwrap()
-            .config
-            .clone()
-            .expect("HTTP receiver")
+    let hmac_hex = WebhookReceiverConfig {
+        secret_source: ReceiverSecretSource::Generated,
+        auth: ReceiverAuth::HmacSha256 {
+            header: "X-Hub-Signature-256".into(),
+            prefix: "sha256=".into(),
+            content: SignedContent::Body,
+            base64: false,
+            timestamp_header: None,
+            timestamp_pointer_ms: None,
+            window_seconds: None,
+        },
+        delivery_id: Some(ReceiverField::Header("X-GitHub-Delivery".into())),
+        event_type: Some(ReceiverField::Header("X-GitHub-Event".into())),
+        ..WebhookReceiverConfig::default()
+    };
+    let svix_b64 = WebhookReceiverConfig {
+        secret_source: ReceiverSecretSource::Provided,
+        auth: ReceiverAuth::HmacSha256 {
+            header: "svix-signature".into(),
+            prefix: "v1,".into(),
+            content: SignedContent::IdTimestampBody,
+            base64: true,
+            timestamp_header: Some("svix-timestamp".into()),
+            timestamp_pointer_ms: None,
+            window_seconds: Some(300),
+        },
+        delivery_id: Some(ReceiverField::Header("svix-id".into())),
+        event_type: Some(ReceiverField::Pointer("/event_type".into())),
+        ..WebhookReceiverConfig::default()
     };
     let cases: Vec<SignedFixture> = vec![
         (
-            "github",
-            preset_config("github"),
+            "hmac_hex",
+            hmac_hex,
             "test-secret",
             &[(
                 "x-hub-signature-256",
@@ -90,8 +88,8 @@ fn signed_senders_accept_the_original_bytes_and_enforce_their_timestamp() {
             false,
         ),
         (
-            "agentmail",
-            preset_config("agentmail"),
+            "svix_b64",
+            svix_b64,
             "whsec_dGVzdC1zZWNyZXQ=",
             &[
                 ("svix-id", "msg_test"),
