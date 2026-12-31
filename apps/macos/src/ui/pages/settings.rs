@@ -277,9 +277,19 @@ fn send_preview(turn: TurnMotion, animating: bool, p: &Palette) -> Div {
         .child(column)
 }
 
-/// `(version, notes)` for each release, newest first, without the notes' own title.
+const MAX_RELEASE_NOTES: usize = 10;
+
+/// Sorts `(version, notes)` newest-first by semantic version and keeps at most `MAX_RELEASE_NOTES`.
+fn latest_release_notes(mut notes: Vec<(String, String)>) -> Vec<(String, String)> {
+    notes
+        .sort_by_cached_key(|(version, _)| std::cmp::Reverse(semver::Version::parse(version).ok()));
+    notes.truncate(MAX_RELEASE_NOTES);
+    notes
+}
+
+/// `(version, notes)` for the latest releases, newest first, without each file's own title.
 static RELEASE_NOTES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
-    let mut notes: Vec<_> = ReleaseNotes::iter()
+    let notes: Vec<_> = ReleaseNotes::iter()
         .filter_map(|name| {
             let version = name.strip_prefix("mobius-desktop-v")?.strip_suffix(".md")?;
             let text = String::from_utf8(ReleaseNotes::get(&name)?.data.into_owned()).ok()?;
@@ -290,9 +300,7 @@ static RELEASE_NOTES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
             Some((version.to_owned(), body.trim().to_owned()))
         })
         .collect();
-    notes
-        .sort_by_cached_key(|(version, _)| std::cmp::Reverse(semver::Version::parse(version).ok()));
-    notes
+    latest_release_notes(notes)
 });
 
 impl Workspace {
@@ -315,7 +323,7 @@ impl Workspace {
 
     fn account_settings(&self, window: &Window, cx: &Context<Self>) -> Page {
         let version = format!("möbius v{}", env!("CARGO_PKG_VERSION"));
-        let mut about = Group::new().child(Self::version_row(cx));
+        let mut about = Group::new().child(self.version_row(cx));
         if let Some(site) = site() {
             for (title, glyph, slug) in LEGAL {
                 let url = format!("{}/legal/en/{slug}", site.trim_end_matches('/'));
@@ -1186,24 +1194,24 @@ fn whats_new() -> Page {
 
 #[cfg(test)]
 mod tests {
-    use super::RELEASE_NOTES;
+    use super::{MAX_RELEASE_NOTES, RELEASE_NOTES, latest_release_notes};
 
     #[test]
     fn this_version_ships_with_its_release_notes_first() {
         let (newest, notes) = RELEASE_NOTES.first().expect("release notes");
         assert_eq!(newest, env!("CARGO_PKG_VERSION"));
         assert!(!notes.starts_with('#') && !notes.is_empty());
-        assert!(RELEASE_NOTES.iter().any(|(version, _)| version == "0.1.0"));
+        assert_eq!(RELEASE_NOTES.len(), MAX_RELEASE_NOTES);
+        assert!(!RELEASE_NOTES.iter().any(|(version, _)| version == "0.1.0"));
     }
 
     #[test]
     fn final_notes_appear_before_their_release_candidates() {
-        let position = |version: &str| {
-            RELEASE_NOTES
-                .iter()
-                .position(|(entry, _)| entry == version)
-                .expect("published release notes")
-        };
-        assert!(position("0.18.0") < position("0.18.0-rc.3"));
+        let sorted = latest_release_notes(vec![
+            ("0.18.0-rc.3".into(), "rc".into()),
+            ("0.18.0".into(), "final".into()),
+        ]);
+        let versions: Vec<&str> = sorted.iter().map(|(version, _)| version.as_str()).collect();
+        assert_eq!(versions, ["0.18.0", "0.18.0-rc.3"]);
     }
 }
