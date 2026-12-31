@@ -6,8 +6,8 @@ use super::{Type, Typography, button, button_row, heading, text_field, textarea}
 use crate::ui::Workspace;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, AppContext, Div, Entity, Hsla, SharedString, WeakEntity, Window, div};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::dialog::Dialog;
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::dialog::{Dialog, DialogButtonProps};
 use gpui_component::input::{InputState, TextareaState};
 use gpui_component::{Disableable, WindowExt};
 use std::rc::Rc;
@@ -178,6 +178,7 @@ impl Workspace {
                 .title(heading(SharedString::clone(&title)))
                 .description(SharedString::clone(&body))
                 .width(width::DIALOG)
+                .button_props(DialogButtonProps::default().ok_variant(ButtonVariant::Danger))
                 .footer(actions(
                     button("dialog-ok", SharedString::clone(&action)).danger(),
                     true,

@@ -408,6 +408,13 @@ pub enum ClientMessage {
         /// Explicit destination, or absent for automatic selection.
         target: Option<DictationTarget>,
     },
+    /// Enable or disable cross-Bot coordination across this gateway.
+    ConfigureBotSwarm {
+        /// Correlation ID.
+        request_id: Arc<str>,
+        /// Whether Bots may discover, message, and observe across Bot boundaries.
+        enabled: bool,
+    },
     /// Open a transcription on the configured provider.
     StartDictation {
         /// Correlation ID reused for audio, events, and cancellation.

@@ -233,3 +233,27 @@ fn incoming_output_does_not_consume_a_pending_history_restore() {
     let exhausted = ["first", "new"].map(Arc::from);
     assert_eq!(history_destination(&exhausted, "first", 1), Some(0));
 }
+
+#[cfg(feature = "snapshot")]
+#[gpui::test]
+fn detaching_to_normal_keeps_disclosure_opening_downwards(cx: &mut gpui::TestAppContext) {
+    let cx = cx.add_empty_window();
+    let list = ListState::new(6, ListAlignment::Top, px(1000.));
+    list.set_follow_mode(FollowMode::Tail);
+    let mut heights = vec![px(100.); 6];
+    draw_list(cx, &list, &heights);
+    assert!(list.is_following_tail());
+    let header_top = list.bounds_for_item(4).unwrap().top();
+
+    // Detach as a disclosure click does: frame 1 still has the pre-growth height (0 px spring start).
+    list.set_follow_mode(FollowMode::Normal);
+    draw_list(cx, &list, &heights);
+    assert!(!list.is_following_tail());
+
+    // Frame 2+: the disclosure grows; the header stays put and content pushes downwards.
+    heights[4] = px(320.);
+    list.remeasure_items(4..5);
+    draw_list(cx, &list, &heights);
+    assert!(!list.is_following_tail());
+    assert_eq!(list.bounds_for_item(4).unwrap().top(), header_top);
+}

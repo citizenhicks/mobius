@@ -5,8 +5,8 @@ command_resume_description = "resume a saved chat"
 manifest_description = "Resume, fork, and recover owner-scoped durable history"
 manifest_label = "Sessions"
 manifest_symbol = "note"
-prompt_history = "Memory pages and earlier conversations: `search_memory`, `read_memory`."
-prompt_chats = "Memory pages and earlier conversations: `search_memory`, `read_memory`; other open chats: `list_chats`, `message_chat`."
+prompt_history = "Memory pages and earlier conversations: `search_memory`, `read_memory`; custom events: `emit_hook`."
+prompt_chats = "Memory pages and earlier conversations: `search_memory`, `read_memory`; other open chats: `list_chats`, `message_chat`; custom events: `emit_hook`."
 message_fork_usage = "! usage: fork"
 message_forked = "◇ forked chat {id}"
 message_no_fork_messages = "no messages to fork"
@@ -112,7 +112,7 @@ detail = "target"
 
 [message_chat.tool]
 name = "message_chat"
-description = "Send a coordination message or interrupt to another chat of this Bot within the user's existing task and the recipient's permissions. Use target for an existing chat, or workspace to create a project chat; never both. Messages use text; delivery=steer (default) reaches the next model step, queue waits until the turn finishes. Persistent conversation recipients always queue. To interrupt, supply target and observed interrupt_turn_id from list_chats instead of text or delivery. Creation and interruption require a user turn. Returns the full target session ID. Message acceptance confirms delivery, not completion; inspect history for an answer. After interruption, use list_chats to confirm that turn is no longer active. It may have no final reply; do not search history for one. Ask for a reply to your sender handle when needed. Reply to a received chat message with its sender's #id. Message only when it helps the other chat's work; never send acknowledgements."
+description = "Send a coordination message or interrupt to another reachable chat (within this Bot, or across Bots when Bot swarm is enabled) within the user's existing task and the recipient's permissions. Use target for an existing chat, or workspace to create a project chat; never both. Messages use text; delivery=steer (default) reaches the next model step, queue waits until the turn finishes. Persistent conversation recipients always queue. To interrupt, supply target and observed interrupt_turn_id from list_chats instead of text or delivery. Creation and interruption require a user turn. Returns the full target session ID. Message acceptance confirms delivery, not completion; inspect history for an answer. After interruption, use list_chats to confirm that turn is no longer active. It may have no final reply; do not search history for one. Ask for a reply to your sender handle when needed. Reply to a received chat message with its sender's #id. Message only when it helps the other chat's work; never send acknowledgements."
 
 [message_chat.tool.parameters]
 type = "object"
@@ -150,10 +150,33 @@ detail = ""
 
 [list_chats.tool]
 name = "list_chats"
-description = "List this Bot's other chats that message_chat can reach, with their target, title, workspace, running status, and active turn_id for interruption. Use it to coordinate with a chat working on related code."
+description = "List other chats that message_chat can reach (this Bot's chats, or all Bots' chats when Bot swarm is enabled), with their target, bot, title, workspace, running status, and active turn_id for interruption. Use it to coordinate with a chat working on related work."
 
 [list_chats.tool.parameters]
 type = "object"
 additionalProperties = false
 
 [list_chats.tool.parameters.properties]
+
+[emit_hook]
+result_title = "emit_hook"
+title = "Emit hook"
+detail = "name"
+
+[emit_hook.tool]
+name = "emit_hook"
+description = "Emit a named custom hook event with bounded JSON evidence attributed to this session's owner. Built-in lifecycle events cannot be emitted by agents."
+
+[emit_hook.tool.parameters]
+type = "object"
+required = ["name", "data"]
+additionalProperties = false
+
+[emit_hook.tool.parameters.properties.name]
+type = "string"
+minLength = 1
+maxLength = 128
+description = "Single-line custom hook event name."
+
+[emit_hook.tool.parameters.properties.data]
+description = "Bounded JSON evidence payload (at most 16 KiB serialized)."

@@ -16,7 +16,7 @@ brew tap citizenhicks/mobius
 brew install --cask mobius-app
 ```
 
-Settings → Version opens the promoted, notarized disk image for manual installation. It runs the local gateway by default and can pair with
+Production builds update themselves with Sparkle. It runs the local gateway by default and can pair with
 any other gateway with a one-time code, or sign in to möbius Cloud.
 
 Cloud endpoints and sign-in providers come from `platform/Info.plist`'s `MobiusCloud`

@@ -37,9 +37,14 @@ SOURCE = """Source-aware transcript 界 é
 READER-END
 """
 
-COMMANDS = ("pwd", r"printf 'row-%080d\n' 1 2 3 4")
-FOLDED = "▸ 2 tool calls · "
-OPEN = "▾ 2 tool calls · "
+REASONING = "**Inspecting workspace**\n\nChecking pwd and printing wide output rows."
+REASONING_SUMMARY = "▸ ⢸ Inspecting workspace…"
+SCRIPTS = (
+    "print('ok')",
+    "for i in range(1, 5): print(f'row-{i:080d}')",
+)
+FOLDED = "▸ 1 thought · 2 tool calls · "
+OPEN = "▾ 1 thought · 2 tool calls · "
 FOLLOWUP = "Stream again"
 
 
@@ -54,11 +59,15 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         if not self.server.used_tool and body.get("tools"):
             self.server.used_tool = True
-            chunks = [{"tool_calls": [
-                {"index": i, "id": f"reader00{i}", "function": {
-                    "name": "bash", "arguments": json.dumps({"command": command})}}
-                for i, command in enumerate(COMMANDS)
-            ]}]
+            chunks = [
+                {"content": [{"type": "thinking", "thinking": [
+                    {"type": "text", "text": REASONING}], "closed": True}]},
+                {"tool_calls": [
+                    {"index": i, "id": f"reader00{i}", "function": {
+                        "name": "execute_code", "arguments": json.dumps({"code": script})}}
+                    for i, script in enumerate(SCRIPTS)
+                ]},
+            ]
         else:
             text = SOURCE
             if FOLLOWUP in json.dumps(body.get("messages", [])):
@@ -73,8 +82,9 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-def click(ui, screen, label):
-    row, line = next((i, s) for i, s in enumerate(screen.splitlines(), 1) if label in s)
+def click(ui, screen, label, occurrence=0):
+    matches = [(i, s) for i, s in enumerate(screen.splitlines(), 1) if label in s]
+    row, line = matches[occurrence]
     column = line.index(label) + 1
     ui.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
 
@@ -88,21 +98,32 @@ def assert_tool_rows(screen, header, calls):
     assert [line.strip() for line in lines[start + 1:end] if line.strip()] == calls
 
 
-def exercise_tool_group(ui):
-    calls = [f"▸ Bash · {command}" for command in COMMANDS]
+def exercise_tool_group(ui, raw):
+    calls = [REASONING_SUMMARY, "▸ Python", "▸ Python"]
     folded = ui.wait(FOLDED)
+    assert "Checking pwd and printing wide output rows." not in folded
     assert_tool_rows(folded, FOLDED, [])
     click(ui, folded, FOLDED)
-    opened = ui.wait(calls[1])
+    opened = ui.wait(REASONING_SUMMARY)
     assert_tool_rows(opened, OPEN, calls)
-    click(ui, opened, calls[1])
+    click(ui, opened, REASONING_SUMMARY)
+    thought = ui.wait("Checking pwd and printing wide output rows.")
+    assert thought.count("▸ Python") == 2, "Opening thought expanded sibling tool calls"
+    assert "Hide details" in thought
+    ui.key("C-y")
+    ui.wait("Copy requested from terminal")
+    wait_copied(raw, REASONING)
+    click(ui, thought, "Hide details")
+    opened = ui.wait(REASONING_SUMMARY)
+    assert_tool_rows(opened, OPEN, calls)
+    click(ui, opened, "▸ Python", occurrence=1)
     details = ui.wait("Hide details")
-    assert calls[0] in details, "Opening the second call expanded its sibling"
+    assert calls[0] in details and details.count("▸ Python") == 1, "Opening the second call expanded its siblings"
     assert [s.strip() for s in details.splitlines() if s.strip().startswith("row-")] == [
         f"row-{i:080d}" for i in range(1, 5)
     ], "Expanded call did not display its full output"
     click(ui, details, "Hide details")
-    opened = ui.wait(calls[1])
+    opened = ui.wait(REASONING_SUMMARY)
     assert_tool_rows(opened, OPEN, calls)
     click(ui, opened, OPEN)
     assert_tool_rows(ui.wait(FOLDED), FOLDED, [])
@@ -171,7 +192,7 @@ def main(root, binaries):
             column = line.index("界") + 1
             ui.type(f"\x1b[<0;{column};{row}M\x1b[<32;{column + 3};{row}M\x1b[<0;{column + 3};{row}m")
             wait_copied(raw, "界 é")
-            exercise_tool_group(ui)
+            exercise_tool_group(ui, raw)
             ui.command("resize-window", "-t", "ui", "-x", "52", "-y", "35")
             ui.wait("READER-END")
             ui.key("M-Enter")

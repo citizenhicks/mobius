@@ -43,6 +43,9 @@ use self::runtime::Shared;
 
 mod runtime;
 mod tools;
+mod worktree;
+
+pub use worktree::cleanup_worktrees;
 
 #[cfg(test)]
 use self::tools::supervise;
@@ -78,6 +81,7 @@ mod text {
         pub(super) manifest_label: String,
         pub(super) manifest_symbol: crate::protocol::FrontendSymbol,
         pub(super) prompt_child: String,
+        pub(super) prompt_child_worktree: String,
         pub(super) prompt_root: String,
         pub(super) render_open: String,
         pub(super) render_open_empty: String,
@@ -258,7 +262,7 @@ impl AgentScope {
         Ok(Self {
             files,
             checkpoints: Arc::clone(&runtime.checkpoints),
-            children: ChildAgents::clone(&runtime.children), // rules-allow: the scope outlives the borrowed runtime
+            children: runtime.children.share(),
             session_id: runtime.session_id.share(),
             root_session_id: identity.root_session_id,
             agent_path: identity.agent_path,
@@ -275,7 +279,7 @@ impl AgentScope {
         reasoning_effort: Option<String>,
         turns: ForkTurns,
         parent_turn_id: Arc<str>,
-    ) -> Result<Agent> {
+    ) -> Result<(Agent, Option<worktree::WorktreeRecord>)> {
         let parent = self
             .checkpoints
             .load(&self.session_id)
@@ -299,28 +303,64 @@ impl AgentScope {
         }
         .metadata(parent.metadata)?;
         metadata.insert(SPAWN_CONTEXT_KEY.into(), Value::String(turns.label()));
-        checkpoint.metadata = metadata;
-        crate::backend::session_files::grant_context(
-            self.files.as_deref(),
-            &self.session_id,
-            session_id,
-            &checkpoint.context,
-        )
-        .await?;
-        let session_id = checkpoint.session_id.share();
-        let metadata = checkpoint.metadata.clone(); // rules-allow: the forked checkpoint and the child agent each own the metadata
-        self.checkpoints
-            .fork(&self.session_id, parent_sequence, checkpoint)
-            .await?;
-        self.children
-            .create(
+        metadata.remove(worktree::WORKTREE_KEY);
+        let created_worktree = match self.children.workspace_root() {
+            Some(parent_workspace) => {
+                worktree::create_worktree(
+                    parent_workspace.to_path_buf(),
+                    session_id.share(),
+                    agent_label(agent_path).to_owned(),
+                )
+                .await?
+            }
+            None => None,
+        };
+        let started: Result<Agent> = async {
+            if let Some(record) = &created_worktree {
+                record.write_into(&mut metadata)?;
+            }
+            checkpoint.metadata = metadata;
+            crate::backend::session_files::grant_context(
+                self.files.as_deref(),
+                &self.session_id,
                 session_id,
-                metadata,
-                self.child_role(parent_turn_id),
-                model,
-                reasoning_effort.as_deref(),
+                &checkpoint.context,
             )
-            .await
+            .await?;
+            let session_id = checkpoint.session_id.share();
+            let metadata = checkpoint.metadata.clone(); // rules-allow: the forked checkpoint and the child agent each own the metadata
+            self.checkpoints
+                .fork(&self.session_id, parent_sequence, checkpoint)
+                .await?;
+            let workspace = created_worktree.as_ref().map(|record| {
+                (
+                    record.path.as_path(),
+                    std::slice::from_ref(&record.git_common_dir),
+                )
+            });
+            self.children
+                .create_in(
+                    session_id,
+                    metadata,
+                    self.child_role(parent_turn_id),
+                    model,
+                    reasoning_effort.as_deref(),
+                    workspace,
+                )
+                .await
+        }
+        .await;
+        match started {
+            Ok(agent) => Ok((agent, created_worktree)),
+            Err(error) => {
+                if let Some(record) = created_worktree
+                    && let Err(cleanup) = worktree::remove_worktree(record).await
+                {
+                    tracing::warn!(%cleanup, "failed to remove subagent worktree after fork failure");
+                }
+                Err(error)
+            }
+        }
     }
 
     async fn resume(
@@ -334,19 +374,28 @@ impl AgentScope {
         let checkpoint = self.checkpoints.load(session_id).await?.ok_or_else(|| {
             Error::Checkpoint(format!("checkpoint for `{agent_path}` is missing"))
         })?;
+        let worktree = worktree::WorktreeRecord::read(&checkpoint.metadata)?
+            .filter(|record| record.path.is_dir() && record.git_common_dir.is_dir());
         let metadata = IdentityRecord {
             root_session_id: &self.root_session_id,
             agent_path,
             depth,
         }
         .metadata(checkpoint.metadata)?;
+        let workspace = worktree.as_ref().map(|record| {
+            (
+                record.path.as_path(),
+                std::slice::from_ref(&record.git_common_dir),
+            )
+        });
         self.children
-            .create(
+            .create_in(
                 checkpoint.session_id,
                 metadata,
                 self.child_role(parent_turn_id),
                 model,
                 None,
+                workspace,
             )
             .await
     }
@@ -409,15 +458,26 @@ impl Subagents {
         self
     }
 
-    fn section(identity: &AgentIdentity) -> PromptSection {
+    fn section(
+        identity: &AgentIdentity,
+        worktree: Option<&worktree::WorktreeRecord>,
+    ) -> PromptSection {
         if identity.depth == 0 {
             PromptSection::new(text::DEFINITION.prompt_root.as_str())
         } else {
-            PromptSection::new(
-                text::DEFINITION
-                    .prompt_child
-                    .replace("{path}", &identity.agent_path),
-            )
+            let mut prompt = text::DEFINITION
+                .prompt_child
+                .replace("{path}", &identity.agent_path);
+            if let Some(worktree) = worktree {
+                prompt.push('\n');
+                prompt.push_str(
+                    &text::DEFINITION
+                        .prompt_child_worktree
+                        .replace("{path}", &worktree.path.display().to_string())
+                        .replace("{branch}", &worktree.branch),
+                );
+            }
+            PromptSection::new(prompt)
         }
     }
 
@@ -555,7 +615,8 @@ impl Middleware for Subagents {
 
     fn prompt_section(&self, runtime: &RuntimeContext) -> Result<Option<PromptSection>> {
         let identity = AgentIdentity::read(&runtime.session_id, &runtime.metadata)?;
-        Ok(Some(Self::section(&identity)))
+        let worktree = worktree::WorktreeRecord::read(&runtime.metadata)?;
+        Ok(Some(Self::section(&identity, worktree.as_ref())))
     }
 
     fn frontend(&self, _session_id: &str) -> FrontendContribution {

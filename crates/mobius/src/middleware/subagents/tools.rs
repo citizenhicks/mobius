@@ -95,8 +95,9 @@ impl Tool for SpawnAgent {
                         },
                     )
                     .await?;
+                let mut created_worktree = None;
                 let started = async {
-                    let agent = scope
+                    let (agent, worktree) = scope
                         .fork(
                             &session_id,
                             &path,
@@ -106,23 +107,46 @@ impl Tool for SpawnAgent {
                             context.turn_id,
                         )
                         .await?;
+                    let worktree_info = worktree.as_ref().map(|record| {
+                        (
+                            Arc::<str>::from(record.path.display().to_string()),
+                            Arc::clone(&record.branch),
+                        )
+                    });
+                    created_worktree = worktree;
                     let model = Arc::from(agent.model_route());
                     let (sender, events) = agent.into_parts();
                     let started = StartedAgent {
                         sender,
                         events: Some(events),
                         model: Some(model),
+                        worktree: worktree_info,
                     };
                     start_agent(&collaboration, &path, started, &mut lifetime, submission).await
                 }
                 .await;
                 if let Err(error) = started {
+                    if let Some(record) = created_worktree
+                        && let Err(cleanup) = super::worktree::remove_worktree(record).await
+                    {
+                        tracing::warn!(%cleanup, "failed to remove subagent worktree after spawn failure");
+                    }
                     return Err(cleanup_error(
                         error,
                         shared.remove(&scope.root_session_id, &path).await,
                     ));
                 }
-                Ok(serde_json::json!({"task_name": path}).to_string())
+                let mut result = serde_json::json!({"task_name": path});
+                if let Some(record) = created_worktree
+                    && let Some(object) = result.as_object_mut()
+                {
+                    object.insert(
+                        "worktree_path".into(),
+                        Value::String(record.path.display().to_string()),
+                    );
+                    object.insert("branch".into(), Value::String(record.branch.to_string()));
+                }
+                Ok(result.to_string())
             })
             .await
             .map(Into::into)
@@ -185,6 +209,7 @@ impl Tool for SendMessage {
                             sender,
                             events: None,
                             model: None,
+                            worktree: None,
                         },
                         WakeTarget::Resume {
                             session_id,
@@ -200,6 +225,7 @@ impl Tool for SendMessage {
                                 sender,
                                 events: Some(events),
                                 model: Some(model),
+                                worktree: None,
                             }
                         }
                     };
@@ -465,6 +491,8 @@ struct StartedAgent {
     events: Option<AgentEvents>,
     /// The resolved model route of an agent this call started.
     model: Option<Arc<str>>,
+    /// The child worktree path and branch, when isolated in Git.
+    worktree: Option<(Arc<str>, Arc<str>)>,
 }
 
 /// Attaches `agent` under `path`, monitors a newly started agent's events, and admits
@@ -481,6 +509,7 @@ async fn start_agent(
         sender,
         events,
         model,
+        worktree,
     } = agent;
     if let Err(error) = collaboration
         .shared
@@ -489,6 +518,7 @@ async fn start_agent(
             path,
             sender.clone(), // rules-allow: the root keeps the sender while this task admits the message
             model,
+            worktree,
         )
         .await
     {

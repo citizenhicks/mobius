@@ -52,11 +52,7 @@ pub(crate) fn morph_icon(
 ) -> MorphIcon {
     MorphIcon {
         id: id.into(),
-        glyph: Glyph {
-            name,
-            size,
-            color: super::glyph_ink(name, color),
-        },
+        glyph: Glyph { name, size, color },
     }
 }
 

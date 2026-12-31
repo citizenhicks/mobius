@@ -137,7 +137,7 @@ the gateway remains running.
 
 ### Encrypted channel
 
-Every WebSocket connection requires the `mobius-wire-4-pq` subprotocol and TLS 1.3
+Every WebSocket connection requires the `mobius-wire-5-pq` subprotocol and TLS 1.3
 with standalone ML-KEM-768 key exchange and AES-256-GCM inside the WebSocket. Pairing codes and device tokens contain
 the SHA-256 pin of the ML-DSA-65 signing public key (DER SubjectPublicKeyInfo,
 `m2.<pin>.<secret>`); the client and gateway exchange role-specific HMAC-SHA-256 proofs bound to the TLS exporter. A fresh device token is issued inside the mutually authenticated channel on pairing. Stored token digests are authentication secrets and require the same protection as tokens. Pairing, commands, files, events,
@@ -158,7 +158,7 @@ failure aborting setup. möbius stores the token in an owner-only file outside
 tunnel. Its standalone archive, the CLI archive that includes it, and the macOS
 app that embeds it all ship the same [pinned helper](scripts/bundle-cloudflared.sh).
 Source and `cargo install` builds require `cloudflared` beside the gateway
-executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:wire-4` setup code containing
+executable or on `PATH` to open a tunnel. The gateway also prints a copyable `mobius-pair:wire-5` setup code containing
 only the public endpoint and short-lived möbius pairing code. It prefills the
 Apple pairing form for confirmation and never contains the Cloudflare token.
 
@@ -251,7 +251,7 @@ per-workspace plugin data under `.mobius/extensions` is retained.
 ## Register a provider from automation
 
 Automation may register an API-key provider by its ID (`openai_socket`, `anthropic`,
-`deepseek`, `kimi`, `mistral`, `openrouter`, `a2agent`, `aimlapi`, `litellm`, `tinker`, `trustedrouter`, `martllm`, or `responses`) with a direct
+`deepseek`, `kimi`, `mistral`, `openrouter`, `a2agent`, `aimlapi`, `litellm`, `tinker`, `trustedrouter`, `martllm`, `aiapi_network`, or `responses`) with a direct
 credential read from bounded standard input, keeping the key out of arguments and
 URLs. For example, OpenRouter:
 
@@ -313,7 +313,7 @@ CLI autostart and the dashboard use this same version check.
 
 ## Release contracts
 
-This gateway uses wire-4 and storage-4. Back up storage-3 installations and convert their stopped stores before upgrading. Moving from storage-2 requires fresh state and pairing each device again. See the [wire and storage playbook](CONTRACTS.md) for the cutover, rollback and client recovery rules.
+This gateway uses wire-5 and storage-4. Back up storage-3 installations and convert their stopped stores before upgrading. Moving from storage-2 requires fresh state and pairing each device again. See the [wire and storage playbook](CONTRACTS.md) for the cutover, rollback and client recovery rules.
 
 ## Recover access
 

@@ -1,6 +1,7 @@
 //! Document-owned scrolling and selection. Screen wrapping is presentation, never source text.
 //! Selection pins the displayed revision, while the gateway continues updating canonical history.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -30,6 +31,10 @@ const fn is_tool(role: Option<FrontendBlockRole>) -> bool {
         role,
         Some(FrontendBlockRole::Tool | FrontendBlockRole::WebSearch)
     )
+}
+
+const fn is_foldable(role: Option<FrontendBlockRole>, tone: TranscriptTone) -> bool {
+    is_tool(role) || matches!(tone, TranscriptTone::Reasoning)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +198,7 @@ impl Cell {
         streams: &mut HashMap<u64, StreamLayout>,
     ) -> Self {
         let tool = is_tool(entry.role);
+        let foldable = is_foldable(entry.role, entry.tone);
         let timestamp = entry_inline_timestamp(entry);
         let base = current().style(match entry.tone {
             TranscriptTone::Reasoning => Role::Reasoning,
@@ -207,7 +213,9 @@ impl Cell {
             &entry.text
         };
         let wrap_width = CellColumns::new(entry.tone, width).body;
+        let body_ready = !foldable || expanded;
         let streamable = !tool
+            && body_ready
             && matches!(
                 entry.tone,
                 TranscriptTone::Assistant | TranscriptTone::Reasoning
@@ -216,7 +224,6 @@ impl Cell {
             && entry.title.is_none()
             && entry.detail.is_none()
             && !source.is_empty();
-        let body_ready = !tool || expanded;
         let (text, links, mut rows) = if streamable {
             build_streaming_markdown(
                 entry,
@@ -261,6 +268,18 @@ impl Cell {
         self.clock
     }
 
+    const fn is_reasoning(&self) -> bool {
+        matches!(self.tone, TranscriptTone::Reasoning)
+    }
+
+    const fn is_foldable(&self) -> bool {
+        self.tool || self.is_reasoning()
+    }
+
+    const fn is_groupable(&self) -> bool {
+        (self.tool && !self.clock) || self.is_reasoning()
+    }
+
     fn tool_label(&self) -> &str {
         self.title
             .as_deref()
@@ -269,7 +288,21 @@ impl Cell {
             .unwrap_or("Tool call")
     }
 
-    fn call_heading(&self) -> Arc<Row> {
+    fn activity_label(&self, live: bool) -> Cow<'_, str> {
+        if self.tool {
+            return Cow::Borrowed(self.tool_label());
+        }
+        if live
+            && let Some(latest) = mobius::protocol::latest_reasoning_summary(&self.source, |line| {
+                Some(line.replace("**", "").into())
+            })
+        {
+            return Cow::Owned(latest);
+        }
+        Cow::Owned(first_reasoning_line(&self.source))
+    }
+
+    fn call_heading(&self, width: u16) -> Arc<Row> {
         let theme = current();
         if self.is_clock() {
             let marker_role = if self.pending {
@@ -282,6 +315,26 @@ impl Cell {
                 Span::styled(self.tool_label().to_owned(), theme.style(Role::Muted)),
             ];
             return disclosure_row(Disclosure::Entry(self.id), Line::from(spans));
+        }
+        if self.is_reasoning() {
+            let summary = first_reasoning_line(&self.source);
+            let label = if summary.is_empty() {
+                "Thinking"
+            } else {
+                &summary
+            };
+            let text = crate::frontend::terminal::truncate_width(
+                label,
+                usize::from(width).saturating_sub(4),
+            );
+            return disclosure_row(
+                Disclosure::Entry(self.id),
+                Line::from(vec![
+                    Span::styled("▸ ", theme.style(Role::AccentStrong)),
+                    Span::styled(motion::HALF_MOON, theme.style(Role::ThinkingSand)),
+                    Span::styled(text, theme.style(Role::Reasoning)),
+                ]),
+            );
         }
         let (status, status_role) = match self.tone {
             TranscriptTone::Error => (Some("failed · "), Role::Error),
@@ -309,11 +362,11 @@ impl Cell {
     }
 
     fn append_rows(&self, rows: &mut Vec<Arc<Row>>, area: Rect, expanded: bool) {
-        if self.tool && !expanded {
-            rows.push(self.call_heading());
+        if self.is_foldable() && !expanded {
+            rows.push(self.call_heading(area.width));
             return;
         }
-        if !rows.is_empty() && !self.tool {
+        if !rows.is_empty() && !self.is_foldable() {
             rows.push(Arc::new(blank()));
         }
         let padded = self.tone == TranscriptTone::User && area.height >= 3 && !self.rows.is_empty();
@@ -324,7 +377,7 @@ impl Cell {
         if padded {
             rows.push(padding_row(self.id, self.text.len()));
         }
-        if self.tool {
+        if self.is_foldable() {
             let theme = current();
             rows.push(disclosure_row(
                 Disclosure::Entry(self.id),
@@ -444,6 +497,7 @@ fn build_streaming_markdown(
             && prev.tone == entry.tone
             && prev.format == entry.format
             && !prev.tool
+            && prev.body_ready
             && prev.timestamp.is_none()
             && prev.title.is_none()
             && prev.detail.is_none()
@@ -980,7 +1034,7 @@ impl Reader {
                 .take(end.0 + 1)
                 .skip(start.0)
             {
-                if cell.tool && !self.expanded.contains(&cell.id) {
+                if cell.is_foldable() && !self.expanded.contains(&cell.id) {
                     continue;
                 }
                 let from = if index == start.0 { start.1 } else { 0 };
@@ -1012,8 +1066,14 @@ impl Reader {
     pub(super) fn toggle_latest(&mut self) {
         let target = self
             .focused
-            .filter(|&id| self.cell(id).is_some_and(|cell| cell.tool))
-            .or_else(|| self.cells.iter().rev().find(|c| c.tool).map(|c| c.id));
+            .filter(|&id| self.cell(id).is_some_and(|cell| cell.is_foldable()))
+            .or_else(|| {
+                self.cells
+                    .iter()
+                    .rev()
+                    .find(|c| c.is_foldable())
+                    .map(|c| c.id)
+            });
         if let Some(id) = target {
             self.clear_selection();
             toggle(&mut self.expanded, id);
@@ -1259,10 +1319,11 @@ impl Reader {
     pub(super) fn entry_row_count(&mut self, entry: &TranscriptEntry, width: u16) -> u16 {
         let cell = self.resolve_cell(entry, width.max(1));
         let expanded = self.expanded.contains(&entry.serial);
-        let rows = if cell.tool && !expanded {
+        let foldable = cell.is_foldable();
+        let rows = if foldable && !expanded {
             1
         } else {
-            cell.rows.len().saturating_add(usize::from(cell.tool))
+            cell.rows.len().saturating_add(usize::from(foldable))
         };
         u16::try_from(rows).unwrap_or(u16::MAX)
     }
@@ -1320,9 +1381,10 @@ impl Reader {
 
     fn build_rows(&mut self, tail: Vec<Line<'static>>) {
         self.rows.clear();
+        let last_id = self.cells.last().map(|cell| cell.id);
         for run in transcript_runs(&self.cells) {
             if let [first, ..] = run
-                && first.tool
+                && first.is_foldable()
             {
                 let open = if run.len() == 1 {
                     self.expanded.contains(&first.id)
@@ -1337,21 +1399,34 @@ impl Reader {
                     if !self.rows.is_empty() {
                         self.rows.push(Arc::new(blank()));
                     }
-                    self.rows.push(first.call_heading());
+                    self.rows.push(first.call_heading(self.area.width));
                     continue;
                 }
+                let active_thinking = run.last().is_some_and(|cell| {
+                    cell.is_reasoning() && cell.pending && last_id == Some(cell.id)
+                });
                 let latest = run
                     .iter()
                     .rev()
-                    .find(|cell| cell.pending)
+                    .find(|cell| cell.tool && cell.pending)
                     .or_else(|| run.last())
-                    .map_or("", |cell| cell.tool_label());
+                    .map_or_default(|cell| {
+                        cell.activity_label(
+                            cell.is_reasoning() && cell.pending && last_id == Some(cell.id),
+                        )
+                    });
                 let disclosure = if run.len() == 1 {
                     Disclosure::Entry(first.id)
                 } else {
                     Disclosure::Group(first.id)
                 };
-                self.rows.push(group_heading(run, disclosure, latest, open));
+                self.rows.push(group_heading(
+                    run,
+                    disclosure,
+                    latest.as_ref(),
+                    open,
+                    active_thinking,
+                ));
                 if !open {
                     continue;
                 }
@@ -1510,7 +1585,7 @@ pub(super) fn render_entry_for_scrollback(
     let mut raw_rows = Vec::new();
     cell.append_rows(&mut raw_rows, Rect::new(0, 0, width, 1), false);
     let tone = cell.tone;
-    let tool = cell.tool;
+    let foldable = cell.is_foldable();
     let first_marker = cell.marker(false);
     // Drop `cell` before unwrapping `raw_rows` so each `Arc<Row>` has a unique owner and its
     // `Line<'static>` spans move directly into the scrollback buffer without re-allocating.
@@ -1518,7 +1593,7 @@ pub(super) fn render_entry_for_scrollback(
 
     let columns = CellColumns::new(tone, width);
     let mut lines = Vec::with_capacity(raw_rows.len().saturating_add(usize::from(leading_blank)));
-    if leading_blank && !tool {
+    if leading_blank && !foldable {
         lines.push(Line::default());
     }
     let mut marker = Some(first_marker);
@@ -1576,7 +1651,23 @@ fn append_cell_rows(rows: &mut Vec<Arc<Row>>, cell: &Cell, width: u16) {
 }
 
 fn transcript_runs(cells: &[Arc<Cell>]) -> impl Iterator<Item = &[Arc<Cell>]> {
-    cells.chunk_by(|a, b| a.tool && b.tool && !a.is_clock() && !b.is_clock())
+    cells.chunk_by(|a, b| a.is_groupable() && b.is_groupable())
+}
+
+fn first_reasoning_line(text: &str) -> String {
+    let mut visible = text.lines().filter_map(|line| {
+        let line = line.trim();
+        (!line.is_empty() && !line.starts_with("<!--")).then(|| line.trim_start_matches('#').trim())
+    });
+    let Some(first) = visible.next() else {
+        return String::new();
+    };
+    let plain = first.replace("**", "");
+    let mut summary: String = plain.chars().take(160).collect();
+    if (plain.chars().count() > 160 || visible.next().is_some()) && !summary.ends_with('…') {
+        summary.push('…');
+    }
+    summary
 }
 
 fn disclosure_row(disclosure: Disclosure, line: Line<'static>) -> Arc<Row> {
@@ -1597,22 +1688,36 @@ fn padding_row(entry: u64, offset: usize) -> Arc<Row> {
     })
 }
 
-fn group_heading(run: &[Arc<Cell>], disclosure: Disclosure, latest: &str, open: bool) -> Arc<Row> {
+fn group_heading(
+    run: &[Arc<Cell>],
+    disclosure: Disclosure,
+    latest: &str,
+    open: bool,
+    thinking: bool,
+) -> Arc<Row> {
     let theme = current();
-    let (failures, warnings, pending) =
-        run.iter()
-            .fold((0_usize, 0_usize, 0_usize), |(err, warn, active), cell| {
-                (
-                    err + usize::from(cell.tone == TranscriptTone::Error),
-                    warn + usize::from(cell.tone == TranscriptTone::Warning),
-                    active + usize::from(cell.pending),
-                )
-            });
+    let (thoughts, tools, failures, warnings, pending_tools) = run.iter().fold(
+        (0_usize, 0_usize, 0_usize, 0_usize, 0_usize),
+        |(thoughts, tools, err, warn, active), cell| {
+            (
+                thoughts + usize::from(cell.is_reasoning()),
+                tools + usize::from(cell.tool),
+                err + usize::from(cell.tool && cell.tone == TranscriptTone::Error),
+                warn + usize::from(cell.tool && cell.tone == TranscriptTone::Warning),
+                active + usize::from(cell.tool && cell.pending),
+            )
+        },
+    );
     let arrow = if open { "▾ " } else { "▸ " };
-    let count_label = if run.len() == 1 {
-        "1 tool call".to_owned()
-    } else {
-        format!("{} tool calls", run.len())
+    let count = |n, one, many| format!("{n} {}", if n == 1 { one } else { many });
+    let count_label = match (thoughts, tools) {
+        (0, n) => count(n, "tool call", "tool calls"),
+        (n, 0) => count(n, "thought", "thoughts"),
+        (m, n) => format!(
+            "{} · {}",
+            count(m, "thought", "thoughts"),
+            count(n, "tool call", "tool calls"),
+        ),
     };
     let mut spans = vec![
         Span::styled(arrow, theme.style(Role::AccentStrong)),
@@ -1625,22 +1730,25 @@ fn group_heading(run: &[Arc<Cell>], disclosure: Disclosure, latest: &str, open: 
         ));
     }
     if warnings > 0 {
-        let word = if warnings == 1 { "warning" } else { "warnings" };
         spans.push(Span::styled(
-            format!(" · {warnings} {word}"),
+            format!(" · {}", count(warnings, "warning", "warnings")),
             theme.style(Role::Warning),
         ));
     }
-    if pending > 0 {
+    if pending_tools > 0 {
         spans.push(Span::styled(
-            format!(" · {pending} running"),
+            format!(" · {pending_tools} running"),
             theme.style(Role::Warm),
         ));
+    } else if thinking {
+        spans.push(Span::styled(" · thinking", theme.style(Role::ThinkingSand)));
     }
-    spans.push(Span::styled(
-        format!(" · {latest}"),
-        theme.style(Role::Neutral),
-    ));
+    if !latest.is_empty() {
+        spans.push(Span::styled(
+            format!(" · {latest}"),
+            theme.style(Role::Neutral),
+        ));
+    }
     disclosure_row(disclosure, Line::from(spans))
 }
 

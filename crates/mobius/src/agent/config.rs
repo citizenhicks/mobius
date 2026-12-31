@@ -2,6 +2,7 @@
 
 use crate::SessionId;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Weak;
 
@@ -122,6 +123,20 @@ impl AgentConfig {
     /// Returns an error if validation or an operation required by this function fails.
     pub fn isolated_execution(mut self) -> Result<Self> {
         self.sandbox = Arc::new(self.sandbox.isolated_execution()?);
+        Ok(self)
+    }
+
+    /// Gives a child agent its own sandbox rooted at `root` with optional additional
+    /// writable directories.
+    /// # Errors
+    ///
+    /// Returns an error if validation or an operation required by this function fails.
+    pub fn isolated_execution_in(
+        mut self,
+        root: &Path,
+        extra_writable: &[PathBuf],
+    ) -> Result<Self> {
+        self.sandbox = Arc::new(self.sandbox.isolated_execution_in(root, extra_writable)?);
         Ok(self)
     }
 
@@ -290,18 +305,44 @@ impl AgentConfig {
 /// Children and their descendants share the root's configuration; once the root
 /// runtime stops, every handle refuses to create more agents.
 #[derive(Clone, Default)]
-pub struct ChildAgents(pub(super) Weak<AgentConfig>);
+pub struct ChildAgents {
+    pub(super) root: Weak<AgentConfig>,
+    pub(super) workspace: Option<Arc<Path>>,
+}
 
 impl std::fmt::Debug for ChildAgents {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ChildAgents")
-            .field("live", &(self.0.strong_count() > 0))
+            .field("live", &(self.root.strong_count() > 0))
+            .field("workspace", &self.workspace)
             .finish_non_exhaustive()
     }
 }
 
 impl ChildAgents {
+    pub(super) fn new(root: Weak<AgentConfig>, workspace: Option<&Path>) -> Self {
+        Self {
+            root,
+            workspace: workspace.map(Arc::from),
+        }
+    }
+
+    /// Shares this handle without duplicating the underlying root configuration.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            root: Weak::clone(&self.root),
+            workspace: self.workspace.as_ref().map(Arc::clone),
+        }
+    }
+
+    /// Returns the spawning agent's workspace root directory, when backed by a local filesystem.
+    #[must_use]
+    pub fn workspace_root(&self) -> Option<&Path> {
+        self.workspace.as_deref()
+    }
+
     /// Creates and starts one child agent with isolated execution.
     /// # Errors
     ///
@@ -314,18 +355,40 @@ impl ChildAgents {
         model: &str,
         reasoning_effort: Option<&str>,
     ) -> Result<Agent> {
+        self.create_in(session_id, metadata, role, model, reasoning_effort, None)
+            .await
+    }
+
+    /// Creates and starts one child agent, optionally rooted in an isolated workspace
+    /// directory with additional writable directories (such as a shared `.git` directory).
+    /// # Errors
+    ///
+    /// Returns an error if the root agent stopped or the child cannot start.
+    pub async fn create_in(
+        &self,
+        session_id: SessionId,
+        metadata: BTreeMap<String, Value>,
+        role: AgentRole,
+        model: &str,
+        reasoning_effort: Option<&str>,
+        workspace: Option<(&Path, &[PathBuf])>,
+    ) -> Result<Agent> {
         let root = self
-            .0
+            .root
             .upgrade()
             .ok_or_else(|| Error::Stopped("parent agent stopped".into()))?;
-        let mut config = root
-            .child_configuration()
-            .isolated_execution()?
+        let base = root.child_configuration();
+        let isolated = match workspace {
+            Some((dir, extra_writable)) => base.isolated_execution_in(dir, extra_writable)?,
+            None => base.isolated_execution()?,
+        };
+        let mut config = isolated
             .session_id(session_id)
             .metadata(metadata)
             .role(role)
             .model_route(model, reasoning_effort)?;
-        config.children = Some(Self(Arc::downgrade(&root)));
+        let child_workspace = config.sandbox.workspace_root();
+        config.children = Some(Self::new(Arc::downgrade(&root), child_workspace));
         drop(root);
         create_agent(config).await
     }

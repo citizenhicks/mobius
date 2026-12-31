@@ -1,0 +1,40 @@
+# Provider-owned model catalog, checked 2026-12-30 against each model's page under
+# https://aiapi.network/models: every entry lists tool calling, text and image input.
+# Any other model ID can be typed in setup.
+# No reasoning presets: effort parameters differ between upstream vendors.
+default_model = "deepseek-v4.1-flash"
+
+[[models]]
+id = "deepseek-v4.1-flash"
+label = "DeepSeek V4.1 Flash"
+description = "DeepSeek's fast agentic model"
+context_window = 1048576
+tool_discovery = "rebuild"
+
+[[models]]
+id = "glm-5.3-flash"
+label = "GLM 5.3 Flash"
+description = "Z.ai's fast multimodal model"
+context_window = 1048576
+tool_discovery = "rebuild"
+
+[[models]]
+id = "gemini-3.8-flash"
+label = "Gemini 3.8 Flash"
+description = "Google's fast multimodal coding model"
+context_window = 1048576
+tool_discovery = "rebuild"
+
+[[models]]
+id = "gpt-6.2-sol"
+label = "GPT-6.2 Sol"
+description = "OpenAI's general coding and agentic model"
+context_window = 1050000
+tool_discovery = "rebuild"
+
+[[models]]
+id = "claude-sonnet-5.6"
+label = "Claude Sonnet 5.6"
+description = "Anthropic's balanced coding model"
+context_window = 1000000
+tool_discovery = "rebuild"

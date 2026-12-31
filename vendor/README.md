@@ -1,22 +1,22 @@
 # Vendored UI dependencies
 
-GPUI Kit 1.0.0 uses its optional `gpui-fast` backend with default features disabled.
-Fast 0.1.23's platform crate resolves `gpui-fast-ios` directly against `gpui-fast`, so the
+GPUI Kit 1.2.0 uses its optional `gpui-fast` backend with default features disabled.
+Fast 0.1.25's platform crate resolves `gpui-fast-ios` directly against `gpui-fast`, so the
 old `gpui-pre` shim is no longer needed. The app enables Fast’s test support directly.
 
 ## GPU-presented motion: proposed API exception
 
-Fast 0.1.23 can animate a single SVG on its shared clock with
+Fast 0.1.25 can animate a single SVG on its shared clock with
 `Svg::with_timed_transformation`. The app still needs retained motion around
 mixed child elements and a per-glyph reveal and highlight in the Metal shader.
 The loading spinner uses the published SVG animation API. Window presentation uses
 Fast’s frame pacer for both SVGs and custom motion. Only the custom sampler and
 its completion deadline are specific to the app’s motion.
 
-Fast 0.1.23 includes paint-time glyph transforms and tracks images across retained
+Fast 0.1.25 includes paint-time glyph transforms and tracks images across retained
 frames. The app still needs its presentation-time motion sampler and Metal bot-face shader.
 
-The two Fast crates are the published Apache-2.0 0.1.23 archives, with a manually
+The two Fast crates are the published Apache-2.0 0.1.25 archives, with a manually
 reviewed port of a2e2e1bd. New runtime state, algorithms and tests live under
 `src/fast/motion.rs`; upstream files contain qualified hooks, index fields, and
 individual exports. `gpui-fast-apple` reads `gpui`'s sources via `DEP_GPUI_ROOT`
@@ -89,7 +89,7 @@ GPU cost is unmeasured: measure on representative hardware before release.
 
 ## Image eviction
 
-Fast 0.1.23 tracks decoded images through weak references and keeps atlas tiles
+Fast 0.1.25 tracks decoded images through weak references and keeps atlas tiles
 alive while a retained frame still paints them. Mobius discards a thumbnail with
 upstream `App::remove_asset` and deletes its file off-thread. The atlas reclaims
 the inactive tile when the last image owner releases it. This replaces the

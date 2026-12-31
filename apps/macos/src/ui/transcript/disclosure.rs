@@ -157,19 +157,19 @@ impl Workspace {
         header: impl IntoElement,
         body: Option<AnyElement>,
         spacing: Pixels,
-        cx: &mut Context<Self>,
+        _: &mut Context<Self>,
     ) -> AnyElement {
-        self.disclosure_state(id, self.expanded.contains(id), header, body, spacing, cx)
+        self.disclosure_state(id, self.expanded.contains(id), false, header, body, spacing)
     }
 
     fn disclosure_state(
         &self,
         id: &str,
         expanded: bool,
+        streaming: bool,
         header: impl IntoElement,
         body: Option<AnyElement>,
         spacing: Pixels,
-        _: &mut Context<Self>,
     ) -> AnyElement {
         let body_id = format!("{id}:body");
         let body = body
@@ -182,6 +182,7 @@ impl Workspace {
                     .child(body);
                 motion::smooth(body_id, content)
                     .open(expanded)
+                    .streaming(streaming)
                     .grow_in(self.chat_ui.opened.contains(id))
                     .into_any_element()
             });
@@ -205,8 +206,11 @@ impl Workspace {
         scope: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = format!("{scope}:{}", row.id);
         let running = duration_ms.is_none();
+        if is_auto_compaction(transcript, row) {
+            return self.auto_compaction_row(scope, &row.id, running);
+        }
+        let id = format!("{scope}:{}", row.id);
         let expanded = self.work_expanded(&id, running);
         let caret = chevron(expanded, &self.palette).into_any_element();
         let label = work_title(started_at_ms, duration_ms);
@@ -217,7 +221,7 @@ impl Workspace {
             Some((glyph_name, line)) => (
                 *glyph_name,
                 Shimmer::new(SharedString::from(line.as_str()))
-                    .swaps("live")
+                    .swaps(SharedString::from(format!("{id}:live")))
                     .into_any_element(),
             ),
             None if running => (
@@ -287,13 +291,36 @@ impl Workspace {
                 )
             })
             .flatten();
+        let streaming_body = expanded && super::rows::streaming_row(transcript, row);
         div()
             .flex()
             .flex_col()
             .gap(space::S)
-            .child(self.disclosure_state(&id, expanded, header, body, space::S, cx))
+            .child(self.disclosure_state(&id, expanded, streaming_body, header, body, space::S))
             .children(files)
             .into_any_element()
+    }
+
+    fn auto_compaction_row(&self, scope: &str, row_id: &str, running: bool) -> AnyElement {
+        let (glyph_name, label) = if running {
+            ("hi.stickyNote02", "AI is dreaming…")
+        } else {
+            ("hi.collapse", "Session automatically compacted")
+        };
+        let text = if running {
+            Self::running_summary(label.into())
+        } else {
+            SharedString::from(label).into_any_element()
+        };
+        summary_row(
+            icon(glyph_name, &self.palette).size(glyph::INLINE),
+            text,
+            div().into_any_element(),
+            &self.palette,
+        )
+        .id(SharedString::from(format!("{scope}:{row_id}:compaction")))
+        .aria_label(label)
+        .into_any_element()
     }
 
     /// One item of a turn's work or an event group, as its own line.
@@ -344,7 +371,7 @@ impl Workspace {
         let label = live_line.unwrap_or_else(|| activity_summary(counts));
         let title_el = if is_live {
             Shimmer::new(SharedString::from(label.as_str()))
-                .swaps("live")
+                .swaps(SharedString::from(format!("{id}:live")))
                 .into_any_element()
         } else {
             SharedString::from(label.as_str()).into_any_element()
@@ -785,6 +812,29 @@ struct DisclosureTarget<'a> {
     running_work: bool,
 }
 
+fn is_auto_compaction(transcript: &TranscriptStore, row: &TranscriptRow) -> bool {
+    let mut saw_compaction = false;
+    for entry in transcript.row_items(row) {
+        let TranscriptItemContent::Block {
+            capability, block, ..
+        } = &entry.content
+        else {
+            return false;
+        };
+        if capability.as_ref() != "compaction"
+            || block.tone == FrontendTone::Error
+            || !matches!(
+                block.title.as_str(),
+                "Context compacting" | "Context compacted" | "write_handoff"
+            )
+        {
+            return false;
+        }
+        saw_compaction = true;
+    }
+    saw_compaction
+}
+
 fn work_title(started_at_ms: i64, duration_ms: Option<u64>) -> String {
     match duration_ms {
         Some(duration) => format!("Worked for {}", clock_duration(duration)),
@@ -815,8 +865,8 @@ pub(in crate::ui) fn activity_line(entry: &TranscriptEntry) -> Option<String> {
         TranscriptItemContent::Assistant { text, .. } => chat::reasoning_title(text),
         TranscriptItemContent::Block { block, .. } if !block.title.is_empty() => {
             Some(match entry.group_title() {
-                Some(about) => format!("{} · {about}", block.title),
-                None => block.title.clone(), // rules-allow: the activity line owns its text while the block keeps its title
+                Some(about) if about != block.title => format!("{} · {about}", block.title),
+                _ => block.title.clone(), // rules-allow: the activity line owns its text while the block keeps its title
             })
         }
         _ => None,

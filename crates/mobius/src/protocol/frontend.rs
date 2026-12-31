@@ -29,13 +29,14 @@ pub fn grouped_count(value: impl Into<i128>) -> String {
     digits
 }
 
-/// Finds the newest visible reasoning heading, bounded to 160 Unicode scalar values.
+/// Finds the first visible reasoning heading, bounded to 160 Unicode scalar values, so a
+/// live reasoning line stays anchored on its opening title until streaming finishes.
 /// Clients normalize inline emphasis according to how they render streamed Markdown.
 pub fn latest_reasoning_summary(
     text: &str,
     plain: impl Fn(&str) -> Option<std::borrow::Cow<'_, str>>,
 ) -> Option<String> {
-    text.lines().rev().find_map(|line| {
+    text.lines().find_map(|line| {
         let line = line.trim();
         if line.is_empty() || line.starts_with("<!--") {
             return None;
@@ -805,6 +806,7 @@ impl EventMsg {
             | Self::SessionConfigured(_)
             | Self::TurnStarted(_)
             | Self::TurnComplete(_)
+            | Self::HookEmitted(_)
             | Self::Message(_)
             | Self::AssistantMessage(_)
             | Self::AssistantContentDelta(_)

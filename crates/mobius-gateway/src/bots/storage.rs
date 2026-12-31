@@ -3,7 +3,7 @@ use mobius::backend::checkpoint::sqlite::SqliteFormat;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -173,6 +173,7 @@ pub(crate) struct BotStorage {
     pub(super) connection: Mutex<Connection>,
     pub(crate) samples: tokio::sync::broadcast::Sender<Arc<crate::wire::WatchSample>>,
     catalog_generation: AtomicU64,
+    bot_swarm: AtomicBool,
     telemetry_notify: OnceLock<(Weak<tokio::sync::Notify>, Weak<crate::host::WorkActivity>)>,
 }
 
@@ -206,10 +207,19 @@ impl BotStorage {
                 connection: Mutex::new(connection),
                 samples: tokio::sync::broadcast::Sender::new(64),
                 catalog_generation: AtomicU64::new(0),
+                bot_swarm: AtomicBool::new(false),
                 telemetry_notify: OnceLock::new(),
             },
             persisted,
         ))
+    }
+
+    pub(crate) fn set_bot_swarm(&self, enabled: bool) {
+        self.bot_swarm.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn bot_swarm(&self) -> bool {
+        self.bot_swarm.load(Ordering::Relaxed)
     }
 
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
@@ -311,7 +321,9 @@ impl BotStorage {
                 }
             }
             save_catalog_row(transaction, state_json)?;
-            if let Some(event) = event {super::events::record_event(transaction,event,None)?;}
+            if let Some(event) = event {
+                super::events::record_event(transaction, event, None, self.bot_swarm())?;
+            }
             Ok(())
         })?;
         self.bump_catalog_generation();
@@ -356,7 +368,7 @@ impl BotStorage {
             if cause.is_some() {
                 super::events::accept_action(transaction, Some(command_id))?;
             }
-            super::events::record_run(transaction, run)
+            super::events::record_run(transaction, run, self.bot_swarm())
         })
     }
 
@@ -492,7 +504,7 @@ impl BotStorage {
                 "UPDATE routine_runs SET finished_at = ?1, status = ?2, message = ?3, failure = ?4 WHERE id = ?5 AND status = 'running'",
                 params![finished_at, status_text(status), run.message, failure.map(failure_text), id],
             )?;
-            super::events::record_run(transaction, &run)?;
+            super::events::record_run(transaction, &run, self.bot_swarm())?;
             Ok(run)
         })
     }

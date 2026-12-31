@@ -292,6 +292,7 @@ impl HostState {
         Ok(SessionReadyPayload {
             active_turn_ids: runtime
                 .active_turn
+                .filter(|active| self.idle_turn.as_ref() != Some(&active.turn_id))
                 .map(|active| active.turn_id)
                 .into_iter()
                 .collect(),

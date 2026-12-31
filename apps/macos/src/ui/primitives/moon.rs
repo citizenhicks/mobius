@@ -21,12 +21,15 @@ const ENDS: [u32; 16] = [
 /// One loop: the terminator crosses the disc and comes back.
 const FRAMES: u32 = 34;
 const FRAMES_PER_SECOND: f64 = 8.;
-/// Sand, as the atlas's straight BGRA.
-const SAND: [u8; 4] = [0x74, 0xb8, 0xd6, 0xff];
+/// The mark's colour for the active appearance, as the atlas's straight BGRA.
+const fn moon_bgra(dark: bool) -> [u8; 4] {
+    let [_, r, g, b] = super::thinking_rgb(dark).to_be_bytes();
+    [b, g, r, 0xff]
+}
 
 thread_local! {
-    /// The phase strip by its side in device pixels; one small texture per display scale.
-    static STRIPS: RefCell<HashMap<u32, Arc<RenderImage>>> = RefCell::default();
+    /// The phase strip by its side in device pixels and appearance; one small texture per scale.
+    static STRIPS: RefCell<HashMap<(u32, bool), Arc<RenderImage>>> = RefCell::default();
 }
 
 /// Whether cell (`column`, `row`) is lit in `frame`. The edge of the light carries the mark's
@@ -45,21 +48,22 @@ fn lit(column: u32, row: u32, end: u32, frame: u32) -> bool {
 }
 
 /// Every phase side by side, `side` device pixels square each.
-fn strip(side: u32) -> Option<Arc<RenderImage>> {
-    if let Some(cached) = STRIPS.with(|strips| strips.borrow().get(&side).map(Arc::clone)) {
+fn strip(side: u32, dark: bool) -> Option<Arc<RenderImage>> {
+    if let Some(cached) = STRIPS.with(|strips| strips.borrow().get(&(side, dark)).map(Arc::clone)) {
         return Some(cached);
     }
     let width = side.checked_mul(FRAMES)?;
+    let ink = moon_bgra(dark);
     let pixels = image::RgbaImage::from_fn(width, side, |x, y| {
         let row = y * GRID / side;
         let on = ENDS
             .iter()
             .zip(0..)
             .any(|(&end, at)| at == row && lit(x % side * GRID / side, row, end, x / side));
-        image::Rgba(if on { SAND } else { [0; 4] })
+        image::Rgba(if on { ink } else { [0; 4] })
     });
     let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
-    STRIPS.with(|strips| strips.borrow_mut().insert(side, Arc::clone(&image)));
+    STRIPS.with(|strips| strips.borrow_mut().insert((side, dark), Arc::clone(&image)));
     Some(image)
 }
 
@@ -76,12 +80,14 @@ impl RenderOnce for ThinkingMark {
                 .width
                 .0,
         );
+        let p = palette(cx);
+        let dark = p.is_dark();
         let image = side
             .ok()
             .filter(|side| *side > 0 && motion::is_animating(window, cx))
-            .and_then(strip);
+            .and_then(|side| strip(side, dark));
         let Some(image) = image else {
-            return icon(THINKING, &palette(cx)).size(extent).into_any_element();
+            return icon(THINKING, &p).size(extent).into_any_element();
         };
         canvas(
             |_, _, _| {},
@@ -144,5 +150,11 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn moon_color_matches_heather_dusk_and_paper_in_bgra() {
+        assert_eq!(moon_bgra(true), [0xfc, 0xfc, 0xfc, 0xff]);
+        assert_eq!(moon_bgra(false), [0x66, 0x40, 0x50, 0xff]);
     }
 }

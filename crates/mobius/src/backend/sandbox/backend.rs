@@ -2,6 +2,7 @@
 
 use crate::SessionId;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -43,6 +44,26 @@ pub trait SandboxBackend: Send + Sync {
         Err(Error::Sandbox(
             "backend does not support isolated child execution".into(),
         ))
+    }
+
+    /// Creates an independent child execution boundary rooted at `root` with optional
+    /// additional writable directories.
+    /// # Errors
+    ///
+    /// Returns an error if validation or an operation required by this function fails.
+    fn isolated_execution_in(
+        &self,
+        _root: &Path,
+        _extra_writable: &[PathBuf],
+    ) -> Result<Arc<dyn SandboxBackend>> {
+        Err(Error::Sandbox(
+            "backend does not support isolated child workspaces".into(),
+        ))
+    }
+
+    /// Reports the primary workspace root directory, when backed by a local filesystem.
+    fn workspace_root(&self) -> Option<&Path> {
+        None
     }
 
     /// Reports the private temporary path visible to command and file tools.
