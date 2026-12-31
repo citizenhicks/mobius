@@ -667,6 +667,25 @@ pub struct ToolLoadEvent {
     pub tools: Vec<String>,
 }
 
+/// Maximum UTF-8 byte length of a custom hook name.
+pub const MAX_HOOK_NAME_BYTES: usize = 128;
+
+/// Maximum serialized JSON byte length of a custom hook payload.
+pub const MAX_HOOK_DATA_BYTES: usize = 16_384;
+
+/// Named custom hook emitted by a tool call into the durable session journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookEmittedEvent {
+    /// Turn during which the hook was emitted.
+    pub turn_id: Arc<str>,
+    /// Provider tool-call identity for idempotent downstream handling.
+    pub call_id: Arc<str>,
+    /// Custom hook event name.
+    pub name: Arc<str>,
+    /// Bounded JSON payload.
+    pub data: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Data for exec approval request event.
 pub struct ExecApprovalRequestEvent {

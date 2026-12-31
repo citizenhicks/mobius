@@ -807,6 +807,8 @@ pub enum EventMsg {
     ToolCallEnd(ToolCallEndEvent),
     /// Selects the tool load case.
     ToolLoad(ToolLoadEvent),
+    /// Selects the hook emitted case.
+    HookEmitted(HookEmittedEvent),
     /// Selects the exec approval request case.
     ExecApprovalRequest(ExecApprovalRequestEvent),
     /// Selects the exec approval decided case.
@@ -846,6 +848,7 @@ impl EventMsg {
             | Self::ToolCallBegin(_)
             | Self::ToolCallEnd(_)
             | Self::ToolLoad(_)
+            | Self::HookEmitted(_)
             | Self::ExecApprovalRequest(_)
             | Self::ExecApprovalDecided(_)
             | Self::TokenCount(_)
@@ -877,6 +880,7 @@ impl EventMsg {
             | Self::ToolCallBegin(_)
             | Self::ToolCallEnd(_)
             | Self::ToolLoad(_)
+            | Self::HookEmitted(_)
             | Self::ExecApprovalRequest(_)
             | Self::ExecApprovalDecided(_)
             | Self::TokenCount(_)

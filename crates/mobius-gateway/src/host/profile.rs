@@ -154,6 +154,7 @@ pub(super) async fn gateway_ready(
             voice_models,
             decision_models,
             dictation,
+            bot_swarm: state.bot_swarm,
             auto_routing,
             middleware_features,
             extensions,

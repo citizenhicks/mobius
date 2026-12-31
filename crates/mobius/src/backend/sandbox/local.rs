@@ -81,6 +81,7 @@ const MAX_READ_ONLY_OUTPUT_BYTES: usize = MAX_BINARY_FILE_BYTES;
 /// Provides capability-safe file tools and policy-selected command execution.
 pub struct LocalSandbox {
     root: PathBuf,
+    root_dir: Arc<Dir>,
     // Copy-on-write: isolated children and in-flight file tasks keep the policy they started with.
     policy: Arc<Policy>,
     temp: Arc<Temporary>,
@@ -141,7 +142,6 @@ impl Temporary {
 
 #[derive(Clone)]
 struct Policy {
-    root_dir: Arc<Dir>,
     workspace_roots: Vec<PinnedRoot>,
     read_roots: Vec<PinnedRoot>,
     shell_executable: PathBuf,
@@ -225,8 +225,8 @@ impl LocalSandbox {
             let root_handle = Dir::open_ambient_dir(temp.path(), ambient_authority())?;
             Ok(Self {
                 root,
+                root_dir,
                 policy: Arc::new(Policy {
-                    root_dir,
                     workspace_roots: Vec::new(),
                     read_roots: Vec::new(),
                     shell_executable: super::text::DEFINITION.defaults_shell.as_str().into(),
@@ -253,8 +253,28 @@ impl LocalSandbox {
     ///
     /// Returns an error if validation or an operation required by this function fails.
     pub fn isolated_execution(&self) -> Result<Self> {
+        self.isolated_execution_in(&self.root, &[])
+    }
+
+    /// Creates an independent execution lifetime rooted at `root` with the same
+    /// security policy and optional additional writable directories.
+    /// # Errors
+    ///
+    /// Returns an error if validation or an operation required by this function fails.
+    pub fn isolated_execution_in(&self, root: &Path, extra_writable: &[PathBuf]) -> Result<Self> {
         self.validate_workspace_roots()?;
-        let mut scoped = Self::new(&self.root)?;
+        let canonical = std::fs::canonicalize(root)?;
+        if self
+            .policy
+            .denied_reads
+            .iter()
+            .any(|denied| paths_overlap(&canonical, &denied.path))
+        {
+            return Err(Error::Invalid(
+                "workspace root and denied read path must not overlap".into(),
+            ));
+        }
+        let mut scoped = Self::new(&canonical)?;
         scoped.policy = Arc::clone(&self.policy);
         scoped.command_timeout = self.command_timeout;
         scoped.command_output_limit = self.command_output_limit;
@@ -263,7 +283,16 @@ impl LocalSandbox {
         {
             scoped.procfs_mode = self.procfs_mode;
         }
+        for extra in extra_writable {
+            scoped = scoped.allow_workspace_root(extra)?;
+        }
         Ok(scoped)
+    }
+
+    /// Returns the canonical primary workspace root directory.
+    #[must_use]
+    pub fn workspace_root(&self) -> &Path {
+        &self.root
     }
 
     /// Shares temporary files between policy delegates belonging to one runtime.
@@ -628,14 +657,14 @@ impl LocalSandbox {
             return Ok(target);
         }
         if !requested.is_absolute() {
-            validate_root(&self.root, &self.policy.root_dir)?;
-            return Ok((self.policy.root_dir.try_clone()?, Self::relative(path)?));
+            validate_root(&self.root, &self.root_dir)?;
+            return Ok((self.root_dir.try_clone()?, Self::relative(path)?));
         }
         let read_roots: &[PinnedRoot] = match access {
             WorkspaceAccess::ReadOnly => &self.policy.read_roots,
             WorkspaceAccess::Writable => &[],
         };
-        for (path, directory) in std::iter::once((&self.root, &self.policy.root_dir)).chain(
+        for (path, directory) in std::iter::once((&self.root, &self.root_dir)).chain(
             self.policy
                 .workspace_roots
                 .iter()
@@ -655,7 +684,7 @@ impl LocalSandbox {
     }
 
     fn validate_workspace_roots(&self) -> Result<()> {
-        validate_root(&self.root, &self.policy.root_dir)?;
+        validate_root(&self.root, &self.root_dir)?;
         for root in &self.policy.workspace_roots {
             validate_root(&root.path, &root.directory)?;
         }
@@ -1074,6 +1103,22 @@ impl SandboxBackend for LocalSandbox {
 
     fn isolated_execution(&self) -> Result<std::sync::Arc<dyn SandboxBackend>> {
         Ok(std::sync::Arc::new(Self::isolated_execution(self)?))
+    }
+
+    fn isolated_execution_in(
+        &self,
+        root: &Path,
+        extra_writable: &[PathBuf],
+    ) -> Result<std::sync::Arc<dyn SandboxBackend>> {
+        Ok(std::sync::Arc::new(Self::isolated_execution_in(
+            self,
+            root,
+            extra_writable,
+        )?))
+    }
+
+    fn workspace_root(&self) -> Option<&Path> {
+        Some(Self::workspace_root(self))
     }
 
     fn temporary_directory(&self) -> Option<PathBuf> {

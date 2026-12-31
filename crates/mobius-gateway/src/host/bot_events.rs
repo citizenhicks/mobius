@@ -569,9 +569,14 @@ pub(super) async fn validate_source(
     bot_id: &str,
     source: &HookSource,
 ) -> std::result::Result<u64, Rejection> {
+    let bot_swarm = state.config()?.bot_swarm;
     match source {
         HookSource::Routine { routine_id } => {
-            require_routine_owner_local(&state.bots, routine_id, bot_id)?;
+            if bot_swarm {
+                state.bots.routine(routine_id).map_err(invalid_routine)?;
+            } else {
+                require_routine_owner_local(&state.bots, routine_id, bot_id)?;
+            }
             Ok(0)
         }
         HookSource::Session { session_id } => {
@@ -586,7 +591,12 @@ pub(super) async fn validate_source(
                     "a Bot cannot subscribe to its main conversation",
                 ));
             }
-            if *summary.session_context.owner_id != *bot_id {
+            if bot_swarm {
+                state
+                    .bots
+                    .require_bot(&summary.session_context.owner_id)
+                    .map_err(|_missing| unknown_session())?;
+            } else if *summary.session_context.owner_id != *bot_id {
                 return Err(unknown_session());
             }
             state
@@ -726,7 +736,7 @@ fn source_author(
 
 pub(super) fn projects_to_bot(event: &EventMsg) -> bool {
     match event {
-        EventMsg::SessionConfigured(_) => true,
+        EventMsg::SessionConfigured(_) | EventMsg::HookEmitted(_) => true,
         EventMsg::Frontend(FrontendEvent::Widget { item, .. }) => {
             item.pending_attention_items().next().is_some()
         }
@@ -739,7 +749,7 @@ async fn lifecycle_event(
     bots: &BotStore,
     bot_id: &str,
     session_id: &SessionId,
-    record: &JournalEvent,
+    record: &mut JournalEvent,
 ) -> Result<Option<HookEvent>> {
     if matches!(&record.event.msg, EventMsg::TurnStarted(turn) if turn.idle)
         || matches!(&record.event.msg, EventMsg::TurnComplete(turn) if turn.idle)
@@ -754,6 +764,28 @@ async fn lifecycle_event(
         return session_hook(checkpoints, bots, bot_id, session_id, record, data, None)
             .await
             .map(Some);
+    }
+    if let EventMsg::HookEmitted(emitted) = &mut record.event.msg {
+        let turn_id = Arc::clone(&emitted.turn_id);
+        let name = Arc::clone(&emitted.name);
+        let data = std::mem::take(&mut emitted.data);
+        let mut event = session_hook(
+            checkpoints,
+            bots,
+            bot_id,
+            session_id,
+            record,
+            HookData::CustomReceived {
+                name: name.to_string(),
+                data,
+            },
+            Some(&turn_id),
+        )
+        .await?;
+        event.source = HookSource::Bot {
+            bot_id: bot_id.into(),
+        };
+        return Ok(Some(event));
     }
     let Some(lifecycle) = turn_lifecycle(&record.event.msg) else {
         return Ok(None);
@@ -834,16 +866,31 @@ async fn session_hook(
         session_causality(Arc::unwrap_or_clone(author))
     });
     // Routine prompts are user-authored, but their invocation retains the schedule/hook cause.
-    if cause_id.is_none()
-        && let Some(run) = bots.storage.session_run(session_id, false)?
-        && let Some(cause) = bots
-            .storage
-            .hook_event(&format!("run-{}-running", run.id))?
-    {
-        cause_id = Some(Arc::clone(&cause.id));
-        ancestry = cause.ancestry;
-        if ancestry.len() < crate::bots::MAX_HOOK_ANCESTRY {
-            ancestry.push(cause.id);
+    if cause_id.is_none() {
+        let run = match bots.storage.session_run(session_id, false)? {
+            Some(run) => Some(run),
+            None => match checkpoints.load(session_id).await?.and_then(|checkpoint| {
+                checkpoint
+                    .metadata
+                    .get("subagents.identity")
+                    .and_then(|identity| identity.get("root_session_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| SessionId::new(id).ok())
+            }) {
+                Some(root_id) => bots.storage.session_run(&root_id, false)?,
+                None => None,
+            },
+        };
+        if let Some(run) = run
+            && let Some(cause) = bots
+                .storage
+                .hook_event(&format!("run-{}-running", run.id))?
+        {
+            cause_id = Some(Arc::clone(&cause.id));
+            ancestry = cause.ancestry;
+            if ancestry.len() < crate::bots::MAX_HOOK_ANCESTRY {
+                ancestry.push(cause.id);
+            }
         }
     }
     Ok(HookEvent {
@@ -956,9 +1003,10 @@ async fn project_session_journal(
             if bots.require_bot(bot_id).is_ok() {
                 project_attention(checkpoints, bots, bot_id, session_id, &record).await?;
                 if let Some(event) =
-                    lifecycle_event(checkpoints, bots, bot_id, session_id, &record).await?
+                    lifecycle_event(checkpoints, bots, bot_id, session_id, &mut record).await?
                 {
-                    bots.storage.project_session(&event, record.sequence)?;
+                    bots.storage
+                        .project_session(session_id, &event, record.sequence)?;
                     persisted_cursor = cursor;
                 }
             }
@@ -1180,6 +1228,109 @@ mod tests {
         assert_eq!(
             bots.storage.unpublished_events(10).expect("events").len(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn hook_emitted_projects_as_bot_custom_event_across_bots() {
+        use mobius::backend::checkpoint::Checkpoint;
+        use mobius::protocol::{Event, HookEmittedEvent};
+        let temp = tempfile::tempdir().expect("temp");
+        let checkpoints: Arc<dyn CheckpointStore> = Arc::new(
+            mobius::backend::checkpoint::sqlite::SqliteCheckpoint::new(
+                temp.path().join("checkpoints"),
+            )
+            .expect("checkpoints"),
+        );
+        let bots = BotStore::open(temp.path()).expect("bots");
+        let source = bots
+            .create_bot(
+                "Scout",
+                "Finds findings",
+                crate::wire::AgentComposition::default().into(),
+            )
+            .expect("create scout bot");
+        let source_bot = Arc::clone(&source.id);
+        let peer_bot = bots
+            .create_bot(
+                "Verifier",
+                "Checks findings",
+                crate::wire::AgentComposition::default().into(),
+            )
+            .expect("create verifier bot");
+
+        // Verifier subscribes to source_bot's custom hook.
+        bots.set_subscription(
+            &BotSubscription {
+                bot_id: Arc::clone(&peer_bot.id),
+                binding: crate::wire::HookBinding {
+                    id: "on-candidate".into(),
+                    on: HookSelector::Event {
+                        source: HookSource::Bot {
+                            bot_id: Arc::clone(&source_bot),
+                        },
+                        kind: crate::wire::HookKind::CustomReceived,
+                        routine_outcome: None,
+                        session_outcome: None,
+                        custom_name: Some("candidate_found".into()),
+                    },
+                    action: BotAction::Report {
+                        instruction: "Verify candidate".into(),
+                        session_id: None,
+                        delivery: None,
+                    },
+                },
+                enabled: true,
+            },
+            0,
+            0,
+        )
+        .expect("subscribe peer bot");
+
+        let session_id = SessionId::new("scout-run").expect("session id");
+        let mut checkpoint = Checkpoint::empty(session_id.share());
+        Arc::make_mut(&mut checkpoint.session_context).owner_id = Arc::clone(&source_bot);
+        let emitted = Event {
+            submission_id: None,
+            msg: EventMsg::HookEmitted(HookEmittedEvent {
+                turn_id: "turn-1".into(),
+                call_id: "call-1".into(),
+                name: "candidate_found".into(),
+                data: serde_json::json!({"branch": "mobius/scout-1"}),
+            }),
+        };
+        assert!(projects_to_bot(&emitted.msg));
+        checkpoints
+            .save(checkpoint, Vec::new(), None)
+            .await
+            .expect("save checkpoint");
+        checkpoints
+            .append_event(&session_id, 1_000, emitted)
+            .await
+            .expect("append journal event");
+
+        project_session_journal(&checkpoints, &bots, &session_id, &source_bot, None)
+            .await
+            .expect("project session journal");
+
+        let pending = bots
+            .storage
+            .pending_actions(i64::MAX, 10)
+            .expect("pending actions");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].bot_id, peer_bot.id);
+        assert_eq!(
+            pending[0].event.source,
+            HookSource::Bot {
+                bot_id: Arc::clone(&source_bot)
+            }
+        );
+        assert_eq!(
+            pending[0].event.data,
+            HookData::CustomReceived {
+                name: "candidate_found".into(),
+                data: serde_json::json!({"branch": "mobius/scout-1"}),
+            }
         );
     }
 }

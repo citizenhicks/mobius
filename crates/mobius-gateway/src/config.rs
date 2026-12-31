@@ -174,6 +174,9 @@ pub struct GatewayConfig {
     auto_routing: Option<auto_routing::Values>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_dictation: Option<DictationTarget>,
+    /// Allow Bots on this gateway to coordinate across Bot boundaries.
+    #[serde(default)]
+    pub(crate) bot_swarm: bool,
     pub(crate) configured_providers: BTreeMap<String, ConfiguredProvider>,
     pub(crate) installed_extensions:
         BTreeMap<Arc<str>, crate::harness::mobius::extensions::InstalledExtension>,
@@ -348,6 +351,7 @@ impl GatewayConfig {
             bot_defaults: None,
             auto_routing: None,
             default_dictation: None,
+            bot_swarm: false,
             configured_providers: BTreeMap::new(),
             installed_extensions: BTreeMap::new(),
         }
@@ -651,6 +655,12 @@ impl GatewayConfig {
     ) -> ValidatedGatewayConfig {
         let mut next = self.clone(); // rules-allow: stage the setting until durable publication succeeds
         next.default_dictation = route;
+        ValidatedGatewayConfig(next)
+    }
+
+    pub(crate) fn replacing_bot_swarm(&self, enabled: bool) -> ValidatedGatewayConfig {
+        let mut next = self.clone(); // rules-allow: stage the setting until durable publication succeeds
+        next.bot_swarm = enabled;
         ValidatedGatewayConfig(next)
     }
 

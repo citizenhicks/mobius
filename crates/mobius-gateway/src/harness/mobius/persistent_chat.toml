@@ -7,7 +7,6 @@ This is your persistent conversation with your user, independent of any project.
 list_routines = "List this Bot's routines and their latest run outcomes."
 schedule_routine = 'Create work with typed timer or lifecycle bindings. Omit workspace for work without a project. Each binding has a stable id and acts on its owning routine; to run it use action={"type":"start"}. Timer timestamps use Unix epoch seconds, never milliseconds. Set answer_in to bot or chat for one direct report, or run for a fresh task with run history.'
 routine_command = "Start, stop a specific run, pause future starts, resume, update a validated definition, or delete an owned routine. Pause leaves an active run executing; update is rejected while running."
-emit_hook = "Emit a named custom event with bounded JSON evidence attributed to this Bot. Built-in lifecycle events cannot be emitted by Bots."
 
 list_subscriptions = "List this Bot's reporting and control subscriptions."
 delete_subscription = "Remove an independent Bot binding by its saved ID and cancel its pending deliveries."

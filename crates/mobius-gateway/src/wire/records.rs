@@ -182,6 +182,9 @@ pub struct AgentCatalog {
     pub decision_models: Vec<ModelChoice>,
     /// Gateway dictation choices and the destination currently usable by a composer.
     pub dictation: DictationCatalog,
+    /// Whether Bots on this gateway may coordinate across Bot boundaries.
+    #[serde(default)]
+    pub bot_swarm: bool,
     /// How new chats left on Auto pick their Bot and workspace.
     pub auto_routing: AutoRoutingCatalog,
     /// The middleware features.

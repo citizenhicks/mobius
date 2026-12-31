@@ -153,22 +153,13 @@ fn required_tool_choice_is_each_manifest_s_documented_wire_value() {
 
 #[test]
 fn configured_discovery_is_applied_by_each_api_key_transport() {
-    for id in [
-        "openai_socket",
-        "responses",
-        "openrouter",
-        "aimlapi",
-        "litellm",
-        "tinker",
-        "trustedrouter",
-        "martllm",
-        "a2agent",
-        "anthropic",
-        "deepseek",
-        "kimi",
-        "mistral",
-    ] {
-        let definition = provider(id).unwrap();
+    let api_key_providers: Vec<_> = providers()
+        .iter()
+        .filter(|definition| matches!(definition.auth(), ProviderAuth::ApiKey(_)))
+        .collect();
+    assert!(!api_key_providers.is_empty());
+    for definition in api_key_providers {
+        let id = definition.id();
         for discovery in [ToolDiscoveryMode::Native, ToolDiscoveryMode::Rebuild] {
             let built = definition.build(ProviderBuildConfig {
                 capability: None,

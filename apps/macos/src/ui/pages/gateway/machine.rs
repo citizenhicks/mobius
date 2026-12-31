@@ -1,6 +1,7 @@
 //! One gateway machine: its connection, pairing codes and the explicit Connect action.
 
 use super::*;
+use crate::ui::primitives::CardSwitch;
 
 impl Workspace {
     pub(super) fn machine_page(&self, gateway: &GatewayRef, cx: &Context<Self>) -> Page {
@@ -85,12 +86,34 @@ impl Workspace {
                 count => counted(count, "identity", "identities"),
             });
         let routing = card("Auto routing", "hi.split", GatewayPage::Routing);
+        let bot_swarm = match state
+            .gateway
+            .as_ref()
+            .map(|gateway| gateway.agent_catalog.bot_swarm)
+        {
+            Some(enabled) => Card::new("gateway:bot-swarm", "Bot swarm", "hi.user-group-02")
+                .detail(CardDetail::Switch(CardSwitch::new(
+                    enabled,
+                    cx.listener(|this, on: &bool, _, cx| {
+                        this.send(
+                            ClientMessage::ConfigureBotSwarm {
+                                request_id: crate::gateway::request_id(),
+                                enabled: *on,
+                            },
+                            cx,
+                        );
+                    }),
+                ))),
+            None => Card::new("gateway:bot-swarm", "Bot swarm", "hi.user-group-02")
+                .status(CardMark::Running, "Checking this host"),
+        };
         CardGrid::new()
             .card(loaded(routing, auto.map(str::to_owned)))
             .card(loaded(
                 card("Dictation", "hi.mic01", GatewayPage::Dictation),
                 dictation,
             ))
+            .card(bot_swarm)
             .card(loaded(
                 card("Paired devices", "hi.smartPhone01", GatewayPage::Devices),
                 devices,

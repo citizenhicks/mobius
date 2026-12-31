@@ -22,11 +22,11 @@ use crate::protocol::{
 
 pub mod a2agent;
 mod admission;
-mod aimlapi;
 pub mod anthropic;
 mod authorization;
 mod cancellation;
 mod chat_completions;
+mod compatible;
 pub mod decisions;
 pub mod deepseek;
 pub mod dictation;
@@ -34,7 +34,6 @@ pub mod endpoints;
 mod image_generation;
 pub mod kimi;
 mod litellm;
-mod martllm;
 pub(crate) mod media;
 pub mod mistral;
 pub mod openai;
@@ -48,7 +47,6 @@ mod responses_socket;
 mod responses_wire;
 mod router;
 mod tinker;
-mod trustedrouter;
 pub use cancellation::{ModelCancellation, ModelCancellationReason};
 pub(crate) use image_generation::MAX_IMAGE_PROMPT_CHARS;
 pub use image_generation::{

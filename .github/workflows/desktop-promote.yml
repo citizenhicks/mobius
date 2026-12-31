@@ -42,13 +42,23 @@ jobs:
           git fetch --depth=1 --no-tags origin "refs/tags/$tag"
           git show FETCH_HEAD:apps/macos/Cargo.toml > "$RUNNER_TEMP/desktop-tag.toml"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir dist \
-            --pattern "mobius-desktop-$VERSION.dmg" --pattern "mobius-desktop-$VERSION.dmg.sha256" --pattern release.json
+            --pattern "mobius-desktop-$VERSION.zip" \
+            --pattern "mobius-desktop-$VERSION.zip.sha256" \
+            --pattern "mobius-desktop-$VERSION.dmg" \
+            --pattern "mobius-desktop-$VERSION.dmg.sha256" \
+            --pattern appcast.xml --pattern release.json
           jq -e --arg revision "$(git rev-parse 'FETCH_HEAD^{commit}')" --arg tag "$tag" \
             '.revision == $revision and .tag == $tag' dist/release.json >/dev/null
-          python3 scripts/verify-release.py dist "$VERSION" --manifest "$RUNNER_TEMP/desktop-tag.toml"
-      - name: Promote the verified disk image
+          signature="$(python3 scripts/verify-release.py dist "$VERSION" --manifest "$RUNNER_TEMP/desktop-tag.toml")"
+          key="$(plutil -extract SUPublicEDKey raw platform/Info.plist)"
+          swift scripts/verify-update.swift "$key" "$signature" "dist/mobius-desktop-$VERSION.zip"
+      - name: Promote the verified release and update feed
         run: |
+          # This feed already exists; fail rather than create a second update channel.
           gh release view "$DOWNLOAD_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          cp "dist/mobius-desktop-$VERSION.zip" dist/mobius-desktop-macos.zip
           cp "dist/mobius-desktop-$VERSION.dmg" dist/mobius-desktop-macos.dmg
+          gh release upload "$DOWNLOAD_TAG" dist/mobius-desktop-macos.zip --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$DOWNLOAD_TAG" dist/mobius-desktop-macos.dmg --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$DOWNLOAD_TAG" dist/appcast.xml --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "mobius-desktop-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest=false

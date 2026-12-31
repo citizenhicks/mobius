@@ -238,14 +238,24 @@ fn group_heading_reports_warning_counts_and_nord_roles() {
 }
 
 #[test]
-fn completed_reasoning_uses_the_resting_sand_moon_without_changing_its_payload() {
+fn completed_reasoning_starts_collapsed_and_expands_with_resting_sand_moon() {
     let mut state = TuiState::default();
     state.push("Checking the area", TranscriptTone::Reasoning);
     let mut reader = Reader::default();
-    let screen = paint(&mut reader, &state, &mut Viewport::default(), 32, 4);
+    let mut viewport = Viewport::default();
+    let collapsed = paint(&mut reader, &state, &mut viewport, 40, 4);
+    assert!(collapsed.starts_with("▸ 1 thought · Checking the area"));
+    assert_eq!(reader.rows.len(), 1);
+    assert!(reader.cells[0].rows.is_empty());
+    assert_eq!(reader.cells[0].payload(), "Checking the area");
+
+    reader.toggle_latest();
+    let expanded = paint(&mut reader, &state, &mut viewport, 40, 4);
     let cell = &reader.cells[0];
     let resting = motion::thinking_marker(false);
-    assert!(screen.starts_with(resting));
+    assert!(expanded.starts_with(resting));
+    assert!(expanded.contains("Checking the area"));
+    assert!(expanded.contains("▾ Hide details"));
     let marker = cell.marker(true);
     assert_eq!(marker.content, resting);
     assert_eq!(marker.style.fg, Some(current().color(Role::ThinkingSand)));
@@ -1085,4 +1095,145 @@ fn clock_tool_entry_renders_clock_marker_and_reason() {
         screen.contains("Waiting for three-quarter checkpoint."),
         "screen: {screen}"
     );
+}
+
+#[test]
+fn reasoning_folds_with_tools_and_preserves_copy_selection_and_scrollback() {
+    let mut state = TuiState::default();
+    state.push("before", TranscriptTone::Assistant);
+    state.push(
+        "**Inspecting reader**\n\nLooking at build_rows.",
+        TranscriptTone::Reasoning,
+    );
+    state.push_titled(
+        "Read · reader.rs",
+        "fn build_rows()",
+        TranscriptTone::Neutral,
+    );
+    state.transcript[2].role = Some(FrontendBlockRole::Tool);
+    state.push("after", TranscriptTone::Assistant);
+
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    let click = |reader: &mut Reader, viewport: &mut Viewport, row| {
+        reader.mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            viewport,
+        );
+    };
+
+    let closed = paint(&mut reader, &state, &mut viewport, 72, 12);
+    assert!(closed.contains("▸ 1 thought · 1 tool call · Read · reader.rs"));
+    assert!(!closed.contains("Looking at build_rows."));
+    assert!(reader.cells[1].rows.is_empty());
+    assert_eq!(reader.entry_row_count(&state.transcript[1], 72), 1);
+
+    let scrollback = render_entry_for_scrollback(&state.transcript[1], 24, true);
+    assert_eq!(scrollback.len(), 1);
+    assert!(scrollback[0].width() <= 24);
+    assert!(scrollback[0].to_string().starts_with("▸ ⢸ Inspecting"));
+
+    reader.selection = Some(Selection {
+        cells: reader.cells.iter().map(Arc::clone).collect(),
+        start: Anchor {
+            entry: reader.cells[0].id,
+            offset: 0,
+        },
+        end: Anchor {
+            entry: reader.cells[3].id,
+            offset: 5,
+        },
+        dragging: false,
+    });
+    assert_eq!(reader.copy().as_deref(), Some("before\n\nafter"));
+
+    let heading_row = reader
+        .rows
+        .iter()
+        .position(|r| r.line.to_string().starts_with("▸ 1 thought"))
+        .unwrap();
+    click(
+        &mut reader,
+        &mut viewport,
+        u16::try_from(heading_row).unwrap(),
+    );
+    let open = paint(&mut reader, &state, &mut viewport, 72, 12);
+    assert!(open.contains("▾ 1 thought · 1 tool call · Read · reader.rs"));
+    assert!(
+        open.find("▸ ⢸ Inspecting reader…").unwrap() < open.find("▸ Read · reader.rs").unwrap()
+    );
+
+    click(
+        &mut reader,
+        &mut viewport,
+        u16::try_from(heading_row + 1).unwrap(),
+    );
+    let expanded = paint(&mut reader, &state, &mut viewport, 72, 12);
+    assert!(expanded.contains("Looking at build_rows.") && expanded.contains("▾ Hide details"));
+    assert!(!expanded.contains("fn build_rows()"));
+    assert_eq!(
+        reader.copy().as_deref(),
+        Some("**Inspecting reader**\n\nLooking at build_rows.")
+    );
+
+    click(
+        &mut reader,
+        &mut viewport,
+        u16::try_from(heading_row).unwrap(),
+    );
+    assert_eq!(paint(&mut reader, &state, &mut viewport, 72, 12), closed);
+}
+
+#[test]
+fn streaming_reasoning_tracks_live_thinking_without_grouping_clocks() {
+    let mut state = TuiState::default();
+    state.push(
+        "**Inspecting**\nChecking build_rows",
+        TranscriptTone::Reasoning,
+    );
+    state.transcript[0].pending = true;
+
+    let mut reader = Reader::default();
+    let mut viewport = Viewport::default();
+    assert!(
+        paint(&mut reader, &state, &mut viewport, 72, 8)
+            .starts_with("▸ 1 thought · thinking · Inspecting")
+    );
+
+    // Expanding while streaming updates incrementally.
+    reader.toggle_latest();
+    paint(&mut reader, &state, &mut viewport, 72, 8);
+    state.transcript[0].text.push_str(" now");
+    assert!(paint(&mut reader, &state, &mut viewport, 72, 8).contains("Checking build_rows now"));
+    reader.toggle_latest();
+
+    // A tool arriving after stale-pending reasoning owns the active status, and clocks stay split.
+    state.push_titled("Read · a.rs", "body", TranscriptTone::Neutral);
+    state.transcript[1].role = Some(FrontendBlockRole::Tool);
+    state.transcript[1].pending = true;
+    assert!(
+        paint(&mut reader, &state, &mut viewport, 72, 8)
+            .starts_with("▸ 1 thought · 1 tool call · 1 running · Read · a.rs")
+    );
+    state.transcript[1].pending = false;
+    assert!(
+        paint(&mut reader, &state, &mut viewport, 72, 8)
+            .starts_with("▸ 1 thought · 1 tool call · Read · a.rs")
+    );
+
+    state.push_titled("Wait", "5m", TranscriptTone::Neutral);
+    state.transcript[2].role = Some(FrontendBlockRole::Tool);
+    state.transcript[2].symbol = Some(mobius::protocol::FrontendSymbol::Clock);
+    state.push("**Next**\nTrailing line", TranscriptTone::Reasoning);
+    state.transcript[3].pending = true;
+    state.push("Done.", TranscriptTone::Assistant);
+    let settled = paint(&mut reader, &state, &mut viewport, 72, 10);
+    assert!(settled.contains("◷ Wait"));
+    assert!(settled.contains("▸ 1 thought · Next…"));
+    assert!(!settled.contains("thinking"));
 }

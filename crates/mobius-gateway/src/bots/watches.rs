@@ -144,7 +144,7 @@ impl BotStorage {
             };
             tx.execute_batch("SAVEPOINT sample_watch")?;
             tx.execute("UPDATE watch_setups SET received_at=NULL WHERE id=?1", [id])?;
-            super::events::record_incoming_hook(tx, &event)?;
+            super::events::record_incoming_hook(tx, &event, false)?;
             let matched = setup_status(tx, id, now)? == Some(now);
             tx.execute_batch("ROLLBACK TO sample_watch; RELEASE sample_watch")?;
             if !matched {
@@ -463,7 +463,7 @@ fn admit(
         occurred_at: now,
         data: HookData::CustomReceived { name, data },
     };
-    record_for_receiver(tx, &event, None, Some(&watch.binding))?;
+    record_for_receiver(tx, &event, None, Some(&watch.binding), false)?;
     if key.is_some() {
         tx.execute(
             "INSERT INTO watch_event_digests(event_id,payload_digest) VALUES(?1,?2)",

@@ -206,26 +206,27 @@ fn projection_atomically_advances_cursor_with_the_fact_and_matching_actions() {
             0,
         )
         .expect("binding");
+    let session_a = SessionId::new("session-a").unwrap();
     assert!(
         storage
-            .project_session(&started("before"), 5)
+            .project_session(&session_a, &started("before"), 5)
             .expect("fact before binding")
     );
     assert!(storage.pending_actions(100, 10).expect("before").is_empty());
     assert!(
         storage
-            .project_session(&started("after"), 6)
+            .project_session(&session_a, &started("after"), 6)
             .expect("after binding")
     );
     assert!(
         !storage
-            .project_session(&started("replay"), 6)
+            .project_session(&session_a, &started("replay"), 6)
             .expect("cursor replay")
     );
     assert_eq!(storage.pending_actions(100, 10).expect("actions").len(), 1);
     let mut invalid = started("bad");
     invalid.ancestry = vec!["same".into(), "same".into()];
-    assert!(storage.project_session(&invalid, 7).is_err());
+    assert!(storage.project_session(&session_a, &invalid, 7).is_err());
     assert_eq!(
         storage
             .source_cursor(&SessionId::new("session-a").unwrap())
@@ -270,7 +271,9 @@ fn closing_session_retains_final_actions_and_replaying_closure_does_not_cancel_t
             0,
         )
         .expect("final");
-    storage.project_session(&started("work"), 1).expect("work");
+    storage
+        .project_session(&SessionId::new("session-a").unwrap(), &started("work"), 1)
+        .expect("work");
     let old = storage
         .pending_actions(100, 10)
         .expect("old action")

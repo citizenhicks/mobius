@@ -128,7 +128,8 @@ default-host credentials are not silently reused for a proxy. A browser-authenti
 custom endpoint must first be registered by the local operator. Paired clients may
 reuse that registered endpoint, but cannot introduce or retarget it.
 
-Typed embedded TOMLs beside `src/backend/model/` adapters own provider labels,
+Typed embedded TOMLs beside `src/backend/model/` adapters (and under `src/backend/model/compatible/`
+for declarative host-pinned Chat Completions providers) own provider labels,
 descriptions, credential environment names, wire headers, search modes, OAuth parameters,
 realtime endpoints/voices and model catalogs. Middleware prompts, labels and default policies
 live beside their owners. Distributors can edit those source defaults without changing
@@ -140,7 +141,7 @@ that must call one tool, such as checkpoint preparation. The Mistral and OpenAI 
 adapters use this template. Other requests retain the adapter’s usual tool selection.
 
 Model catalogs (`anthropic.toml`, `openai.toml`, `kimi.toml`, `deepseek.toml`,
-`mistral.toml`, `aimlapi.toml`, `tinker.toml`, `trustedrouter.toml`, `martllm.toml`) can be
+`mistral.toml`, `aimlapi.toml`, `tinker.toml`, `trustedrouter.toml`, `martllm.toml`, `aiapi_network.toml`) can be
 replaced without a rebuild: a file with the same name in `<state dir>/models/` is read at
 gateway start instead of the bundled copy. A file that fails to parse or names an
 unlisted default model or reasoning effort is ignored with a warning. For editable
@@ -151,7 +152,7 @@ stored model records to change that setup.
 
 Every provider uses the same setup and registration path. Only Codex and OpenAI
 socket lock their model catalogs; their setup `models` arrays remain empty.
-Anthropic, Kimi, DeepSeek, Mistral, AI/ML API, Tinker, TrustedRouter and MartLLM seed a new setup from their bundled catalogs.
+Anthropic, Kimi, DeepSeek, Mistral, AI/ML API, Tinker, TrustedRouter, MartLLM and AI API (aiapi.network) seed a new setup from their bundled catalogs.
 OpenRouter, LiteLLM and Local start empty. After saving, an editable setup's `models` array
 is authoritative: changing the bundled catalog does not add removed models back.
 

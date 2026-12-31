@@ -22,6 +22,7 @@ use crate::wire::SessionActivityState;
 pub(super) struct GatewayLiveChats(pub(super) Weak<Mutex<GatewayState>>, pub(super) HostAccess);
 
 struct OpenChat {
+    owner_id: Arc<str>,
     chat: LiveChat,
     host: Option<HostHandle>,
 }
@@ -29,19 +30,32 @@ struct OpenChat {
 struct OpenChats {
     sender: LiveChat,
     bot_id: Arc<str>,
+    bot_swarm: bool,
     chats: Vec<OpenChat>,
 }
 
 impl GatewayLiveChats {
-    /// Returns the sender and its owner's other open chats. The registry lock is
+    /// Returns the sender and its reachable peer chats. The registry lock is
     /// released before any chat or store is awaited.
     async fn open(&self, session_id: &SessionId) -> mobius::Result<OpenChats> {
         let state = self
             .0
             .upgrade()
             .ok_or_else(|| mobius::Error::Stopped("the gateway host stopped".into()))?;
-        let (mut hosts, checkpoints, activities) = {
+        let (mut hosts, checkpoints, activities, bot_swarm, bot_handles) = {
             let state = state.lock().await;
+            let bot_swarm = state.config().is_ok_and(|config| config.bot_swarm);
+            let bot_handles = if bot_swarm {
+                state
+                    .bots
+                    .bots()
+                    .map_err(|error| mobius::Error::Tool(error.to_string()))?
+                    .into_iter()
+                    .map(|bot| (bot.id, bot.handle))
+                    .collect::<std::collections::HashMap<_, _>>()
+            } else {
+                std::collections::HashMap::new()
+            };
             (
                 state
                     .sessions
@@ -52,6 +66,8 @@ impl GatewayLiveChats {
                     .collect::<std::collections::HashMap<_, _>>(),
                 Arc::clone(&state.checkpoints),
                 Arc::clone(&state.activities),
+                bot_swarm,
+                bot_handles,
             )
         };
         let sender = checkpoints
@@ -64,23 +80,29 @@ impl GatewayLiveChats {
         let mut metadata = load_session_metadata(&checkpoints)
             .await
             .map_err(|error| mobius::Error::Checkpoint(error.to_string()))?;
-        let summaries = if sender.kind == mobius::backend::checkpoint::SessionKind::Persistent {
-            super::gateway_session_summaries(&checkpoints)
-                .await
-                .map_err(|error| mobius::Error::Checkpoint(error.to_string()))?
-        } else {
-            let mut summaries = Vec::with_capacity(hosts.len());
-            for id in hosts.keys() {
-                summaries.extend(checkpoints.session_summary(id).await?);
-            }
-            summaries
-        };
+        let summaries =
+            if bot_swarm || sender.kind == mobius::backend::checkpoint::SessionKind::Persistent {
+                super::gateway_session_summaries(&checkpoints)
+                    .await
+                    .map_err(|error| mobius::Error::Checkpoint(error.to_string()))?
+            } else {
+                let mut summaries = Vec::with_capacity(hosts.len());
+                for id in hosts.keys() {
+                    summaries.extend(checkpoints.session_summary(id).await?);
+                }
+                summaries
+            };
         let mut siblings = Vec::new();
         for summary in summaries {
             let entry = metadata.remove(&*summary.session_id);
-            if &summary.session_id != session_id
-                && crate::bots::is_listed_root(&summary, &sender.session_context.owner_id)
-            {
+            let reachable = if bot_swarm {
+                summary.catalog_visible
+                    && summary.parent_session_id.is_none()
+                    && bot_handles.contains_key(&summary.session_context.owner_id)
+            } else {
+                crate::bots::is_listed_root(&summary, &sender.session_context.owner_id)
+            };
+            if &summary.session_id != session_id && reachable {
                 let host = hosts.remove(&*summary.session_id);
                 siblings.push((summary, entry.and_then(|entry| entry.title), host));
             }
@@ -88,25 +110,35 @@ impl GatewayLiveChats {
         let catalog = activities.lock().await;
         let chats = siblings
             .into_iter()
-            .map(|(summary, title, host)| OpenChat {
-                chat: LiveChat {
-                    running: catalog
-                        .activities
-                        .get(&summary.session_id)
-                        .is_some_and(|activity| activity.state != SessionActivityState::Idle),
-                    turn_id: catalog
-                        .activities
-                        .get(&summary.session_id)
-                        .and_then(|activity| activity.turn_id.as_ref().map(Arc::clone)),
-                    title,
-                    workspace: summary.session_context.workspace_label,
-                    session_id: summary.session_id,
-                },
-                host,
+            .map(|(summary, title, host)| {
+                let owner_id = summary.session_context.owner_id;
+                let bot = bot_handles.get(&owner_id).map(Arc::clone);
+                OpenChat {
+                    owner_id,
+                    chat: LiveChat {
+                        running: catalog
+                            .activities
+                            .get(&summary.session_id)
+                            .is_some_and(|activity| activity.state != SessionActivityState::Idle),
+                        turn_id: catalog
+                            .activities
+                            .get(&summary.session_id)
+                            .and_then(|activity| activity.turn_id.as_ref().map(Arc::clone)),
+                        bot,
+                        title,
+                        workspace: summary.session_context.workspace_label,
+                        session_id: summary.session_id,
+                    },
+                    host,
+                }
             })
             .collect();
+        let sender_bot = bot_handles
+            .get(&sender.session_context.owner_id)
+            .map(Arc::clone);
         Ok(OpenChats {
             sender: LiveChat {
+                bot: sender_bot,
                 title: metadata.remove(session_id).and_then(|entry| entry.title),
                 workspace: sender.session_context.workspace_label,
                 session_id: sender.session_id,
@@ -117,6 +149,7 @@ impl GatewayLiveChats {
                     .and_then(|activity| activity.turn_id.as_ref().map(Arc::clone)),
             },
             bot_id: sender.session_context.owner_id,
+            bot_swarm,
             chats,
         })
     }
@@ -144,6 +177,7 @@ impl LiveChats for GatewayLiveChats {
             let OpenChats {
                 sender,
                 bot_id,
+                bot_swarm,
                 chats,
             } = self.open(session_id).await?;
             let id: Arc<str> = format!("peer-{session_id}-{command_id}").into();
@@ -167,6 +201,11 @@ impl LiveChats for GatewayLiveChats {
                     delivery,
                 } => {
                     let (cause_id, ancestry) = initiating_author.causal_origin();
+                    if ancestry.len() >= crate::bots::MAX_HOOK_ANCESTRY {
+                        return Err(mobius::Error::Tool(
+                            "message chain reached the maximum causal depth".into(),
+                        ));
+                    }
                     let handle = sender.handle();
                     let message = MessageSubmission {
                         author: MessageAuthor::Source {
@@ -195,41 +234,51 @@ impl LiveChats for GatewayLiveChats {
                 ),
             };
             let submission = ValidatedSubmission::new(Submission { id, op })?;
-            let host = match target {
-                ChatTarget::Workspace(workspace) => (self.1)()
-                    .map_err(|error| mobius::Error::Tool(error.to_string()))?
-                    .create_session(workspace, &bot_id)
-                    .await
-                    .map_err(|error| mobius::Error::Tool(error.message.to_string()))?,
+            let (host, target_bot_id) = match target {
+                ChatTarget::Workspace(workspace) => (
+                    (self.1)()
+                        .map_err(|error| mobius::Error::Tool(error.to_string()))?
+                        .create_session(workspace, &bot_id)
+                        .await
+                        .map_err(|error| mobius::Error::Tool(error.message.to_string()))?,
+                    bot_id,
+                ),
                 ChatTarget::Existing(target) => {
                     let mut matches = chats.into_iter().filter(|open| open.chat.is_target(target));
                     let found = (matches.next(), matches.next());
                     match found {
-                        (Some(open), None) => match open.host {
-                            Some(host) => host,
-                            None => (self.1)()
-                                .map_err(|error| mobius::Error::Tool(error.to_string()))?
-                                .open_session(&open.chat.session_id)
-                                .await
-                                .map_err(|error| mobius::Error::Tool(error.message.to_string()))?,
-                        },
+                        (Some(open), None) => {
+                            let host = match open.host {
+                                Some(host) => host,
+                                None => (self.1)()
+                                    .map_err(|error| mobius::Error::Tool(error.to_string()))?
+                                    .open_session(&open.chat.session_id)
+                                    .await
+                                    .map_err(|error| {
+                                        mobius::Error::Tool(error.message.to_string())
+                                    })?,
+                            };
+                            (host, open.owner_id)
+                        }
                         (Some(_), Some(_)) => {
                             return Err(mobius::Error::Tool(
                                 "target names more than one chat; use its full session ID".into(),
                             ));
                         }
                         (None, _) => {
-                            return Err(mobius::Error::Tool(
+                            let message = if bot_swarm {
+                                "target is not an available chat; call list_chats"
+                            } else {
                                 "target is not another available chat of this Bot; call list_chats"
-                                    .into(),
-                            ));
+                            };
+                            return Err(mobius::Error::Tool(message.into()));
                         }
                     }
                 }
             };
             let target = host.session_id().share();
             // The recipient re-checks ownership in its own command order.
-            host.deliver_validated_source(submission, bot_id)
+            host.deliver_validated_source(submission, target_bot_id)
                 .await
                 .map_err(|rejection| mobius::Error::Tool(rejection.message.to_string()))?;
             Ok(target)

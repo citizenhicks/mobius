@@ -38,7 +38,7 @@ cd /path/to/your/project
 mobius
 ```
 
-First launch starts a local gateway in the background, walks you through connecting a provider (OpenAI, Codex, Anthropic, DeepSeek, Kimi, Mistral, OpenRouter, AI/ML API, LiteLLM, A2Agent, Tinker, TrustedRouter, MartLLM, or any OpenAI Responses API endpoint), and opens a chat with the default `@mobius` Bot. Use `/login` to switch providers and `/bot` to edit the Bot.
+First launch starts a local gateway in the background, walks you through connecting a provider (OpenAI, Codex, Anthropic, DeepSeek, Kimi, Mistral, OpenRouter, AI/ML API, LiteLLM, A2Agent, Tinker, TrustedRouter, MartLLM, AI API (aiapi.network), or any OpenAI Responses API endpoint), and opens a chat with the default `@mobius` Bot. Use `/login` to switch providers and `/bot` to edit the Bot.
 
 <details>
 <summary>Other install options &amp; remote pairing</summary>
@@ -97,7 +97,7 @@ just test                                       # run workspace tests
 just complexity && just rules                   # Clippy + project rules
 ```
 
-Read [AGENTS.md](AGENTS.md) for architecture boundaries and release contracts. Promotions between `dev`, `nightly`, and `main` run through [Prepare contribution](.github/workflows/prepare-contribution.yml) and the [branch policy](.github/check-lane.py). [Issues](https://github.com/citizenhicks/mobius/issues) and PRs are welcome.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for adding providers and running checks, and [AGENTS.md](AGENTS.md) for architecture boundaries and release contracts. Promotions between `dev`, `nightly`, and `main` run through [Prepare contribution](.github/workflows/prepare-contribution.yml) and the [branch policy](.github/check-lane.py). [Issues](https://github.com/citizenhicks/mobius/issues) and PRs are welcome.
 
 ## Documentation
 

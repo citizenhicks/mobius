@@ -75,6 +75,9 @@ pub(in crate::ui) struct TranscriptScroll {
     room: Option<TurnRoom>,
     /// When the list was last drawn; a glide ends once it no longer is.
     seen: std::cell::Cell<Option<std::time::Instant>>,
+    /// Set by user wheel scrolls so a detached (`FollowMode::Normal`) list re-engages
+    /// `FollowMode::Tail` only when the reader manually scrolls back to the bottom.
+    recheck_tail: std::cell::Cell<bool>,
     /// The list items in view, for the message rail.
     pub(in crate::ui) visible: Range<usize>,
 }
@@ -221,7 +224,11 @@ impl Workspace {
         if let Some(state) = self.transcript_scrolls.get_mut(scope)
             && let Some(list) = &state.list
         {
-            list.pause_following_tail();
+            // Detach completely (`Normal`, not `pause_following_tail`): a disclosure whose
+            // opening spring starts at 0 px on frame 1 would otherwise remain at the bottom
+            // and immediately re-engage tail-following, pushing the transcript upwards.
+            state.recheck_tail.set(false);
+            list.set_follow_mode(FollowMode::Normal);
         }
     }
 
@@ -249,6 +256,7 @@ impl Workspace {
                         // and from wherever a glide was taking them.
                         state.cancel_history_restore();
                         state.glide = None;
+                        state.recheck_tail.set(true);
                         if state.visible != range {
                             state.visible = range;
                             cx.notify();
@@ -360,6 +368,13 @@ impl Workspace {
         } else {
             px(0.)
         };
+        if let Some(state) = self.transcript_scrolls.get(scope)
+            && state.recheck_tail.replace(false)
+            && !list.is_following_tail()
+            && list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y <= px(1.)
+        {
+            list.set_follow_mode(FollowMode::Tail);
+        }
         // A message resting at the top with its answer filling in below is at the latest.
         let following = list.is_following_tail() || self.glide_rests(scope, space::L + header);
         let has_items = list.item_count() > 0;

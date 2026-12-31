@@ -37,10 +37,14 @@ impl std::ops::Deref for TranscriptEntry {
 
 impl TranscriptEntry {
     fn new(item: Arc<TranscriptItem>) -> Self {
+        Self::replacing_with_generation(item, next_revision())
+    }
+
+    fn replacing_with_generation(item: Arc<TranscriptItem>, generation: u64) -> Self {
         Self {
             item,
             derived: OnceCell::new(),
-            generation: next_revision(),
+            generation,
         }
     }
 
@@ -115,6 +119,24 @@ impl TranscriptEntry {
             _ => {}
         }
     }
+}
+
+fn preserves_generation(existing: &TranscriptEntry, next: &TranscriptItem) -> bool {
+    matches!(
+        (&existing.content, &next.content),
+        (
+            TranscriptItemContent::Assistant {
+                phase: old_phase,
+                text: old_text,
+                ..
+            },
+            TranscriptItemContent::Assistant {
+                phase: new_phase,
+                text: new_text,
+                ..
+            },
+        ) if old_phase == new_phase && new_text.starts_with(old_text.as_str())
+    )
 }
 
 /// A number no earlier change in any store used: a replacement must invalidate caches even
@@ -206,9 +228,15 @@ impl TranscriptStore {
         for op in ops {
             match op {
                 TranscriptOp::Item { item } => {
-                    touched.push(Arc::clone(&item.id));
-                    self.items
-                        .insert(Arc::clone(&item.id), TranscriptEntry::new(item));
+                    let id = Arc::clone(&item.id);
+                    touched.push(Arc::clone(&id));
+                    let entry = match self.items.get(&id) {
+                        Some(existing) if preserves_generation(existing, &item) => {
+                            TranscriptEntry::replacing_with_generation(item, existing.generation)
+                        }
+                        _ => TranscriptEntry::new(item),
+                    };
+                    self.items.insert(id, entry);
                 }
                 TranscriptOp::AppendText { id, text } => {
                     if let Some(entry) = self.items.get_mut(&id) {
@@ -379,5 +407,59 @@ impl From<TranscriptPage> for TranscriptStore {
         let mut store = Self::default();
         store.merge(page);
         store
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mobius::protocol::ModelStepContentPhase;
+
+    #[test]
+    fn completing_a_streamed_assistant_item_preserves_generation() {
+        let mut store = TranscriptStore::default();
+        let streaming = Arc::new(TranscriptItem {
+            id: "msg-1".into(),
+            inherited: false,
+            recorded_at_ms: 1000,
+            turn_id: Some("turn-1".into()),
+            state: TranscriptItemState::Streaming,
+            terminal: false,
+            starts_turn: false,
+            resumed: false,
+            target: None,
+            content: TranscriptItemContent::Assistant {
+                phase: ModelStepContentPhase::Commentary,
+                text: "Checking public sources".into(),
+                annotations: Vec::new(),
+            },
+        });
+        store.apply(vec![TranscriptOp::Item { item: streaming }]);
+        let initial_gen = store.item("msg-1").expect("streaming item").generation();
+
+        store.apply(vec![TranscriptOp::AppendText {
+            id: "msg-1".into(),
+            text: " now.".into(),
+        }]);
+        assert_eq!(store.item("msg-1").unwrap().generation(), initial_gen);
+
+        let completed = Arc::new(TranscriptItem {
+            id: "msg-1".into(),
+            inherited: false,
+            recorded_at_ms: 1000,
+            turn_id: Some("turn-1".into()),
+            state: TranscriptItemState::Complete,
+            terminal: false,
+            starts_turn: false,
+            resumed: false,
+            target: None,
+            content: TranscriptItemContent::Assistant {
+                phase: ModelStepContentPhase::Commentary,
+                text: "Checking public sources now.".into(),
+                annotations: Vec::new(),
+            },
+        });
+        store.apply(vec![TranscriptOp::Item { item: completed }]);
+        assert_eq!(store.item("msg-1").unwrap().generation(), initial_gen);
     }
 }

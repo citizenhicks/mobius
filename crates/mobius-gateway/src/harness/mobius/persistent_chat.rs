@@ -20,7 +20,6 @@ struct Definition {
     list_routines: String,
     schedule_routine: String,
     routine_command: String,
-    emit_hook: String,
     list_subscriptions: String,
     set_subscription: String,
     delete_subscription: String,
@@ -36,7 +35,7 @@ struct Text {
     symbol: FrontendSymbol,
     description: String,
     prompt: String,
-    tools: [Arc<ToolDefinition>; 7],
+    tools: [Arc<ToolDefinition>; 6],
     check_prompt: String,
     report: Arc<ToolDefinition>,
 }
@@ -139,7 +138,6 @@ enum Action {
     Reporting,
     Subscribe,
     Unsubscribe,
-    Emit,
 }
 impl Action {
     fn name(self) -> &'static str {
@@ -150,7 +148,6 @@ impl Action {
             Self::Reporting => "list_subscriptions",
             Self::Subscribe => "set_subscription",
             Self::Unsubscribe => "delete_subscription",
-            Self::Emit => "emit_hook",
         }
     }
 
@@ -182,11 +179,6 @@ impl Action {
                 json!({"binding_id":{"type":"string"}}),
                 vec!["binding_id"],
             ),
-            Self::Emit => (
-                std::mem::take(&mut text.emit_hook),
-                json!({"name":{"type":"string"},"data":{}}),
-                vec!["name", "data"],
-            ),
         };
         let mut parameters = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
         if matches!(self, Self::Create | Self::Command | Self::Subscribe)
@@ -201,14 +193,13 @@ impl Action {
         }
     }
 }
-const ACTIONS: [Action; 7] = [
+const ACTIONS: [Action; 6] = [
     Action::List,
     Action::Create,
     Action::Command,
     Action::Reporting,
     Action::Subscribe,
     Action::Unsubscribe,
-    Action::Emit,
 ];
 struct RoutineTool {
     action: Action,
@@ -297,15 +288,8 @@ impl Tool for RoutineTool {
                         .map_err(rejected)?;
                     json!({"deleted":true})
                 }
-                Action::Emit => {
-                    let args: EmitArgs = serde_json::from_value(arguments)?;
-                    serde_json::to_value(
-                        host.emit_bot_hook(&self.bot_id, &args.name, args.data, &context.call_id)
-                            .await
-                            .map_err(rejected)?,
-                    )?
-                }
             };
+            drop(host);
             Ok(serde_json::to_string(&result)?.into())
         })
     }
@@ -422,12 +406,6 @@ struct SubscriptionArgs {
 #[serde(deny_unknown_fields)]
 struct DeleteSubscriptionArgs {
     binding_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmitArgs {
-    name: String,
-    data: Value,
 }
 fn rejected(crate::host::Rejection { message, .. }: crate::host::Rejection) -> mobius::Error {
     mobius::Error::Tool(message.to_string())

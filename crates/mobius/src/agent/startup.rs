@@ -75,7 +75,11 @@ pub async fn create_agent(mut config: AgentConfig) -> Result<Agent> {
     } else {
         // Children start from the root's unstarted composition, which startup consumes below.
         let root = Arc::new(config.child_configuration());
-        (ChildAgents(Arc::downgrade(&root)), Some(root))
+        let workspace = config.sandbox.workspace_root();
+        (
+            ChildAgents::new(Arc::downgrade(&root), workspace),
+            Some(root),
+        )
     };
     config.middleware = Arc::new(
         config

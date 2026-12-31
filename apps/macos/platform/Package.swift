@@ -6,19 +6,20 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [.library(name: "MobiusNative", type: .dynamic, targets: ["MobiusNative"])],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.4"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.7"),
     ],
     targets: [
         .binaryTarget(
             name: "LiveKitWebRTC",
             url:
-                "https://github.com/livekit/webrtc-xcframework/releases/download/150.7871.09/LiveKitWebRTC.xcframework.zip",
-            checksum: "4ce3ba4041b94128c8e8bf7b2bc0ad9371af61dc65588b8023f4562db5c3c653"
+                "https://github.com/livekit/webrtc-xcframework/releases/download/150.7871.10/LiveKitWebRTC.xcframework.zip",
+            checksum: "8a521ec9ce843b143310c92260077717d3ddb4df82c21f3d99da92c455b7dd60"
         ),
         .target(
             name: "MobiusNative",
             dependencies: [
-                "LiveKitWebRTC",
+                "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ], path: ".",
             exclude: ["tests", "resources", "Info.plist", "Mobius.entitlements"],
@@ -27,7 +28,7 @@ let package = Package(
                 "NativePanel.swift", "ChannelRing.swift",
                 "NativeTitles.swift", "NativeRecaps.swift", "OnDeviceWriters.swift", "NativeVoice.swift", "NativePaths.swift", "NativeCloud.swift",
                 "NativeThumbnails.swift",
-                "NativeCloudClient.swift", "NativeCloudHTTP.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
+                "NativeCloudClient.swift", "NativeCloudHTTP.swift", "NativeUpdates.swift", "NativeTerminal.swift", "NativeStatusItem.swift", "desktop",
             ]),
         .testTarget(name: "MobiusNativeTests", dependencies: ["MobiusNative"], path: "tests"),
     ]

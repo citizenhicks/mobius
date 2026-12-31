@@ -235,18 +235,25 @@ impl GatewaySandbox {
         self.desktop_use.lock().await.take();
     }
 
-    fn isolated_backend(&self) -> Result<Self> {
+    fn isolated_backend_in(&self, root: Option<&Path>, extra_writable: &[PathBuf]) -> Result<Self> {
         self.check_execution()?;
-        let delegate = self.delegate.isolated_execution()?;
-        let full_access_delegate = self
-            .full_access_delegate
-            .isolated_execution()?
-            .share_temporary_directory(&delegate)?;
+        let (delegate, full_access_delegate) = match root {
+            Some(root) => (
+                self.delegate.isolated_execution_in(root, extra_writable)?,
+                self.full_access_delegate
+                    .isolated_execution_in(root, extra_writable)?,
+            ),
+            None => (
+                self.delegate.isolated_execution()?,
+                self.full_access_delegate.isolated_execution()?,
+            ),
+        };
+        let full_access_delegate = full_access_delegate.share_temporary_directory(&delegate)?;
         Ok(Self {
             delegate: std::sync::Arc::new(delegate),
             full_access_delegate: std::sync::Arc::new(full_access_delegate),
             // Isolated execution shares desktop devices while giving each backend its own execution state.
-            desktop: self.desktop.clone(), // rules-allow: isolated execution shares desktop devices
+            desktop: self.desktop.as_ref().map(std::sync::Arc::clone),
             remote_desktop: self.remote_desktop.as_ref().map(std::sync::Arc::clone),
             desktop_use: tokio::sync::Mutex::new(None),
         })
@@ -486,7 +493,21 @@ impl SandboxBackend for GatewaySandbox {
     }
 
     fn isolated_execution(&self) -> Result<std::sync::Arc<dyn SandboxBackend>> {
-        Ok(std::sync::Arc::new(self.isolated_backend()?))
+        Ok(std::sync::Arc::new(self.isolated_backend_in(None, &[])?))
+    }
+
+    fn isolated_execution_in(
+        &self,
+        root: &Path,
+        extra_writable: &[PathBuf],
+    ) -> Result<std::sync::Arc<dyn SandboxBackend>> {
+        Ok(std::sync::Arc::new(
+            self.isolated_backend_in(Some(root), extra_writable)?,
+        ))
+    }
+
+    fn workspace_root(&self) -> Option<&Path> {
+        Some(self.delegate.workspace_root())
     }
 
     fn temporary_directory(&self) -> Option<PathBuf> {
@@ -708,23 +729,24 @@ mod tests {
 
     #[test]
     fn every_provider_api_key_environment_is_hidden_from_commands() {
-        assert_eq!(
-            provider_credential_environment().collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                "A2AGENT_API_KEY",
-                "AIMLAPI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "DEEPSEEK_API_KEY",
-                "LITELLM_API_KEY",
-                "MARTLLM_API_KEY",
-                "MISTRAL_API_KEY",
-                "MOONSHOT_API_KEY",
-                "OPENAI_API_KEY",
-                "OPENROUTER_API_KEY",
-                "TINKER_API_KEY",
-                "TRUSTEDROUTER_API_KEY",
-            ])
-        );
+        let hidden: BTreeSet<_> = provider_credential_environment().collect();
+        let advertised: BTreeSet<_> = providers()
+            .iter()
+            .filter_map(|definition| match definition.auth() {
+                ProviderAuth::ApiKey(environment) => Some(environment),
+                ProviderAuth::Browser(_) => None,
+            })
+            .collect();
+        assert_eq!(hidden, advertised);
+        assert!(hidden.contains("OPENAI_API_KEY"));
+        assert!(hidden.contains("ANTHROPIC_API_KEY"));
+        assert!(hidden.iter().all(|name| {
+            !name.is_empty()
+                && name.ends_with("_API_KEY")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        }));
     }
 
     #[tokio::test]

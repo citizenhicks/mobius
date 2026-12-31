@@ -127,6 +127,80 @@ pub(in crate::frontend) async fn new_chats(
 }
 
 /// Shared gateway preference picker used by the chat and dashboard.
+pub(in crate::frontend) async fn bot_swarm(
+    terminal: &mut Screen,
+    sender: &GatewaySender,
+    events: &mut GatewayEvents,
+    gateway: &mut ReadyPayload,
+) -> Result<()> {
+    let current_enabled = gateway.agent_catalog.bot_swarm;
+    let choices = [(false, "Off"), (true, "On")];
+    let mut index = usize::from(current_enabled);
+    loop {
+        terminal.draw(|frame| {
+            let mut lines = vec![
+                brand_header("Bot swarm"),
+                Line::styled(
+                    "  Allow Bots to discover, message, and observe each other.",
+                    current().style(Role::Muted),
+                ),
+                Line::from(""),
+            ];
+            for (row, (enabled, label)) in choices.iter().enumerate() {
+                let marker = if *enabled == current_enabled {
+                    STATUS_ACTIVE
+                } else {
+                    STATUS_IDLE
+                };
+                lines.push(Line::styled(
+                    format!("  {marker} {label}"),
+                    current().style(if row == index {
+                        Role::Selection
+                    } else {
+                        Role::Text
+                    }),
+                ));
+            }
+            lines.push(Line::from(""));
+            lines.push(key_legend_indented(&[
+                ("↑↓", "choose"),
+                ("enter", "save"),
+                ("esc", "back"),
+            ]));
+            let area = crate::frontend::terminal::page_canvas(frame, PAGE_WIDTH_COMPACT);
+            frame.render_widget(Paragraph::new(lines), area);
+        })?;
+        for event in next_input_batch().await {
+            let Event::Key(key) = event? else {
+                continue;
+            };
+            if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+                continue;
+            }
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
+                KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => {
+                    index = 1 - index;
+                }
+                KeyCode::Enter => {
+                    let Some(&(enabled, _)) = choices.get(index) else {
+                        continue;
+                    };
+                    return save_preference(sender, events, gateway, |request_id| {
+                        ClientMessage::ConfigureBotSwarm {
+                            request_id,
+                            enabled,
+                        }
+                    })
+                    .await;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Shared gateway preference picker used by the chat and dashboard.
 pub(in crate::frontend) async fn dictation(
     terminal: &mut Screen,
     sender: &GatewaySender,

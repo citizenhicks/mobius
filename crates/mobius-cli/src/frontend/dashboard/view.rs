@@ -88,6 +88,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &mut DashboardState)
                     ("p", "provider"),
                     ("n", "new chats"),
                     ("i", "dictation"),
+                    ("s", "bot swarm"),
                     ("r", "refresh"),
                     ("q", "quit"),
                 ])),

@@ -26,8 +26,9 @@ use crate::{
             policy::{self, Decision},
             record::LayerRecord,
             scene::{
-                LayerContent, LayerFrame, LayerKey, decode_layer_tile, layer_tile_id,
-                layer_tile_texture_id, translate_primitive, visible_bounds,
+                LayerContent, LayerFrame, LayerKey, decode_layer_tile, insert_clipped,
+                layer_tile_id, layer_tile_texture_id, move_with_clip, translate_primitive,
+                visible_bounds,
             },
             tiles::{dirty_tiles, tile_hashes},
         },
@@ -620,9 +621,7 @@ fn insert_overlay(
     viewports: Viewports,
 ) {
     for primitive in overlay {
-        let mut primitive = translate_primitive(primitive, translation);
-        clip_primitive(&mut primitive, viewports);
-        scene.insert_primitive(primitive);
+        insert_clipped(scene, primitive, translation, &viewports);
     }
 }
 
@@ -631,9 +630,9 @@ fn insert_overlay(
 /// primitive's but a path's, and on [`snap_path`]'s grid, as
 /// `Window::paint_path` takes it, for paths.
 #[derive(Clone, Copy)]
-struct Viewports {
-    snapped: Bounds<ScaledPixels>,
-    exact: Bounds<ScaledPixels>,
+pub(super) struct Viewports {
+    pub(super) snapped: Bounds<ScaledPixels>,
+    pub(super) exact: Bounds<ScaledPixels>,
 }
 
 fn viewports(window: &Window) -> Viewports {
@@ -812,14 +811,9 @@ pub(crate) fn draw_into_frame<'a>(
 pub(crate) fn draw_motion_into_frame(
     window: &mut Window,
     source: &Scene,
-    range: std::ops::Range<usize>,
+    operations: &[PaintOperation],
 ) {
-    draw_operations(
-        window,
-        &source.paint_operations[range],
-        Point::default(),
-        Some(source),
-    );
+    draw_operations(window, operations, Point::default(), Some(source));
 }
 
 fn draw_operations<'a>(
@@ -832,23 +826,27 @@ fn draw_operations<'a>(
     let viewport = viewports.snapped;
     let scene = &mut window.next_frame.scene;
     let mut motions = FxHashMap::default();
+    let in_motion = source.is_some() || crate::fast::motion::current(scene) != 0;
     // A split quad's pieces are inserted together, as they were painted.
     let mut quads = crate::fast::scene::QuadRun::default();
-    for operation in operations {
-        if source.is_none() && let PaintOperation::Primitive(primitive @ Primitive::Quad(_)) = operation {
-            let mut primitive = translate_primitive(primitive, delta);
-            clip_primitive(&mut primitive, viewports);
-            if let Primitive::Quad(quad) = primitive {
-                quads.push(scene, quad);
-            }
+    let mut operations = operations.into_iter().peekable();
+    while let Some(operation) = operations.next() {
+        if !in_motion
+            && let PaintOperation::Primitive(Primitive::Quad(quad)) = operation
+        {
+            let mut quad = *quad;
+            quad.bounds.origin = quad.bounds.origin + delta;
+            quad.content_mask.bounds.origin = quad.content_mask.bounds.origin + delta;
+            quad.content_mask.bounds = quad.content_mask.bounds.intersect(&viewport);
+            quads.push(scene, quad);
             continue;
         }
         quads.flush(scene);
         match operation {
             PaintOperation::Primitive(primitive) => {
-                let mut primitive = translate_primitive(primitive, delta);
-                clip_primitive(&mut primitive, viewports);
                 if let Some(source) = source {
+                    let mut primitive = primitive.clone();
+                    move_with_clip(&mut primitive, delta, Some(&viewports));
                     crate::fast::motion::remap_primitive(
                         scene,
                         source,
@@ -857,8 +855,10 @@ fn draw_operations<'a>(
                         &crate::fast::motion::Scope::default(),
                     );
                     scene.insert_replayed(primitive, source);
-                } else {
-                    scene.insert_primitive(primitive);
+                } else if in_motion
+                    || !scene.insert_text_run(primitive, &mut operations, delta, viewport)
+                {
+                    insert_clipped(scene, primitive, delta, &viewports);
                 }
             }
             PaintOperation::StartLayer(bounds) => {
@@ -875,28 +875,6 @@ fn draw_operations<'a>(
         }
     }
     quads.flush(scene);
-}
-
-/// Narrows every content mask `primitive` carries to `viewports`.
-fn clip_primitive(primitive: &mut Primitive, viewports: Viewports) {
-    let mask = match primitive {
-        Primitive::Path(_) => &viewports.exact,
-        _ => &viewports.snapped,
-    };
-    let clip = |content_mask: &mut ContentMask<ScaledPixels>| {
-        content_mask.bounds = content_mask.bounds.intersect(mask);
-    };
-    match primitive {
-        Primitive::Shadow(p) => clip(&mut p.content_mask),
-        Primitive::Quad(p) => clip(&mut p.content_mask),
-        Primitive::Path(p) => p.clip_content_mask(mask),
-        Primitive::Underline(p) => clip(&mut p.content_mask),
-        Primitive::MonochromeSprite(p) => clip(&mut p.content_mask),
-        Primitive::SubpixelSprite(p) => clip(&mut p.content_mask),
-        Primitive::PolychromeSprite(p) => clip(&mut p.content_mask),
-        Primitive::Surface(p) => clip(&mut p.content_mask),
-        Primitive::NativeView(p) => clip(&mut p.content_mask),
-    }
 }
 
 /// Every tile of `hashes`, sorted.
@@ -938,7 +916,7 @@ fn repaint(
     mem::swap(&mut window.next_frame.scene, &mut painting.scene);
     window.content_mask_stack.pop();
     if crate::fast::motion::has_motion(&painting.scene) || !painting.scene.animations.is_empty() {
-        draw_motion_into_frame(window, &painting.scene, 0..painting.scene.len());
+        draw_motion_into_frame(window, &painting.scene, &painting.scene.paint_operations);
         layer_mut(window, &painting.id).record = None;
         policy::defer_unbaked(window, &painting.id);
         window.request_animation_frame();
@@ -1001,6 +979,7 @@ fn repaint(
         hovers,
         dependencies: painting.dependencies.union(&paint_dependencies),
         views,
+        handing: RenderDependencies::default(),
         has_paths,
         overlay,
         view_layouts: Rc::new(mem::take(&mut painting.view_layouts)),
