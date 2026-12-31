@@ -530,8 +530,14 @@ impl ProviderCredential {
 }
 
 /// Constructs one model from settings with the endpoint and tool discovery already resolved.
-type ProviderBuilder =
-    fn(ProviderBuildConfig, BaseUrl, ToolDiscoveryMode) -> Result<Arc<dyn Model>>;
+type CustomBuilder = fn(ProviderBuildConfig, BaseUrl, ToolDiscoveryMode) -> Result<Arc<dyn Model>>;
+type CompatibleBuilder =
+    fn(&ProviderDefinition, ProviderBuildConfig, BaseUrl) -> Result<Arc<dyn Model>>;
+
+enum ProviderBuilder {
+    Custom(CustomBuilder),
+    Compatible(CompatibleBuilder),
+}
 
 /// Reports whether an endpoint selection uses the provider-advertised default.
 /// An omitted selection uses the default endpoint.
@@ -602,6 +608,38 @@ impl std::fmt::Debug for ProviderDefinition {
 
 impl ProviderDefinition {
     pub(super) fn from_metadata(
+        id: &'static str,
+        metadata: &'static ProviderMetadata,
+        auth: ProviderAuth,
+        catalog: Option<&'static ModelCatalog>,
+        builder: CustomBuilder,
+    ) -> Self {
+        Self::new_definition(
+            id,
+            metadata,
+            auth,
+            catalog,
+            ProviderBuilder::Custom(builder),
+        )
+    }
+
+    pub(super) fn from_compatible(
+        id: &'static str,
+        metadata: &'static ProviderMetadata,
+        auth: ProviderAuth,
+        catalog: Option<&'static ModelCatalog>,
+        builder: CompatibleBuilder,
+    ) -> Self {
+        Self::new_definition(
+            id,
+            metadata,
+            auth,
+            catalog,
+            ProviderBuilder::Compatible(builder),
+        )
+    }
+
+    fn new_definition(
         id: &'static str,
         metadata: &'static ProviderMetadata,
         auth: ProviderAuth,
@@ -933,7 +971,10 @@ impl ProviderDefinition {
             .tool_discovery
             .unwrap_or_else(|| self.tool_discovery(&config.model, Some(base_url.as_str())));
         self.validate_tool_discovery(tool_discovery)?;
-        let model = (self.builder)(config, base_url, tool_discovery)?;
+        let model = match self.builder {
+            ProviderBuilder::Custom(build) => build(config, base_url, tool_discovery)?,
+            ProviderBuilder::Compatible(build) => build(self, config, base_url)?,
+        };
         if model.tool_discovery() != tool_discovery {
             return Err(Error::Internal(format!(
                 "provider `{}` built a model with inconsistent tool discovery",
@@ -1233,8 +1274,8 @@ impl std::fmt::Display for BaseUrl {
     }
 }
 
-static PROVIDERS: std::sync::LazyLock<[ProviderDefinition; 15]> = std::sync::LazyLock::new(|| {
-    [
+static PROVIDERS: std::sync::LazyLock<Box<[ProviderDefinition]>> = std::sync::LazyLock::new(|| {
+    let mut providers = vec![
         super::openai_socket::provider(),
         super::openai_codex::provider(),
         super::deepseek::provider(),
@@ -1242,21 +1283,19 @@ static PROVIDERS: std::sync::LazyLock<[ProviderDefinition; 15]> = std::sync::Laz
         super::mistral::provider(),
         super::openrouter::provider(),
         super::a2agent::provider(),
-        super::aimlapi::provider(),
         super::litellm::provider(),
         super::tinker::provider(),
-        super::trustedrouter::provider(),
-        super::martllm::provider(),
-        super::aiapi_network::provider(),
-        super::anthropic::provider(),
-        super::openai::generic_provider(),
-    ]
+    ];
+    providers.extend(super::compatible::providers());
+    providers.push(super::anthropic::provider());
+    providers.push(super::openai::generic_provider());
+    providers.into_boxed_slice()
 });
 
 /// Returns every built-in provider in setup-menu order.
 #[must_use]
 pub fn providers() -> &'static [ProviderDefinition] {
-    &*PROVIDERS
+    &PROVIDERS
 }
 
 /// Returns the provider used by an unconfigured composition.

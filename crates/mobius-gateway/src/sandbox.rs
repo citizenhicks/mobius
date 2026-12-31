@@ -729,24 +729,24 @@ mod tests {
 
     #[test]
     fn every_provider_api_key_environment_is_hidden_from_commands() {
-        assert_eq!(
-            provider_credential_environment().collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                "A2AGENT_API_KEY",
-                "AIAPI_NETWORK_API_KEY",
-                "AIMLAPI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "DEEPSEEK_API_KEY",
-                "LITELLM_API_KEY",
-                "MARTLLM_API_KEY",
-                "MISTRAL_API_KEY",
-                "MOONSHOT_API_KEY",
-                "OPENAI_API_KEY",
-                "OPENROUTER_API_KEY",
-                "TINKER_API_KEY",
-                "TRUSTEDROUTER_API_KEY",
-            ])
-        );
+        let hidden: BTreeSet<_> = provider_credential_environment().collect();
+        let advertised: BTreeSet<_> = providers()
+            .iter()
+            .filter_map(|definition| match definition.auth() {
+                ProviderAuth::ApiKey(environment) => Some(environment),
+                ProviderAuth::Browser(_) => None,
+            })
+            .collect();
+        assert_eq!(hidden, advertised);
+        assert!(hidden.contains("OPENAI_API_KEY"));
+        assert!(hidden.contains("ANTHROPIC_API_KEY"));
+        assert!(hidden.iter().all(|name| {
+            !name.is_empty()
+                && name.ends_with("_API_KEY")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        }));
     }
 
     #[tokio::test]

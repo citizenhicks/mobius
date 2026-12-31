@@ -97,7 +97,7 @@ just test                                       # run workspace tests
 just complexity && just rules                   # Clippy + project rules
 ```
 
-Read [AGENTS.md](AGENTS.md) for architecture boundaries and release contracts. Promotions between `dev`, `nightly`, and `main` run through [Prepare contribution](.github/workflows/prepare-contribution.yml) and the [branch policy](.github/check-lane.py). [Issues](https://github.com/citizenhicks/mobius/issues) and PRs are welcome.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for adding providers and running checks, and [AGENTS.md](AGENTS.md) for architecture boundaries and release contracts. Promotions between `dev`, `nightly`, and `main` run through [Prepare contribution](.github/workflows/prepare-contribution.yml) and the [branch policy](.github/check-lane.py). [Issues](https://github.com/citizenhicks/mobius/issues) and PRs are welcome.
 
 ## Documentation
 

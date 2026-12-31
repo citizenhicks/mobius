@@ -12,6 +12,7 @@ publish.workspace = true
 keywords = ["agent", "ai", "llm", "openai", "tools"]
 categories = ["asynchronous", "development-tools"]
 include = [
+    "/build.rs",
     "/src/**",
     "!/src/middleware/tools/tests/apply_patch_scenarios/**",
     "/tests/**",

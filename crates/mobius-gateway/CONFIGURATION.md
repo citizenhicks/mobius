@@ -128,7 +128,8 @@ default-host credentials are not silently reused for a proxy. A browser-authenti
 custom endpoint must first be registered by the local operator. Paired clients may
 reuse that registered endpoint, but cannot introduce or retarget it.
 
-Typed embedded TOMLs beside `src/backend/model/` adapters own provider labels,
+Typed embedded TOMLs beside `src/backend/model/` adapters (and under `src/backend/model/compatible/`
+for declarative host-pinned Chat Completions providers) own provider labels,
 descriptions, credential environment names, wire headers, search modes, OAuth parameters,
 realtime endpoints/voices and model catalogs. Middleware prompts, labels and default policies
 live beside their owners. Distributors can edit those source defaults without changing

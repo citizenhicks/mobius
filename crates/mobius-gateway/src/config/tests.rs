@@ -1010,93 +1010,53 @@ fn custom_compatible_origin_only_offers_explicit_voice_models() {
 }
 
 #[test]
-fn aimlapi_advertises_its_native_chat_endpoint_and_model_presets() {
+fn chat_completions_providers_advertise_their_native_endpoint_and_model_presets() {
     use crate::wire::ProviderModelKind;
+    use mobius::backend::model::provider::providers;
     use mobius::protocol::FrontendSettingValue;
 
     assert_eq!(
         AgentComposition::default().provider.provider,
         "openai_socket"
     );
-    let definition = provider("aimlapi").unwrap();
-    let groups = provider_catalog::model_groups(definition, definition.default_base_url(), None);
-    let supported: Vec<_> = groups.iter().filter(|g| g.supported).collect();
-    let [language] = supported.as_slice() else {
-        panic!("only the language group is supported")
-    };
-    assert_eq!(language.kind, ProviderModelKind::Language);
-    assert!(language.editable && language.test_description.is_some());
-    assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
-        && f.value == FrontendSettingValue::String("chat/completions".into())));
-    assert!(language.models.iter().any(|m| m.id == "openai/gpt-6.2-sol"));
-}
-
-#[test]
-fn trustedrouter_advertises_its_native_chat_endpoint_and_model_presets() {
-    use crate::wire::ProviderModelKind;
-    use mobius::protocol::FrontendSettingValue;
-
-    let definition = provider("trustedrouter").unwrap();
-    let groups = provider_catalog::model_groups(definition, definition.default_base_url(), None);
-    let supported: Vec<_> = groups.iter().filter(|g| g.supported).collect();
-    let [language] = supported.as_slice() else {
-        panic!("only the language group is supported")
-    };
-    assert_eq!(language.kind, ProviderModelKind::Language);
-    assert!(language.editable && language.test_description.is_some());
-    assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
-        && f.value == FrontendSettingValue::String("chat/completions".into())));
-    assert!(
-        language
-            .models
+    let mut checked = 0usize;
+    for definition in providers() {
+        let groups =
+            provider_catalog::model_groups(definition, definition.default_base_url(), None);
+        let Some(language) = groups
             .iter()
-            .any(|m| m.id == "deepseek/deepseek-v4.1-flash")
-    );
-}
-
-#[test]
-fn martllm_advertises_its_native_chat_endpoint_and_model_presets() {
-    use crate::wire::ProviderModelKind;
-    use mobius::protocol::FrontendSettingValue;
-
-    let definition = provider("martllm").unwrap();
-    let groups = provider_catalog::model_groups(definition, definition.default_base_url(), None);
-    let supported: Vec<_> = groups.iter().filter(|g| g.supported).collect();
-    let [language] = supported.as_slice() else {
-        panic!("only the language group is supported")
-    };
-    assert_eq!(language.kind, ProviderModelKind::Language);
-    assert!(language.editable && language.test_description.is_some());
-    assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
-        && f.value == FrontendSettingValue::String("chat/completions".into())));
+            .find(|group| group.kind == ProviderModelKind::Language && group.supported)
+        else {
+            continue;
+        };
+        let is_chat = language.fields.iter().any(|field| {
+            field.setting.id == "endpoint"
+                && field.value == FrontendSettingValue::String("chat/completions".into())
+        });
+        if !is_chat || definition.models().is_empty() {
+            continue;
+        }
+        assert!(
+            language.editable && language.test_description.is_some(),
+            "{}",
+            definition.id()
+        );
+        let default_model = definition
+            .default_model()
+            .expect("catalog-backed chat provider advertises a default model");
+        assert!(
+            language
+                .models
+                .iter()
+                .any(|model| model.id == default_model),
+            "{} missing default model {default_model}",
+            definition.id()
+        );
+        checked += 1;
+    }
     assert!(
-        language
-            .models
-            .iter()
-            .any(|m| m.id == "deepseek/deepseek-v4.1-flash")
-    );
-}
-
-#[test]
-fn aiapi_network_advertises_its_native_chat_endpoint_and_model_presets() {
-    use crate::wire::ProviderModelKind;
-    use mobius::protocol::FrontendSettingValue;
-
-    let definition = provider("aiapi_network").unwrap();
-    let groups = provider_catalog::model_groups(definition, definition.default_base_url(), None);
-    let supported: Vec<_> = groups.iter().filter(|g| g.supported).collect();
-    let [language] = supported.as_slice() else {
-        panic!("only the language group is supported")
-    };
-    assert_eq!(language.kind, ProviderModelKind::Language);
-    assert!(language.editable && language.test_description.is_some());
-    assert!(language.fields.iter().any(|f| f.setting.id == "endpoint"
-        && f.value == FrontendSettingValue::String("chat/completions".into())));
-    assert!(
-        language
-            .models
-            .iter()
-            .any(|m| m.id == "deepseek-v4.1-flash")
+        checked >= 5,
+        "expected every catalog-backed chat provider to be checked, got {checked}"
     );
 }
 
