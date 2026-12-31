@@ -200,6 +200,18 @@ pub async fn connect_tls(
     port: u16,
     compatibility: Compatibility,
 ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let stream = TcpStream::connect((host, port)).await?;
+    connect_tls_stream(host, stream, compatibility).await
+}
+
+/// Upgrades an already-connected TCP stream to TLS using the selected compatibility policy.
+/// # Errors
+/// Returns certificate and TLS handshake validation errors.
+pub async fn connect_tls_stream(
+    host: &str,
+    stream: TcpStream,
+    compatibility: Compatibility,
+) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let profile = match compatibility {
         Compatibility::PostQuantum => Profile::External(TrustRoots::Operator),
         Compatibility::ConventionalPublic => Profile::Compatible(TrustRoots::Public),
@@ -208,7 +220,6 @@ pub async fn connect_tls(
     let name = ServerName::try_from(host)
         .map_err(io::Error::other)?
         .to_owned();
-    let stream = TcpStream::connect((host, port)).await?;
     tokio_rustls::TlsConnector::from(config)
         .connect(name, stream)
         .await

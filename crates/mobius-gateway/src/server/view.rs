@@ -17,8 +17,9 @@ use mobius::protocol::SessionFileLimits;
 
 pub(super) struct ClientView {
     pub(super) desktop_transport: bool,
+    pub(super) watch_https: bool,
+    pub(super) public_base_url: Option<Arc<str>>,
     pub(super) watch_presets: &'static [ReceiverPreset],
-    pub(super) automation_recipes: Vec<AutomationRecipe>,
     pub(super) watch_setup: Option<Arc<str>>,
     pub(super) local: bool,
     pub(super) client: crate::wire::ClientCapabilities,
@@ -52,9 +53,10 @@ impl ClientView {
     pub(super) fn new(CatalogHint { known, skip }: CatalogHint) -> Self {
         Self {
             desktop_transport: false,
+            watch_https: false,
+            public_base_url: None,
             watch_setup: None,
             watch_presets: &[],
-            automation_recipes: Vec::new(),
             local: false,
             client: crate::wire::ClientCapabilities::default(),
             skip,
@@ -97,6 +99,22 @@ impl ClientView {
             }
         }
         let empty_catalog = AgentCatalog::default();
+        let mut merged_presets: Vec<&ReceiverPreset> =
+            Vec::with_capacity(self.watch_presets.len() + payload.agent_catalog.extensions.len());
+        for ext in &payload.agent_catalog.extensions {
+            if ext.auth_state != crate::wire::ConnectorAuthState::Disconnected
+                && let Some(preset) = ext.trigger.as_deref()
+                && (self.watch_https || preset.config.is_none())
+            {
+                merged_presets.push(preset);
+            }
+        }
+        merged_presets.extend(self.watch_presets.iter());
+        let merged_recipes = if self.watch_presets.is_empty() {
+            Vec::new()
+        } else {
+            crate::bots::automation_recipes(self.watch_https, &payload.agent_catalog.extensions)
+        };
         let encoded = CatalogFrame::new(
             crate::wire::WIRE,
             request_id,
@@ -105,8 +123,8 @@ impl ClientView {
                 &omitted,
                 viewable,
                 &empty_catalog,
-                self.watch_presets,
-                &self.automation_recipes,
+                merged_presets,
+                &merged_recipes,
             ),
         );
         write_frame(writer, &encoded).await?;
@@ -301,7 +319,7 @@ struct CatalogPayload<'frame> {
     gateway_version: &'frame str,
     machine_name: &'frame str,
     computer_view: ComputerView,
-    watch_presets: &'frame [ReceiverPreset],
+    watch_presets: Vec<&'frame ReceiverPreset>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     automation_recipes: &'frame [AutomationRecipe],
     bots: &'frame [BotRecord],
@@ -323,7 +341,7 @@ impl<'frame> CatalogPayload<'frame> {
         omitted: &'frame BTreeSet<ReadySection>,
         viewable: bool,
         empty_catalog: &'frame AgentCatalog,
-        watch_presets: &'frame [ReceiverPreset],
+        watch_presets: Vec<&'frame ReceiverPreset>,
         automation_recipes: &'frame [AutomationRecipe],
     ) -> Self {
         let sent = |section| !omitted.contains(&section);

@@ -94,7 +94,7 @@ pub(super) fn check_composition(
     let settings = crate::config::validate_bot_compatibility(gateway, config, models.catalogs())
         .map_err(invalid_config)?;
     ExtensionStore::new(&state.store)
-        .resolve(gateway, &config.extensions)
+        .resolve(gateway, &config.extensions, &state.connector_credentials)
         .map_err(invalid_config)?;
     Ok(settings)
 }

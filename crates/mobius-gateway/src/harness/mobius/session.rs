@@ -289,6 +289,7 @@ async fn prepared_bot(context: &HarnessContext, spec: &ChatSpec) -> Result<Arc<P
                 runtime_bot,
                 &context.store,
                 &context.credentials,
+                Arc::clone(&context.connector_credentials),
                 Arc::clone(&context.session_files),
                 epoch,
                 Arc::clone(context.remote_desktop.configuration()),

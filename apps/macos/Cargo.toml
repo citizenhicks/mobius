@@ -1,6 +1,6 @@
 [package]
 name = "mobius-desktop"
-version = "0.19.0"
+version = "0.20.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [package.metadata.bundle]
-build-number = 93
+build-number = 94
 
 [[bin]]
 name = "mobius-desktop"

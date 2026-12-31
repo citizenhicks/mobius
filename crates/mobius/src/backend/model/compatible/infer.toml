@@ -1,0 +1,49 @@
+# Provider-owned model catalog, checked 2026-12-31 against
+# https://infer.flow7.org/api/public/catalog: each entry's Low cost route is available and
+# lists tool calling and text input. Context windows are the catalog's per-model limits.
+# Low cost routes list no image input; for images, type the model's `:official` ID.
+# Any other catalog ID (`infer/<model>:<route>`) can be typed in setup.
+# No reasoning presets: effort parameters differ between upstream vendors.
+default_model = "infer/claude-sonnet-5-6:low-cost"
+
+[[models]]
+id = "infer/claude-sonnet-5-6:low-cost"
+label = "Claude Sonnet 5.6 (Low cost)"
+description = "Anthropic's Claude Sonnet 5.6 on Infer's Low cost route"
+context_window = 1000000
+tool_discovery = "rebuild"
+
+[[models]]
+id = "infer/claude-opus-5-6:low-cost"
+label = "Claude Opus 5.6 (Low cost)"
+description = "Anthropic's Claude Opus 5.6 on Infer's Low cost route"
+context_window = 1000000
+tool_discovery = "rebuild"
+
+[[models]]
+id = "infer/claude-fable-5-2:low-cost"
+label = "Claude Fable 5.2 (Low cost)"
+description = "Anthropic's Claude Fable 5.2 on Infer's Low cost route"
+context_window = 1000000
+tool_discovery = "rebuild"
+
+[[models]]
+id = "infer/gpt-6.3-astra:low-cost"
+label = "GPT-6.3 Astra (Low cost)"
+description = "OpenAI's GPT-6.3 Astra on Infer's Low cost route"
+context_window = 271999
+tool_discovery = "rebuild"
+
+[[models]]
+id = "infer/gpt-6.2-sol:low-cost"
+label = "GPT-6.2 Sol (Low cost)"
+description = "OpenAI's GPT-6.2 Sol on Infer's Low cost route"
+context_window = 271999
+tool_discovery = "rebuild"
+
+[[models]]
+id = "infer/grok-4.7:low-cost"
+label = "Grok 4.7 (Low cost)"
+description = "xAI's Grok 4.7 on Infer's Low cost route"
+context_window = 199999
+tool_discovery = "rebuild"

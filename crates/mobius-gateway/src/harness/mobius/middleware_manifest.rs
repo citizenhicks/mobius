@@ -303,6 +303,7 @@ pub(crate) struct MobiusSettings {
     /// The subagents' default model route; `None` keeps the parent's.
     pub(crate) subagent_model_route: Option<Arc<str>>,
     pub(crate) session_page_size: NonZeroUsize,
+    pub(crate) connector_writes: mobius::middleware::extensions::ConnectorWritePolicy,
 }
 
 impl MobiusSettings {
@@ -342,6 +343,9 @@ impl MobiusSettings {
                 config,
                 mobius::middleware::sessions::MANIFEST.id,
                 "page_size",
+            )?,
+            connector_writes: mobius::middleware::extensions::ConnectorWritePolicy::from_settings(
+                |id| config.setting(mobius::middleware::extensions::MANIFEST.id, id),
             )?,
         })
     }

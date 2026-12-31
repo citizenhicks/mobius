@@ -1,6 +1,10 @@
-//! Owner-managed extension sources and immutable package snapshots.
+//! Owner-managed Connectors and immutable extension snapshots.
 
+pub(crate) mod credentials;
 mod git_https;
+pub(crate) mod http;
+pub(crate) mod mcp;
+pub(crate) mod oauth;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,15 +16,24 @@ use std::time::Duration;
 
 use mobius::backend::sandbox::CommandAuthorization;
 use mobius::middleware::extensions::{
-    ExtensionHook, ExtensionPackageKind, MANIFEST, inspect_package, valid_package_name,
+    ConnectorWritePolicy, ExtensionHook, ExtensionPackageKind, MANIFEST, inspect_package,
+    valid_package_name,
 };
+use mobius::middleware::tools::Tool;
+use mobius::protocol::FrontendSymbol;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::process::Command;
 use url::Url;
+use uuid::Uuid;
 
+use self::credentials::ConnectorCredentialStore;
+use self::mcp::{DiscoveredMcpTool, RemoteMcpTool};
 use crate::config::{ConfigStore, GatewayConfig};
-use crate::wire::{ExtensionHookRecord, ExtensionKind, ExtensionRecord};
+use crate::wire::{
+    AutomationRecipe, ConnectorAuthSpec, ConnectorAuthState, ConnectorSpec,
+    ConnectorWebhookProvision, ExtensionHookRecord, ExtensionKind, ExtensionRecord, ReceiverPreset,
+};
 use crate::{Error, Result};
 
 const MAX_EXTENSIONS: usize = 64;
@@ -44,14 +57,40 @@ pub(crate) struct ExtensionSource {
 pub(crate) struct InstalledExtension {
     pub(crate) kind: ExtensionKind,
     pub(crate) name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<Arc<str>>,
     pub(crate) description: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) symbol: Option<Arc<FrontendSymbol>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) icon_url: Option<Arc<str>>,
     pub(crate) version: Option<Arc<str>>,
-    pub(crate) source: ExtensionSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<ExtensionSource>,
+    #[serde(default)]
     pub(crate) resolved_revision: Arc<str>,
+    #[serde(default)]
     pub(crate) digest: Arc<str>,
+    #[serde(default)]
     pub(crate) skills: Arc<[String]>,
+    #[serde(default)]
     pub(crate) hooks: Arc<[ExtensionHookRecord]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trusted_hook_digest: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mcp_url: Option<Arc<str>>,
+    #[serde(default)]
+    pub(crate) auth: Arc<ConnectorAuthSpec>,
+    #[serde(default, skip_serializing_if = "slice_is_empty")]
+    pub(crate) discovered_tools: Arc<[DiscoveredMcpTool]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger: Option<Arc<ReceiverPreset>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) webhook_provision: Option<ConnectorWebhookProvision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recipe: Option<Arc<AutomationRecipe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) webhook_id: Option<Arc<str>>,
 }
 
 impl InstalledExtension {
@@ -60,12 +99,63 @@ impl InstalledExtension {
             .trusted_hook_digest
             .take()
             .filter(|_| staged.digest == self.digest);
+        if staged.discovered_tools.is_empty() && staged.mcp_url == self.mcp_url {
+            staged.discovered_tools = Arc::clone(&self.discovered_tools);
+        }
+        if staged.webhook_id.is_none() {
+            staged.webhook_id = self.webhook_id.as_ref().map(Arc::clone);
+        }
         *self = staged;
     }
 
     /// Whether the owner trusted this exact snapshot's hooks, or it declares none.
     fn hooks_trusted(&self) -> bool {
         self.hooks.is_empty() || self.trusted_hook_digest.as_ref() == Some(&self.digest)
+    }
+
+    /// Credential storage key for this Connector (shared OAuth group or connector ID).
+    pub(crate) fn auth_key<'a>(&'a self, id: &'a str) -> &'a str {
+        oauth::auth_key(id, &self.auth)
+    }
+
+    /// Current authentication state resolved against the private credential store.
+    pub(crate) fn auth_state(
+        &self,
+        id: &str,
+        credentials: &ConnectorCredentialStore,
+    ) -> ConnectorAuthState {
+        match &*self.auth {
+            ConnectorAuthSpec::None => ConnectorAuthState::NotRequired,
+            ConnectorAuthSpec::Bearer { .. } => {
+                if credentials
+                    .has_api_auth(self.auth_key(id), &[])
+                    .unwrap_or(false)
+                {
+                    ConnectorAuthState::Connected
+                } else {
+                    ConnectorAuthState::Disconnected
+                }
+            }
+            ConnectorAuthSpec::Oauth2 { scopes, .. } => {
+                if credentials
+                    .has_api_auth(self.auth_key(id), scopes)
+                    .unwrap_or(false)
+                {
+                    ConnectorAuthState::Connected
+                } else {
+                    ConnectorAuthState::Disconnected
+                }
+            }
+        }
+    }
+
+    /// Whether this Connector's shared webhook receiver currently holds a signing secret.
+    pub(crate) fn webhook_connected(
+        &self,
+        id: &str,
+        credentials: &ConnectorCredentialStore,
+    ) -> bool {
+        self.webhook_id.is_some() && credentials.has_webhook_secret(id).unwrap_or(false)
     }
 }
 
@@ -80,6 +170,48 @@ pub(crate) struct StagedExtension {
 pub(crate) struct ResolvedExtensions {
     pub(crate) skill_roots: Vec<PathBuf>,
     pub(crate) plugins: Vec<ResolvedPlugin>,
+    pub(crate) connectors: Vec<ResolvedConnector>,
+}
+
+pub(crate) struct ResolvedConnector {
+    pub(crate) auth_key: Arc<str>,
+    pub(crate) mcp_url: Arc<str>,
+    pub(crate) auth: Arc<ConnectorAuthSpec>,
+    pub(crate) tools: Arc<[DiscoveredMcpTool]>,
+}
+
+impl ResolvedExtensions {
+    /// Builds host-executed `Tool` adapters for every connected remote MCP tool permitted by `policy`.
+    pub(crate) fn remote_tools(
+        &self,
+        credentials: &Arc<ConnectorCredentialStore>,
+        policy: ConnectorWritePolicy,
+    ) -> (usize, Vec<Arc<dyn Tool>>) {
+        let mut active_connectors = 0usize;
+        let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+        for connector in &self.connectors {
+            let mut added = 0usize;
+            for discovered in connector.tools.iter() {
+                if policy == ConnectorWritePolicy::ReadOnly && !discovered.read_only {
+                    continue;
+                }
+                let tool = RemoteMcpTool::build(
+                    discovered,
+                    Arc::clone(&connector.mcp_url),
+                    Arc::clone(&connector.auth),
+                    Arc::clone(&connector.auth_key),
+                    Arc::clone(credentials),
+                    policy,
+                );
+                tools.push(Arc::new(tool));
+                added += 1;
+            }
+            if added > 0 {
+                active_connectors += 1;
+            }
+        }
+        (active_connectors, tools)
+    }
 }
 
 pub(crate) struct ResolvedPlugin {
@@ -156,22 +288,114 @@ impl ExtensionStore {
         let kind = inspected.kind.into();
         let id = extension_id(kind, &inspected.name);
         let (digest, created) = self.commit_snapshot(&package)?;
+        let mcp_url = inspected
+            .mcp_servers
+            .first()
+            .map(|server| Arc::<str>::from(server.url.as_str()));
+        let auth = Arc::new(if mcp_url.is_some() {
+            ConnectorAuthSpec::Oauth2 {
+                group: None,
+                client_mode: crate::wire::ConnectorOauthClientMode::Dcr,
+                client_id: None,
+                authorization_url: None,
+                token_url: None,
+                scopes: Vec::new(),
+                extra_params: BTreeMap::new(),
+                setup_url: None,
+                setup_instructions: None,
+            }
+        } else {
+            ConnectorAuthSpec::None
+        });
         Ok(StagedExtension {
             authenticated: authorization.is_some(),
             id: id.into(),
             installed: InstalledExtension {
                 kind,
                 name: inspected.name.into(),
+                label: None,
                 description: inspected.description.into(),
+                symbol: None,
+                icon_url: None,
                 version: inspected.version.map(Into::into),
-                source,
+                source: Some(source),
                 resolved_revision: revision.into(),
                 digest: digest.into(),
                 skills: inspected.skills.into(),
                 hooks: inspected.hooks.into_iter().map(Into::into).collect(),
                 trusted_hook_digest: None,
+                mcp_url,
+                auth,
+                discovered_tools: Arc::from([]),
+                trigger: None,
+                webhook_provision: None,
+                recipe: None,
+                webhook_id: None,
             },
             snapshot_created: created,
+        })
+    }
+
+    /// Validates and stages a declarative remote Connector (MCP, OAuth/Bearer, inline skills, automations).
+    pub(crate) fn stage_connector(&self, spec: ConnectorSpec) -> Result<StagedExtension> {
+        validate_connector_spec(&spec)?;
+        let id: Arc<str> = extension_id(ExtensionKind::Connector, &spec.name).into();
+        let mut skill_names = Vec::new();
+        let (digest, snapshot_created) = if spec.skills.is_empty() {
+            (Arc::<str>::from(""), false)
+        } else {
+            prepare_private_directory(&self.root)?;
+            let staging = tempfile::Builder::new()
+                .prefix("stage-conn-")
+                .tempdir_in(&self.root)?;
+            let package = staging.path().join("package");
+            fs::create_dir(&package)?;
+            let skills_root = package.join("skills");
+            fs::create_dir(&skills_root)?;
+            for skill in &spec.skills {
+                let dir = skills_root.join(&skill.name);
+                fs::create_dir(&dir)?;
+                let content = format!(
+                    "---\nname: {}\ndescription: {}\n---\n{}\n",
+                    skill.name, skill.description, skill.body
+                );
+                fs::write(dir.join("SKILL.md"), content)?;
+                skill_names.push(format!("{}:{}", spec.name, skill.name));
+            }
+            let (digest, created) = self.commit_snapshot(&package)?;
+            (Arc::<str>::from(digest), created)
+        };
+        let webhook_id = spec
+            .trigger
+            .as_ref()
+            .filter(|preset| preset.config.is_some())
+            .map(|_| Arc::<str>::from(Uuid::new_v4().to_string()));
+        Ok(StagedExtension {
+            authenticated: false,
+            id,
+            installed: InstalledExtension {
+                kind: ExtensionKind::Connector,
+                name: spec.name.into(),
+                label: spec.label,
+                description: spec.description.into(),
+                symbol: spec.symbol.map(Arc::new),
+                icon_url: spec.icon_url,
+                version: None,
+                source: None,
+                resolved_revision: "".into(),
+                digest,
+                skills: skill_names.into(),
+                hooks: Arc::from([]),
+                trusted_hook_digest: None,
+                mcp_url: spec.mcp_url,
+                auth: Arc::new(spec.auth),
+                discovered_tools: Arc::from([]),
+                trigger: spec.trigger.map(Arc::new),
+                webhook_provision: spec.webhook_provision,
+                recipe: spec.recipe.map(Arc::new),
+                webhook_id,
+            },
+            snapshot_created,
         })
     }
 
@@ -179,6 +403,7 @@ impl ExtensionStore {
         &self,
         config: &GatewayConfig,
         ids: &BTreeSet<String>,
+        credentials: &ConnectorCredentialStore,
     ) -> Result<ResolvedExtensions> {
         let mut resolved = ResolvedExtensions::default();
         for id in ids {
@@ -188,20 +413,44 @@ impl ExtensionStore {
                 .ok_or_else(|| {
                     Error::Invalid(format!("selected extension `{id}` is not installed"))
                 })?;
-            let package = self.snapshot_root(&installed.digest);
             match installed.kind {
-                ExtensionKind::Skill => resolved.skill_roots.push(
-                    package
-                        .parent()
-                        .ok_or_else(|| Error::Internal("skill snapshot has no parent".into()))?
-                        .to_path_buf(),
-                ),
-                ExtensionKind::Plugin => resolved.plugins.push(ResolvedPlugin {
-                    id: Arc::clone(id),
-                    digest: Arc::clone(&installed.digest),
-                    root: package,
-                    hooks_trusted: installed.hooks_trusted(),
-                }),
+                ExtensionKind::Skill => {
+                    let package = self.snapshot_root(&installed.digest);
+                    resolved.skill_roots.push(
+                        package
+                            .parent()
+                            .ok_or_else(|| Error::Internal("skill snapshot has no parent".into()))?
+                            .to_path_buf(),
+                    );
+                }
+                ExtensionKind::Plugin => {
+                    let package = self.snapshot_root(&installed.digest);
+                    resolved.plugins.push(ResolvedPlugin {
+                        id: Arc::clone(id),
+                        digest: Arc::clone(&installed.digest),
+                        root: package,
+                        hooks_trusted: installed.hooks_trusted(),
+                    });
+                }
+                ExtensionKind::Connector => {
+                    if !installed.digest.is_empty() {
+                        let skills_dir = self.snapshot_root(&installed.digest).join("skills");
+                        if skills_dir.is_dir() {
+                            resolved.skill_roots.push(skills_dir);
+                        }
+                    }
+                }
+            }
+            if let Some(mcp_url) = installed.mcp_url.as_ref()
+                && !installed.discovered_tools.is_empty()
+                && installed.auth_state(id, credentials) != ConnectorAuthState::Disconnected
+            {
+                resolved.connectors.push(ResolvedConnector {
+                    auth_key: Arc::from(installed.auth_key(id)),
+                    mcp_url: Arc::clone(mcp_url),
+                    auth: Arc::clone(&installed.auth),
+                    tools: Arc::clone(&installed.discovered_tools),
+                });
             }
         }
         Ok(resolved)
@@ -209,9 +458,14 @@ impl ExtensionStore {
 
     pub(crate) fn verify_installed_snapshots(&self, config: &GatewayConfig) -> Result<()> {
         for (id, installed) in &config.installed_extensions {
+            if installed.digest.is_empty() {
+                continue;
+            }
             let package = self.snapshot_root(&installed.digest);
             verify_snapshot(&package, &installed.digest)?;
-            verify_installed_metadata(id, installed, &package)?;
+            if installed.kind != ExtensionKind::Connector {
+                verify_installed_metadata(id, installed, &package)?;
+            }
         }
         Ok(())
     }
@@ -410,25 +664,62 @@ impl ExtensionSource {
     }
 }
 
-pub(crate) fn records(config: &GatewayConfig) -> Vec<ExtensionRecord> {
+pub(crate) fn records(
+    config: &GatewayConfig,
+    credentials: &ConnectorCredentialStore,
+) -> Vec<ExtensionRecord> {
     config
         .installed_extensions
         .iter()
-        .map(|(id, installed)| ExtensionRecord {
-            id: Arc::clone(id),
-            capability: Cow::Borrowed(MANIFEST.id),
-            kind: installed.kind,
-            name: Arc::clone(&installed.name),
-            description: Arc::clone(&installed.description),
-            version: installed.version.as_ref().map(Arc::clone),
-            source: Arc::clone(&installed.source.url),
-            reference: installed.source.reference.as_ref().map(Arc::clone),
-            subdirectory: installed.source.subdirectory.as_ref().map(Arc::clone),
-            resolved_revision: Arc::clone(&installed.resolved_revision),
-            digest: Arc::clone(&installed.digest),
-            skills: Arc::clone(&installed.skills),
-            hooks: Arc::clone(&installed.hooks),
-            hooks_trusted: installed.hooks_trusted(),
+        .map(|(id, installed)| {
+            let source = installed
+                .source
+                .as_ref()
+                .map(|src| Arc::clone(&src.url))
+                .or_else(|| installed.mcp_url.as_ref().map(Arc::clone))
+                .unwrap_or_else(|| Arc::from("connector"));
+            let tools: Arc<[crate::wire::ExtensionToolRecord]> = installed
+                .discovered_tools
+                .iter()
+                .map(DiscoveredMcpTool::to_record)
+                .collect();
+            let webhook_path = installed
+                .webhook_id
+                .as_ref()
+                .map(|wid| Arc::<str>::from(format!("/hooks/{wid}")));
+            ExtensionRecord {
+                id: Arc::clone(id),
+                capability: Cow::Borrowed(MANIFEST.id),
+                kind: installed.kind,
+                name: Arc::clone(&installed.name),
+                label: installed.label.as_ref().map(Arc::clone),
+                description: Arc::clone(&installed.description),
+                symbol: installed.symbol.as_ref().map(Arc::clone),
+                icon_url: installed.icon_url.as_ref().map(Arc::clone),
+                version: installed.version.as_ref().map(Arc::clone),
+                source,
+                reference: installed
+                    .source
+                    .as_ref()
+                    .and_then(|src| src.reference.as_ref().map(Arc::clone)),
+                subdirectory: installed
+                    .source
+                    .as_ref()
+                    .and_then(|src| src.subdirectory.as_ref().map(Arc::clone)),
+                resolved_revision: Arc::clone(&installed.resolved_revision),
+                digest: Arc::clone(&installed.digest),
+                skills: Arc::clone(&installed.skills),
+                hooks: Arc::clone(&installed.hooks),
+                hooks_trusted: installed.hooks_trusted(),
+                mcp_url: installed.mcp_url.as_ref().map(Arc::clone),
+                auth: Arc::clone(&installed.auth),
+                auth_state: installed.auth_state(id, credentials),
+                tools,
+                webhook_path,
+                webhook_connected: installed.webhook_connected(id, credentials),
+                trigger: installed.trigger.as_ref().map(Arc::clone),
+                recipe: installed.recipe.as_ref().map(Arc::clone),
+            }
         })
         .collect()
 }
@@ -443,9 +734,13 @@ pub(crate) fn validate_ids(ids: &BTreeSet<String>) -> Result<()> {
         let Some((kind, name)) = id.split_once(':') else {
             return Err(Error::Invalid(format!("invalid extension ID `{id}`")));
         };
-        if ![ExtensionKind::Skill, ExtensionKind::Plugin]
-            .iter()
-            .any(|known| known.as_str() == kind)
+        if ![
+            ExtensionKind::Skill,
+            ExtensionKind::Plugin,
+            ExtensionKind::Connector,
+        ]
+        .iter()
+        .any(|known| known.as_str() == kind)
             || !valid_package_name(name)
         {
             return Err(Error::Invalid(format!("invalid extension ID `{id}`")));
@@ -462,9 +757,6 @@ pub(crate) fn validate_installed(installed: &BTreeMap<Arc<str>, InstalledExtensi
     }
     let mut digests = BTreeSet::new();
     for (id, extension) in installed {
-        let url = Url::parse(&extension.source.url)
-            .map_err(|error| Error::Invalid(format!("invalid stored extension URL: {error}")))?;
-        extension.source.validate_metadata(&url)?;
         if **id != *extension_id(extension.kind, &extension.name)
             || !valid_package_name(&extension.name)
         {
@@ -472,24 +764,139 @@ pub(crate) fn validate_installed(installed: &BTreeMap<Arc<str>, InstalledExtensi
                 "invalid installed extension ID `{id}`"
             )));
         }
-        if !valid_digest(&extension.digest)
-            || !valid_revision(&extension.resolved_revision)
-            || extension
-                .trusted_hook_digest
-                .as_ref()
-                .is_some_and(|digest| digest != &extension.digest)
-        {
+        if let Some(source) = extension.source.as_ref() {
+            let url = Url::parse(&source.url).map_err(|error| {
+                Error::Invalid(format!("invalid stored extension URL: {error}"))
+            })?;
+            source.validate_metadata(&url)?;
+            if !valid_digest(&extension.digest)
+                || !valid_revision(&extension.resolved_revision)
+                || extension
+                    .trusted_hook_digest
+                    .as_ref()
+                    .is_some_and(|digest| digest != &extension.digest)
+            {
+                return Err(Error::Internal(format!(
+                    "extension `{id}` has invalid snapshot metadata"
+                )));
+            }
+            if !digests.insert(&extension.digest) {
+                return Err(Error::Internal(format!(
+                    "extension `{id}` reuses another extension snapshot"
+                )));
+            }
+        } else if extension.kind == ExtensionKind::Connector {
+            if let Some(mcp_url) = extension.mcp_url.as_deref() {
+                http::validate_remote_url(mcp_url, false)?;
+            }
+            if !extension.digest.is_empty() && !valid_digest(&extension.digest) {
+                return Err(Error::Internal(format!(
+                    "connector `{id}` has an invalid skill snapshot digest"
+                )));
+            }
+        } else {
             return Err(Error::Internal(format!(
-                "extension `{id}` has invalid snapshot metadata"
-            )));
-        }
-        if !digests.insert(&extension.digest) {
-            return Err(Error::Internal(format!(
-                "extension `{id}` reuses another extension snapshot"
+                "extension `{id}` is missing its Git source"
             )));
         }
     }
     Ok(())
+}
+
+fn validate_connector_spec(spec: &ConnectorSpec) -> Result<()> {
+    if !valid_package_name(&spec.name) {
+        return Err(Error::Invalid(format!(
+            "connector name `{}` must be lowercase kebab-case",
+            spec.name
+        )));
+    }
+    if spec.description.len() > 2_048 {
+        return Err(Error::Invalid("connector description is too long".into()));
+    }
+    if let Some(url) = spec.mcp_url.as_deref() {
+        http::validate_remote_url(url, false)?;
+    }
+    if let Some(icon) = spec.icon_url.as_deref() {
+        http::validate_remote_url(icon, true)?;
+    }
+    match &spec.auth {
+        ConnectorAuthSpec::None => {}
+        ConnectorAuthSpec::Oauth2 {
+            group,
+            authorization_url,
+            token_url,
+            setup_url,
+            scopes,
+            extra_params,
+            ..
+        } => {
+            if let Some(group) = group.as_deref()
+                && !valid_package_name(group)
+            {
+                return Err(Error::Invalid(format!(
+                    "invalid OAuth auth group `{group}`"
+                )));
+            }
+            if let Some(url) = authorization_url.as_deref() {
+                http::validate_remote_url(url, false)?;
+            }
+            if let Some(url) = token_url.as_deref() {
+                http::validate_remote_url(url, false)?;
+            }
+            if let Some(url) = setup_url.as_deref() {
+                http::validate_remote_url(url, true)?;
+            }
+            if scopes.len() > 32 || extra_params.len() > 16 {
+                return Err(Error::Invalid("too many OAuth scopes or parameters".into()));
+            }
+        }
+        ConnectorAuthSpec::Bearer { setup_url, .. } => {
+            if let Some(url) = setup_url.as_deref() {
+                http::validate_remote_url(url, true)?;
+            }
+        }
+    }
+    if let Some(provision) = spec.webhook_provision.as_ref() {
+        http::validate_remote_url(&provision.create_url, false)?;
+        if let Some(delete) = provision.delete_url.as_deref() {
+            let sample = delete.replace("{id}", "sample");
+            http::validate_remote_url(&sample, false)?;
+        }
+    }
+    if let Some(trigger) = spec.trigger.as_ref()
+        && let Some(config) = trigger.config.as_ref()
+        && !crate::server::valid_receiver(config)
+    {
+        return Err(Error::Invalid(
+            "connector webhook receiver configuration is invalid".into(),
+        ));
+    }
+    if spec.skills.len() > 16 {
+        return Err(Error::Invalid(
+            "connector declares too many inline skills".into(),
+        ));
+    }
+    for skill in &spec.skills {
+        if !valid_package_name(&skill.name)
+            || skill.description.len() > 512
+            || skill.body.len() > 36_000
+        {
+            return Err(Error::Invalid(format!(
+                "connector skill `{}` is invalid or exceeds size limits",
+                skill.name
+            )));
+        }
+    }
+    if spec.mcp_url.is_none() && spec.skills.is_empty() && spec.trigger.is_none() {
+        return Err(Error::Invalid(
+            "connector must declare an MCP endpoint, skills, or a trigger".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn slice_is_empty<T>(items: &[T]) -> bool {
+    items.is_empty()
 }
 
 fn extension_id(kind: ExtensionKind, name: &str) -> String {

@@ -31,6 +31,7 @@ pub(super) struct AuthenticatedClient<'a> {
     pub(super) auth: &'a AuthStore,
     pub(super) desktop_transport: bool,
     pub(super) watch_https: bool,
+    pub(super) public_base_url: Option<Arc<str>>,
     pub(super) connection_id: Uuid,
     pub(super) client: ClientCapabilities,
     pub(super) id: &'a str,
@@ -654,6 +655,72 @@ async fn dispatch_message(
         }
         ClientMessage::ForgetMemory { request_id, id } => {
             return answer_memories(writer, request_id, gateway.forget_memory(&id)).await;
+        }
+        ClientMessage::InstallConnector { request_id, spec } => {
+            let installed = gateway.install_connector(*spec).await;
+            return write_gateway_result(writer, connection.view, request_id, installed).await;
+        }
+        ClientMessage::ConnectExtension {
+            request_id,
+            id,
+            secret,
+            client_id,
+            client_secret,
+            redirect_uri,
+            webhook_secret,
+        } => {
+            let request = crate::host::extensions::ConnectExtensionRequest {
+                id,
+                secret,
+                client_id,
+                client_secret,
+                redirect_uri,
+                webhook_secret,
+                public_base_url: connection
+                    .view
+                    .public_base_url
+                    .as_deref()
+                    .map(str::to_owned),
+            };
+            return connect_extension_message(
+                writer,
+                connection.view,
+                gateway,
+                request_id,
+                request,
+            )
+            .await;
+        }
+        ClientMessage::CompleteExtensionAuth {
+            request_id,
+            id,
+            state,
+            code,
+            access_token,
+            refresh_token,
+            expires_in_seconds,
+        } => {
+            let public_base_url = connection
+                .view
+                .public_base_url
+                .as_deref()
+                .map(str::to_owned);
+            let completed = gateway
+                .complete_extension_auth(crate::host::extensions::CompleteExtensionAuthRequest {
+                    id,
+                    state,
+                    code,
+                    access_token,
+                    refresh_token,
+                    expires_in_seconds,
+                    public_base_url,
+                })
+                .await;
+            return write_gateway_result(writer, connection.view, request_id, completed).await;
+        }
+        ClientMessage::DisconnectExtension { request_id, id } => {
+            let disconnected = gateway.disconnect_extension(id).await;
+            return write_gateway_result(writer, connection.view, request_id, disconnected).await;
         }
         ClientMessage::InstallExtension {
             request_id,
@@ -2423,4 +2490,37 @@ async fn write_telemetry(
         },
     )
     .await
+}
+
+async fn connect_extension_message(
+    writer: &mut (impl AsyncWrite + Unpin),
+    view: &mut ClientView,
+    gateway: &GatewayHost,
+    request_id: Arc<str>,
+    request: crate::host::extensions::ConnectExtensionRequest,
+) -> Result<()> {
+    match gateway.connect_extension(request).await {
+        Ok(crate::host::extensions::ConnectExtensionOutcome::Ready(ready)) => {
+            write_gateway_result(writer, view, request_id, Ok(ready)).await
+        }
+        Ok(crate::host::extensions::ConnectExtensionOutcome::OauthStarted {
+            id,
+            auth_url,
+            state,
+            local_callback,
+        }) => {
+            write_frame(
+                writer,
+                &ServerFrame::new(ServerMessage::ConnectorAuthStarted {
+                    request_id,
+                    id,
+                    auth_url,
+                    state,
+                    local_callback,
+                }),
+            )
+            .await
+        }
+        Err(rejection) => write_rejection(writer, request_id, rejection).await,
+    }
 }

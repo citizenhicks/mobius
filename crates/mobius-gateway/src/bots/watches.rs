@@ -752,6 +752,97 @@ impl BotStorage {
             Ok(())
         })
     }
+
+    /// Fans out one verified shared Connector webhook delivery to every enabled Bot watch
+    /// binding whose Bot enables the Connector and matches `event_name` or `trigger_id`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "connector event fan-out passes verified ingress metadata explicitly"
+    )]
+    pub(crate) fn admit_connector_event(
+        &self,
+        connector_id: &str,
+        trigger_id: &str,
+        bot_ids: &[Arc<str>],
+        event_name: &str,
+        key: Option<&str>,
+        fingerprint: [u8; 32],
+        data: Value,
+        now: i64,
+    ) -> Result<Receipt> {
+        if bot_ids.is_empty() {
+            return Ok(Receipt::Filtered);
+        }
+        self.transaction(|tx| {
+            let dedup_id: Option<Arc<str>> =
+                key.map(|k| stable_id("connector-watch", connector_id, k).into());
+            if let Some(id) = dedup_id.as_deref()
+                && let Some(prior) = replay_receipt(tx, id, &fingerprint)?
+            {
+                return Ok(prior);
+            }
+            let mut targets: Vec<(Arc<str>, String)> = Vec::new();
+            for bot_id in bot_ids {
+                let mut query = tx.prepare_cached(
+                    "SELECT id FROM hook_bindings WHERE bot_id=?1 AND enabled=1 \
+                     AND json_extract(selector_json,'$.kind')='custom_received' \
+                     AND json_extract(selector_json,'$.custom_name') IN (?2,?3) \
+                     AND json_extract(action_json,'$.command.action.type')='start'",
+                )?;
+                let bindings = query
+                    .query_map(params![bot_id, event_name, trigger_id], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                drop(query);
+                for binding_id in bindings {
+                    targets.push((Arc::clone(bot_id), binding_id));
+                }
+            }
+            let matched_any = !targets.is_empty();
+            let mut remaining = targets.len();
+            let mut payload_slot = Some(data);
+            for (bot_id, binding_id) in targets {
+                remaining -= 1;
+                let payload = if remaining == 0 {
+                    payload_slot.take().unwrap_or(Value::Null)
+                } else {
+                    payload_slot
+                        .as_ref()
+                        .cloned() // rules-allow: fan-out across multiple Bots gives each Bot's HookEvent ownership of the payload
+                        .unwrap_or(Value::Null)
+                };
+                let event_id: Arc<str> = match key {
+                    Some(k) => stable_id("connector-watch", &binding_id, k).into(),
+                    None => format!("connector-watch-{}", Uuid::new_v4()).into(),
+                };
+                let event = HookEvent {
+                    id: event_id,
+                    source: HookSource::Bot {
+                        bot_id: Arc::clone(&bot_id),
+                    },
+                    bot_id,
+                    cause_id: None,
+                    ancestry: Vec::new(),
+                    occurred_at: now,
+                    data: HookData::CustomReceived {
+                        name: event_name.to_owned(),
+                        data: payload,
+                    },
+                };
+                record_for_receiver(tx, &event, None, Some(&binding_id), false)?;
+            }
+            if let Some(id) = dedup_id.as_deref() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO watch_event_digests(event_id,payload_digest) VALUES(?1,?2)",
+                    params![id, fingerprint],
+                )?;
+            }
+            Ok(if matched_any {
+                Receipt::Accepted
+            } else {
+                Receipt::Filtered
+            })
+        })
+    }
 }
 
 fn save_sample(tx: &Transaction<'_>, sample: &WatchSample) -> Result<()> {

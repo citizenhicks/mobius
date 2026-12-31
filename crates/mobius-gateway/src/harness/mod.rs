@@ -124,6 +124,8 @@ pub(crate) struct HarnessContext {
     pub(crate) gateway: Arc<std::sync::Mutex<GatewayConfig>>,
     pub(crate) usage: Arc<crate::config::UsageStore>,
     pub(crate) credentials: Arc<CredentialStore>,
+    pub(crate) connector_credentials:
+        Arc<crate::harness::mobius::extensions::credentials::ConnectorCredentialStore>,
     pub(crate) bots: Arc<BotStore>,
     pub(crate) checkpoints: Arc<dyn CheckpointStore>,
     pub(crate) memory: Arc<Memory>,

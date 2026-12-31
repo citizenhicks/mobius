@@ -59,6 +59,7 @@ final class NativeCloud: NSObject {
     /// Apple's answer for an account, kept until Cloud decides so a retry does not ask again.
     private var pendingAgeRange: (userID: UUID, lowerBound: Int?, upperBound: Int?)?
     private var webSession: ASWebAuthenticationSession?
+    private var oauthSession: ASWebAuthenticationSession?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
 
@@ -180,6 +181,21 @@ final class NativeCloud: NSObject {
         }
         guard account.subscribed, account.ageEligible == true || config.ageGate == nil else {
             return
+        }
+        let catalogToken = credential.token
+        Task { [weak self, client] in
+            guard let data = try? await client.extensionCatalog(token: catalogToken),
+                let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+                case .object(let obj) = parsed,
+                let list = obj["extensions"]
+            else { return }
+            await MainActor.run {
+                self?.emit(
+                    .object([
+                        "type": .string("cloud_extension_catalog"),
+                        "extensions": list,
+                    ]))
+            }
         }
         try await checkGateway(&credential, connect: connect)
     }
@@ -473,6 +489,43 @@ final class NativeCloud: NSObject {
                     ? "Sign-in was canceled. Select Connect to try again."
                     : "Sign-in was canceled. Select Sign in to try again."))
     }
+
+    func openConnectorAuth(connectorID: String, url: URL) {
+        oauthSession?.cancel()
+        let session = Self.webSession(url: url, scheme: "mobius") { [weak self] callbackURL, error in
+            Task { @MainActor in
+                self?.oauthSession = nil
+                if let error {
+                    if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                        return
+                    }
+                    self?.emit(
+                        .object([
+                            "type": .string("oauth_callback"),
+                            "connector_id": .string(connectorID),
+                            "state": .string(""),
+                            "error": .string(error.localizedDescription),
+                        ]))
+                    return
+                }
+                guard let callbackURL,
+                    let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems
+                else { return }
+                let value = { (name: String) in items.first { $0.name == name }?.value }
+                var payload: [String: JSONValue] = [
+                    "type": .string("oauth_callback"),
+                    "connector_id": .string(connectorID),
+                    "state": .string(value("state") ?? ""),
+                ]
+                if let code = value("code") { payload["code"] = .string(code) }
+                if let err = value("error") { payload["error"] = .string(err) }
+                self?.emit(.object(payload))
+            }
+        }
+        session.presentationContextProvider = self
+        oauthSession = session
+        _ = session.start()
+    }
 }
 
 extension NativeCloud: ASWebAuthenticationPresentationContextProviding {
@@ -504,6 +557,20 @@ public func nativeCloud(_ action: UInt8) {
         // 16 + n signs in with the configured provider n.
         case 16...: cloud.signIn(provider: Int(action) - 16)
         default: cloud.refresh()
+        }
+    }
+}
+
+@_cdecl("mobius_native_oauth_session")
+public func nativeOauthSession(_ connectorID: UnsafePointer<CChar>, _ urlText: UnsafePointer<CChar>) {
+    let id = String(cString: connectorID)
+    let rawURL = String(cString: urlText)
+    MainActor.assumeIsolated {
+        guard let url = URL(string: rawURL) else { return }
+        if let cloud = NativeBridge.shared.cloud {
+            cloud.openConnectorAuth(connectorID: id, url: url)
+        } else {
+            NSWorkspace.shared.open(url)
         }
     }
 }

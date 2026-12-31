@@ -614,6 +614,63 @@ pub enum ClientMessage {
         /// The request identifier.
         request_id: Arc<str>,
     },
+    /// Installs a declarative remote Connector (MCP, OAuth/Bearer, skills, automations).
+    InstallConnector {
+        /// The request identifier.
+        request_id: Arc<str>,
+        /// The declarative connector manifest.
+        spec: Box<super::ConnectorSpec>,
+    },
+    /// Connects credentials for an installed Connector (Bearer/API key, webhook secret, or starts OAuth 2.1).
+    ConnectExtension {
+        /// The request identifier.
+        request_id: Arc<str>,
+        /// Installed connector identifier.
+        id: Arc<str>,
+        /// Static API key or Bearer token, for `bearer` connectors.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
+        /// Personal OAuth client ID, for `user_provided` OAuth connectors.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        /// Optional personal OAuth client secret, for `user_provided` OAuth connectors.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<String>,
+        /// Client-provided HTTPS redirect URI for remote OAuth callbacks; when absent, the gateway binds localhost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirect_uri: Option<String>,
+        /// Optional manual webhook signing secret when a trigger is not auto-provisioned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        webhook_secret: Option<String>,
+    },
+    /// Completes a remote OAuth 2.1 sign-in after the browser redirects back to the client.
+    CompleteExtensionAuth {
+        /// The request identifier.
+        request_id: Arc<str>,
+        /// Installed connector identifier.
+        id: Arc<str>,
+        /// OAuth state token originally issued by `ConnectorAuthStarted`.
+        state: String,
+        /// Authorization code returned by the OAuth provider (for gateway PKCE exchange).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// Direct access token returned by a client-side OAuth relay, when `client_mode = cloud_relay`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access_token: Option<String>,
+        /// Optional refresh token returned by a client-side OAuth relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh_token: Option<String>,
+        /// Optional access-token lifetime in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in_seconds: Option<u64>,
+    },
+    /// Disconnects and wipes stored credentials and provisioned webhooks for an installed Connector.
+    DisconnectExtension {
+        /// The request identifier.
+        request_id: Arc<str>,
+        /// Installed connector identifier.
+        id: Arc<str>,
+    },
     /// Selects the install extension case.
     InstallExtension {
         /// The request identifier.
@@ -1556,6 +1613,19 @@ pub enum ServerMessage {
     SubscriptionsChanged {
         /// Owning Bot.
         bot_id: Arc<str>,
+    },
+    /// OAuth 2.1 browser authorization challenge for a Connector.
+    ConnectorAuthStarted {
+        /// Paired request identity.
+        request_id: Arc<str>,
+        /// Connector identifier being authorized.
+        id: Arc<str>,
+        /// Authorization URL to open in `ASWebAuthenticationSession` or system browser.
+        auth_url: String,
+        /// State parameter correlating the redirect callback.
+        state: String,
+        /// Whether the gateway is listening on localhost to complete the callback automatically.
+        local_callback: bool,
     },
     /// Connection details for a temporary receiver. It dispatches no automation.
     WatchPrepared {

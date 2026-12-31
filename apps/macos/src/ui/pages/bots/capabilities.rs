@@ -67,12 +67,23 @@ fn extensions<'a>(
         .collect()
 }
 
-/// "Plugin · v1.2 · Hooks disabled until trusted".
+/// "Connector · 12 tools" or "Plugin · v1.2 · Hooks disabled until trusted".
 pub(in crate::ui) fn extension_metadata(extension: &ExtensionRecord) -> String {
     let mut parts = vec![match extension.kind {
         ExtensionKind::Plugin => "Plugin".to_owned(),
         ExtensionKind::Skill => "Skill".to_owned(),
+        ExtensionKind::Connector => match extension.auth_state {
+            mobius_gateway::wire::ConnectorAuthState::Connected => "Connected".to_owned(),
+            mobius_gateway::wire::ConnectorAuthState::Disconnected => "Needs sign-in".to_owned(),
+            mobius_gateway::wire::ConnectorAuthState::NotRequired => "Connector".to_owned(),
+        },
     }];
+    if !extension.tools.is_empty() {
+        parts.push(format!("{} tools", extension.tools.len()));
+    }
+    if extension.webhook_connected {
+        parts.push("Webhook active".into());
+    }
     parts.extend(extension.version.as_deref().map(str::to_owned));
     if !extension.hooks.is_empty() && !extension.hooks_trusted {
         parts.push("Hooks disabled until trusted".into());
