@@ -302,6 +302,12 @@ impl ConfigStore {
         self.state_dir.join("provider-auth.json")
     }
 
+    /// Returns the owner-only Connector credentials file path.
+    #[must_use]
+    pub(crate) fn connector_credentials_path(&self) -> PathBuf {
+        self.state_dir.join("connector-auth.json")
+    }
+
     /// Returns the checkpoint database path.
     #[must_use]
     pub fn checkpoints_path(&self) -> PathBuf {

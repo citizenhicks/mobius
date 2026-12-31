@@ -13,6 +13,9 @@ mod transport;
 mod view;
 mod voice;
 mod watch_http;
+pub(crate) fn valid_receiver(config: &crate::wire::WebhookReceiverConfig) -> bool {
+    watch_http::valid(config)
+}
 #[cfg(test)]
 use transport::serve_connection;
 

@@ -79,7 +79,7 @@ impl MobiusGroup {
     const fn title(self) -> &'static str {
         match self {
             Self::Providers => "Providers",
-            Self::Extensions => "Extensions",
+            Self::Extensions => "Connectors",
             Self::Defaults => "Agent defaults",
         }
     }
@@ -210,9 +210,7 @@ impl Workspace {
                 .map_or(PageTab::Providers, |provider| {
                     PageTab::Provider(provider.selection.instance.clone()) // rules-allow: the page tab owns the id
                 }),
-            MobiusGroup::Extensions => self
-                .preferred_extension_id()
-                .map_or(PageTab::Extensions, PageTab::Extension),
+            MobiusGroup::Extensions => PageTab::Extensions,
             MobiusGroup::Defaults => PageTab::Defaults,
         }
     }

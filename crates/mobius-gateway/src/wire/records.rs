@@ -643,7 +643,7 @@ pub struct AgentComposition {
     pub max_model_steps: u64,
 }
 
-/// Package format of one gateway-managed extension.
+/// Package format of one gateway-managed extension or connector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtensionKind {
@@ -651,6 +651,8 @@ pub enum ExtensionKind {
     Skill,
     /// Selects the plugin case.
     Plugin,
+    /// Selects a declarative remote MCP/automation Connector.
+    Connector,
 }
 
 impl ExtensionKind {
@@ -660,6 +662,7 @@ impl ExtensionKind {
         match self {
             Self::Skill => "skill",
             Self::Plugin => "plugin",
+            Self::Connector => "connector",
         }
     }
 }
@@ -678,7 +681,7 @@ pub struct ExtensionHookRecord {
     pub timeout_seconds: u64,
 }
 
-/// Frontend-safe metadata for one installed extension snapshot.
+/// Frontend-safe metadata for one installed connector or extension snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionRecord {
@@ -690,11 +693,20 @@ pub struct ExtensionRecord {
     pub kind: ExtensionKind,
     /// The name.
     pub name: Arc<str>,
+    /// Optional human-readable display title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Arc<str>>,
     /// The description.
     pub description: Arc<str>,
+    /// Optional semantic fallback icon symbol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<Arc<FrontendSymbol>>,
+    /// Optional remote icon image URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<Arc<str>>,
     /// The version.
     pub version: Option<Arc<str>>,
-    /// The source.
+    /// The source (Git URL or remote MCP URL).
     pub source: Arc<str>,
     /// The reference.
     pub reference: Option<Arc<str>>,
@@ -710,6 +722,34 @@ pub struct ExtensionRecord {
     pub hooks: Arc<[ExtensionHookRecord]>,
     /// The hooks trusted.
     pub hooks_trusted: bool,
+    /// Remote Streamable HTTP MCP endpoint, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_url: Option<Arc<str>>,
+    /// Authentication primitive required by this connector.
+    #[serde(default)]
+    pub auth: Arc<super::ConnectorAuthSpec>,
+    /// Whether this connector's credential is currently connected.
+    #[serde(default)]
+    pub auth_state: super::ConnectorAuthState,
+    /// Discovered MCP tools exposed by this connector.
+    #[serde(default, skip_serializing_if = "slice_is_empty")]
+    pub tools: Arc<[super::ExtensionToolRecord]>,
+    /// Gateway HTTPS path for this connector's shared webhook receiver, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_path: Option<Arc<str>>,
+    /// Whether this connector's shared webhook receiver has an active signing secret.
+    #[serde(default)]
+    pub webhook_connected: bool,
+    /// Optional webhook receiver preset contributed by this connector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Arc<super::ReceiverPreset>>,
+    /// Optional guided automation recipe contributed by this connector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Arc<AutomationRecipe>>,
+}
+
+fn slice_is_empty<T>(items: &[T]) -> bool {
+    items.is_empty()
 }
 
 /// Provider and model settings. Credentials are resolved only on the gateway host.

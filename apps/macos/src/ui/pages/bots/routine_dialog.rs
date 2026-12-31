@@ -13,7 +13,7 @@ use crate::ui::Workspace;
 use crate::ui::navigation::workspace_name;
 use crate::ui::primitives::{
     FontSet, Group, Leading, MenuChoice, Row, StackedField, button, dialog_bar, dialog_body,
-    menu_select, segmented, space, text_field, textarea, toolbar_button, width,
+    heading, menu_select, segmented, space, text_field, textarea, toolbar_button, width,
 };
 use crate::ui::router::PageTab;
 use gpui::{
@@ -223,11 +223,18 @@ impl Workspace {
         }
         // A recipe this gateway cannot run says why rather than opening a form that cannot save.
         if !recipe.available {
-            let reason = recipe.unavailable_reason.as_deref();
-            let reason = reason
+            let reason = recipe
+                .unavailable_reason
+                .as_deref()
                 .unwrap_or("This gateway can't run this automation yet.")
                 .to_owned();
-            self.report(reason);
+            if matches!(recipe.trigger, AutomationRecipeTrigger::Watch { .. })
+                && reason.contains("Connectors")
+            {
+                Self::open_unavailable_recipe_dialog(Arc::clone(&recipe.label), reason, window, cx);
+            } else {
+                self.report(reason);
+            }
             return;
         }
         let recipe = Rc::new(recipe.clone()); // rules-allow: the form is built from the recipe after the catalog borrow ends
@@ -255,7 +262,11 @@ impl Workspace {
         }
         self.open_automation(Arc::clone(&bot_id), None, Entity::clone(&form), window, cx);
         if form.read(cx).watch {
-            self.prepare_watch(&form, &bot_id, window, cx);
+            if form.read(cx).uses_connected_connector() {
+                form.update(cx, |form, _| form.stage = Stage::Connect(2));
+            } else {
+                self.prepare_watch(&form, &bot_id, window, cx);
+            }
         }
     }
 
@@ -263,6 +274,51 @@ impl Workspace {
         self.client.state.gateway.as_ref().map_or(0, |gateway| {
             gateway.agent_catalog.limits.min_routine_interval_seconds
         })
+    }
+
+    fn open_unavailable_recipe_dialog(
+        label: Arc<str>,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = SharedString::from(label);
+        let body = SharedString::from(reason);
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = WeakEntity::clone(&view);
+            let open = Rc::new(move |window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.open_page(PageTab::Extensions, window, cx);
+                })
+                .is_ok()
+            });
+            let on_ok = Rc::clone(&open);
+            alert
+                .title(heading(SharedString::clone(&title)))
+                .description(SharedString::clone(&body))
+                .width(width::DIALOG)
+                .footer(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_end()
+                        .gap(space::S)
+                        .child(
+                            button("recipe-cancel", "Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            button("recipe-open-connectors", "Open Connectors")
+                                .primary()
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    open(window, cx);
+                                }),
+                        ),
+                )
+                .on_ok(move |_, window, cx| on_ok(window, cx))
+        });
     }
 
     pub(super) fn open_automation(
@@ -305,7 +361,7 @@ impl Workspace {
                         .id("automation-editor-scroll")
                         .max_h(window.viewport_size().height * 0.60)
                         .overflow_y_scroll()
-                        .child(body(&editor, cx)),
+                        .child(body(&editor, window, cx)),
                 )
         });
         let focus = window.focused(cx);
@@ -356,11 +412,15 @@ impl Workspace {
             .as_ref()
             .filter(|loaded| !draft.rules.iter().map(|rule| &rule.event).eq(loaded.iter()))
             .map(|_| draft.selected_events());
-        let setup = draft
-            .watch_setup
-            .as_ref()
-            .filter(|s| draft.watch && s.name == draft.inputs.event.read(cx).value().trim())
-            .map(|s| Arc::clone(&s.id));
+        let setup = if draft.uses_connected_connector() {
+            None
+        } else {
+            draft
+                .watch_setup
+                .as_ref()
+                .filter(|s| draft.watch && s.name == draft.inputs.event.read(cx).value().trim())
+                .map(|s| Arc::clone(&s.id))
+        };
         let message = match submit.routine {
             Some(routine) => {
                 if let Some(events) = filter {
@@ -416,6 +476,7 @@ fn submit_state(editor: &Editor, cx: &App) -> (bool, RoutineSubmit) {
         && !f.busy()
         && (!f.watch
             || routine.is_some()
+            || f.uses_connected_connector()
             || f.watch_setup
                 .as_ref()
                 .is_some_and(WatchSetup::ready_to_save))
@@ -469,10 +530,10 @@ fn bar(editor: &Editor, cx: &App) -> Div {
             }))
             .into_any_element()
     };
-    let paired = f
-        .watch_setup
-        .as_ref()
-        .is_some_and(WatchSetup::ready_to_save);
+    let paired = f.uses_connected_connector()
+        || f.watch_setup
+            .as_ref()
+            .is_some_and(WatchSetup::ready_to_save);
     let (leading, title, actions) = match f.stage {
         Stage::Sources => (close(), "New watch", Vec::new()),
         Stage::Source => {
@@ -499,11 +560,14 @@ fn bar(editor: &Editor, cx: &App) -> Div {
             };
             (leading, "New watch", vec![next.into_any_element()])
         }
-        Stage::Connect(_) => (
-            back(Some(Stage::Connect(1))),
-            "New watch",
-            vec![save_action(editor, cx)],
-        ),
+        Stage::Connect(_) => {
+            let leading = if f.uses_connected_connector() {
+                if f.from_sources { back(None) } else { close() }
+            } else {
+                back(Some(Stage::Connect(1)))
+            };
+            (leading, "New watch", vec![save_action(editor, cx)])
+        }
         Stage::Edit => {
             let title = match (editor.routine.is_some(), f.watch) {
                 (_, true) => "Edit watch",
@@ -586,17 +650,22 @@ fn manage_actions(editor: &Editor, cx: &App) -> Vec<AnyElement> {
     actions
 }
 
-fn body(editor: &Editor, cx: &App) -> Div {
-    let f = editor.form.read(cx);
-    let action = || (!f.reports()).then(|| action_card(editor, cx));
+fn body(editor: &Editor, window: &mut Window, cx: &mut App) -> Div {
     let body = dialog_body().pt(space::L);
-    match f.stage {
+    let (stage, single_step, reports, watch) = {
+        let f = editor.form.read(cx);
+        (f.stage, f.uses_connected_connector(), f.reports(), f.watch)
+    };
+    match stage {
         Stage::Sources => body.child(watch_setup::sources(editor, cx)),
         Stage::Source => body.children(watch_setup::source_page(editor, cx)),
-        Stage::Connect(step) => body
-            .children(watch_setup::connect_flow(editor, step, cx))
-            .children((step == 2).then(action).flatten()),
-        Stage::Edit if f.watch => body
+        Stage::Connect(step) => {
+            let flow = watch_setup::connect_flow(editor, step, window, cx);
+            let show_action = (step == 2 || single_step) && !reports;
+            body.children(flow)
+                .children(show_action.then(|| action_card(editor, cx)))
+        }
+        Stage::Edit if watch => body
             .children(
                 editor
                     .routine
@@ -604,12 +673,14 @@ fn body(editor: &Editor, cx: &App) -> Div {
                     .map(|routine| super::watch::connection_card(editor, routine, cx)),
             )
             .children(watch_setup::instruction_cards(editor, cx))
-            .children(action()),
-        Stage::Edit => body
-            .child(instructions_card(f))
-            .child(repeat_card(&editor.form, f, cx))
-            .children(end_card(&editor.form, f))
-            .children(action()),
+            .children((!reports).then(|| action_card(editor, cx))),
+        Stage::Edit => {
+            let f = editor.form.read(cx);
+            body.child(instructions_card(f))
+                .child(repeat_card(&editor.form, f, cx))
+                .children(end_card(&editor.form, f))
+                .children((!reports).then(|| action_card(editor, cx)))
+        }
     }
 }
 

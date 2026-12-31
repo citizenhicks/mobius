@@ -137,6 +137,12 @@ async fn saved_bot_routes_survive_missing_credentials_without_advertising_unavai
         bots.runtime_bot(&saved.id).expect("saved Bot"),
         &store,
         &credentials,
+        Arc::new(
+            crate::harness::mobius::extensions::credentials::ConnectorCredentialStore::open(
+                store.connector_credentials_path(),
+            )
+            .expect("connector credentials"),
+        ),
         mobius::backend::session_files::SessionFileStore::new(store.state_dir(), None).into(),
         0,
         Arc::new(crate::computer_runtime::ComputerConfig::default()),

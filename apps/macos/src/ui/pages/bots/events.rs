@@ -48,6 +48,25 @@ impl Workspace {
             ServerMessage::RoutineCreated { request_id, .. } => {
                 self.finish_request(request_id, None, window, cx);
             }
+            ServerMessage::ConnectorAuthStarted {
+                request_id,
+                id,
+                auth_url,
+                local_callback,
+                ..
+            } => {
+                self.bots.pending.remove(request_id);
+                if *local_callback {
+                    cx.open_url(auth_url);
+                    self.announce(
+                        crate::ui::Tone::Info,
+                        "Complete sign-in in the browser window.".into(),
+                    );
+                } else {
+                    crate::host::platform::start_oauth_session(id, auth_url);
+                }
+                cx.notify();
+            }
             ServerMessage::Routines { .. } => {
                 self.bots.routines_loaded = true;
                 cx.notify();

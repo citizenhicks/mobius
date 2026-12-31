@@ -32,7 +32,7 @@ use super::SessionStartContext;
 use super::SessionStartSource;
 use super::StopContext;
 use super::TurnIdentity;
-use super::tools::HookTool;
+use super::tools::{Catalog, HookTool, Tool};
 use crate::BoxFuture;
 use crate::Error;
 use crate::Result;
@@ -45,6 +45,7 @@ use crate::protocol::EventMsg;
 use crate::protocol::FrontendContribution;
 use crate::protocol::FrontendEvent;
 use crate::protocol::FrontendReference;
+use crate::protocol::FrontendSettingValue;
 use crate::protocol::FrontendSlot;
 use crate::protocol::FrontendTone;
 use crate::protocol::FrontendWidget;
@@ -72,6 +73,8 @@ mod text {
         pub(super) hook_conflicting_rewrites: String,
         pub(super) stop_hook_repeated: String,
         pub(super) widget_count: String,
+        #[serde(deserialize_with = "crate::middleware::manifest::deserialize_settings")]
+        pub(super) settings: Vec<crate::middleware::manifest::MiddlewareSettingManifest>,
     }
     crate::embedded_config! { pub(super) static DEFINITION: Definition = include_str!("extensions.toml"); }
 }
@@ -85,8 +88,60 @@ const SKILL_FILE: &str = "SKILL.md";
 const SESSION_HOOK_CONTEXT_KIND: &str = "extension_session_hook";
 
 super::manifest::middleware_manifest! {
-/// Configuration and presentation metadata for installed extensions.
-    "extensions", text::DEFINITION, required: false, settings: &[]
+/// Configuration and presentation metadata for installed connectors and extensions.
+    "extensions", text::DEFINITION, required: false, settings: &text::DEFINITION.settings
+}
+
+/// How connector MCP tools that may modify external state are governed for one Bot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConnectorWritePolicy {
+    /// Only expose tools explicitly annotated as read-only.
+    ReadOnly,
+    /// Expose write tools, requiring approval before running them.
+    #[default]
+    Ask,
+    /// Expose write tools without requiring approval.
+    Allow,
+}
+
+impl ConnectorWritePolicy {
+    /// Reads the Bot's `connector_writes` middleware setting, or its default.
+    /// # Errors
+    ///
+    /// Returns an error when the setting has an invalid type or unrecognized value.
+    pub fn from_settings<'a>(
+        setting: impl Fn(&str) -> Option<&'a FrontendSettingValue>,
+    ) -> Result<Self> {
+        const ID: &str = "connector_writes";
+        let value = match setting(ID) {
+            None => "ask",
+            Some(FrontendSettingValue::String(value)) => value.as_str(),
+            Some(FrontendSettingValue::Integer(_)) => {
+                return Err(Error::Invalid(format!(
+                    "middleware setting `{}.{ID}` must be string",
+                    MANIFEST.id
+                )));
+            }
+        };
+        match value {
+            "read_only" => Ok(Self::ReadOnly),
+            "ask" => Ok(Self::Ask),
+            "allow" => Ok(Self::Allow),
+            other => Err(Error::Invalid(format!(
+                "invalid `{}.{ID}` value `{other}`",
+                MANIFEST.id
+            ))),
+        }
+    }
+}
+
+/// One remote HTTPS Streamable HTTP MCP server declared by a plugin package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMcpServer {
+    /// Stable server name within the package.
+    pub name: String,
+    /// Validated HTTPS endpoint URL.
+    pub url: String,
 }
 
 /// One validated package format understood by the extensions middleware.
@@ -113,6 +168,8 @@ pub struct ExtensionPackage {
     pub skills: Vec<String>,
     /// The hooks.
     pub hooks: Vec<ExtensionHook>,
+    /// Remote HTTPS MCP servers declared by the package.
+    pub mcp_servers: Vec<RemoteMcpServer>,
 }
 
 /// One executable hook shown to an owner before trust is granted.
@@ -148,7 +205,7 @@ struct AuthorizedHooks {
     authorization: CommandAuthorization,
 }
 
-/// Discovers bounded skill extensions and advertises their resource locations.
+/// Discovers bounded skill extensions, plugin hooks, and connector tools.
 pub struct Extensions {
     skills: BTreeMap<String, Skill>,
     plugins: BTreeSet<String>,
@@ -156,6 +213,8 @@ pub struct Extensions {
     hooks: Vec<AuthorizedHooks>,
     hook_workspace: Option<PathBuf>,
     hook_runtime: Option<hooks::HookRuntime>,
+    connectors: usize,
+    tools: Vec<Arc<dyn Tool>>,
 }
 
 impl std::fmt::Debug for Extensions {
@@ -166,6 +225,8 @@ impl std::fmt::Debug for Extensions {
             .field("plugins", &self.plugins)
             .field("plugin_roots", &self.plugin_roots)
             .field("hook_workspace", &self.hook_workspace)
+            .field("connectors", &self.connectors)
+            .field("tools", &self.tools.len())
             .finish_non_exhaustive()
     }
 }
@@ -185,7 +246,21 @@ impl Extensions {
             hooks: Vec::new(),
             hook_workspace: None,
             hook_runtime: None,
+            connectors: 0,
+            tools: Vec::new(),
         })
+    }
+
+    /// Attaches gateway-resolved connector tools to be registered in the session's tool catalog.
+    #[must_use]
+    pub fn with_tools(
+        mut self,
+        connectors: usize,
+        tools: impl IntoIterator<Item = Arc<dyn Tool>>,
+    ) -> Self {
+        self.connectors = self.connectors.saturating_add(connectors);
+        self.tools.extend(tools);
+        self
     }
 
     /// Composes one chat's extensions: the workspace's skill directories, then the explicit
@@ -351,6 +426,7 @@ impl Extensions {
 
     fn contribution(&self) -> FrontendContribution {
         let count = self.plugins.len()
+            + self.connectors
             + self
                 .skills
                 .keys()
@@ -796,6 +872,13 @@ fn hook_stop_reason(outcome: &hooks::HookOutcome) -> String {
 impl Middleware for Extensions {
     fn name(&self) -> &'static str {
         MANIFEST.id
+    }
+
+    fn register(&self, catalog: &mut Catalog, _runtime: &RuntimeContext) -> Result<()> {
+        for tool in &self.tools {
+            catalog.register(Arc::clone(tool))?;
+        }
+        Ok(())
     }
 
     fn prompt_section(&self, _runtime: &super::RuntimeContext) -> Result<Option<PromptSection>> {

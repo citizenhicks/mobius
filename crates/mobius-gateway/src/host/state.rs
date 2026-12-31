@@ -8,6 +8,8 @@ use super::{SessionActivities, providers};
 use crate::bots::BotStore;
 
 use crate::config::{ConfigStore, CredentialStore, GatewayConfig};
+use crate::harness::mobius::extensions::credentials::ConnectorCredentialStore;
+use crate::harness::mobius::extensions::oauth::PendingOauth;
 use crate::wire::{AgentComposition, DictationTarget, ReadyPayload};
 use mobius::SessionId;
 use mobius::backend::checkpoint::CheckpointStore;
@@ -24,6 +26,8 @@ pub(super) struct GatewayState {
     pub(super) config: Arc<StdMutex<GatewayConfig>>,
     pub(super) usage: Arc<crate::config::UsageStore>,
     pub(super) credentials: Arc<CredentialStore>,
+    pub(super) connector_credentials: Arc<ConnectorCredentialStore>,
+    pub(super) pending_connector_oauth: Arc<StdMutex<BTreeMap<String, PendingOauth>>>,
     pub(super) bots: Arc<BotStore>,
     pub(super) checkpoints: Arc<dyn CheckpointStore>,
     pub(super) memory: Arc<Memory>,
@@ -115,7 +119,10 @@ impl GatewayState {
             default_dictation: config.default_dictation.clone(), // rules-allow: the ready snapshot outlives the config lock
             bot_swarm: config.bot_swarm,
             auto_routing: config.auto_routing().clone(), // rules-allow: the ready snapshot outlives the config lock
-            extensions: crate::harness::mobius::extensions::records(&config),
+            extensions: crate::harness::mobius::extensions::records(
+                &config,
+                &self.connector_credentials,
+            ),
             computer_view: if !config.desktop_enabled {
                 crate::wire::ComputerView::Unavailable
             } else if cfg!(target_os = "linux") {

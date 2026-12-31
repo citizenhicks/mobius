@@ -196,17 +196,22 @@ impl GatewayHost {
         if let Some(defaults) = &config.bot_defaults {
             bots.seed_default(defaults)?;
         }
+        let connector_credentials = Arc::new(
+            crate::harness::mobius::extensions::credentials::ConnectorCredentialStore::open(
+                store.connector_credentials_path(),
+            )?,
+        );
         let extensions = ExtensionStore::new(&store);
         extensions.prune(&config)?;
         extensions.verify_installed_snapshots(&config)?;
         if let Some(default) = &config.bot_defaults {
-            extensions.resolve(&config, &default.config.extensions)?;
+            extensions.resolve(&config, &default.config.extensions, &connector_credentials)?;
         }
         let models = configured_model_catalog(&config)?;
         let records = bots.bots()?;
         for composition in records.iter().filter_map(|bot| bot.config.config.mobius()) {
             crate::config::validate_bot_compatibility(&config, composition, models.catalogs())?;
-            extensions.resolve(&config, &composition.extensions)?;
+            extensions.resolve(&config, &composition.extensions, &connector_credentials)?;
         }
         let discovery_gate = Arc::new(Mutex::new(()));
         let contributions =
@@ -257,6 +262,8 @@ impl GatewayHost {
                 config,
                 usage,
                 credentials,
+                connector_credentials,
+                pending_connector_oauth: Arc::new(StdMutex::new(std::collections::BTreeMap::new())),
                 bots,
                 checkpoints,
                 memory,
@@ -568,6 +575,7 @@ impl GatewayHost {
                     },
                     &state.store,
                     &state.credentials,
+                    Arc::clone(&state.connector_credentials),
                     Arc::clone(&state.session_files),
                     state.provider_epoch.load(Ordering::Acquire),
                     Arc::clone(self.remote_desktop.configuration()),
@@ -693,6 +701,7 @@ impl GatewayHost {
                 gateway: Arc::clone(&state.config),
                 usage: Arc::clone(&state.usage),
                 credentials: Arc::clone(&state.credentials),
+                connector_credentials: Arc::clone(&state.connector_credentials),
                 bots: Arc::clone(&state.bots),
                 checkpoints: Arc::clone(&state.checkpoints),
                 memory: Arc::clone(&state.memory),

@@ -30,6 +30,8 @@ pub(in crate::ui) struct ConfigUi {
     event_reads: BTreeMap<String, String>,
     /// The native Cloud account state, as Swift last reported it.
     cloud: crate::host::platform::CloudStatus,
+    /// Paid Cloud Connector catalog entries streamed for signed-in subscribers.
+    cloud_extensions: Vec<Arc<crate::host::platform::CloudCatalogEntry>>,
     /// Whether any Cloud status has arrived; until then the account shows as loading.
     cloud_loaded: bool,
     /// Names the user gave gateways, by gateway label.
@@ -171,9 +173,7 @@ impl Workspace {
                 self.agent_status_actions(&bots::AgentScope::Defaults, cx)
             }
             PageTab::ProviderPart(id, part) => self.provider_part_actions(id, *part, cx),
-            PageTab::Extensions => self
-                .preferred_extension_id()
-                .map_or_default(|id| self.extension_actions(&id, cx)),
+            PageTab::Extensions => self.extensions_grid_actions(cx),
             PageTab::Extension(id) => self.extension_actions(id, cx),
             PageTab::Gateway(page) => self.gateway_actions(page, cx),
             PageTab::Settings(SettingsPage::Account) => self.account_actions(cx),

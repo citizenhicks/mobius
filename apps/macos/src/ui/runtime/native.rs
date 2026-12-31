@@ -106,6 +106,30 @@ impl Workspace {
         }
     }
 
+    fn forward_native_gateway_request(&mut self, request: serde_json::Value) {
+        match serde_json::from_value::<ClientFrame>(request) {
+            Ok(frame) => {
+                let voice = matches!(frame.message, ClientMessage::StartRealtimeVoice { .. });
+                let dictation = matches!(
+                    frame.message,
+                    ClientMessage::StartDictation { .. }
+                        | ClientMessage::DictationAudio { .. }
+                        | ClientMessage::FinishDictation { .. }
+                );
+                if let Err(error) = self.enqueue(frame.message) {
+                    if dictation {
+                        self.stop_dictation();
+                    }
+                    if voice {
+                        self.stop_voice();
+                    }
+                    self.report(error);
+                }
+            }
+            Err(error) => self.report(format!("Native gateway request: {error}")),
+        }
+    }
+
     pub(super) fn native_event(
         &mut self,
         event: NativeEvent,
@@ -114,28 +138,7 @@ impl Workspace {
     ) {
         match event {
             NativeEvent::GatewayRequest { request } => {
-                match serde_json::from_value::<ClientFrame>(request) {
-                    Ok(frame) => {
-                        let voice =
-                            matches!(frame.message, ClientMessage::StartRealtimeVoice { .. });
-                        let dictation = matches!(
-                            frame.message,
-                            ClientMessage::StartDictation { .. }
-                                | ClientMessage::DictationAudio { .. }
-                                | ClientMessage::FinishDictation { .. }
-                        );
-                        if let Err(error) = self.enqueue(frame.message) {
-                            if dictation {
-                                self.stop_dictation();
-                            }
-                            if voice {
-                                self.stop_voice();
-                            }
-                            self.report(error);
-                        }
-                    }
-                    Err(error) => self.report(format!("Native gateway request: {error}")),
-                }
+                self.forward_native_gateway_request(request);
             }
             NativeEvent::Dictation { text, is_final } if self.dictating => {
                 let current = self.composer.read(cx).value();
@@ -198,6 +201,17 @@ impl Workspace {
             NativeEvent::StatusNewChat => self.new_chat(window, cx),
             NativeEvent::TerminalExited { tab_id, status } => self.terminal_exited(&tab_id, status),
             NativeEvent::CloudStatus { status } => self.set_cloud_status(status),
+            NativeEvent::CloudExtensionCatalog { extensions } => {
+                self.set_cloud_extensions(extensions);
+            }
+            NativeEvent::OauthCallback {
+                connector_id,
+                state,
+                code,
+                error,
+            } => {
+                self.complete_connector_oauth(connector_id, state, code, error, cx);
+            }
             NativeEvent::CloudPairing { endpoint, code } => {
                 self.pair_cloud_gateway(&endpoint, code.0, cx);
             }

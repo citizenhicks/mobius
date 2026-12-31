@@ -81,6 +81,7 @@ pub(super) async fn install_model(
         },
         &state.store,
         &state.credentials,
+        Arc::clone(&state.connector_credentials),
         Arc::clone(&state.session_files),
         0,
         Arc::clone(gateway.remote_desktop.configuration()),

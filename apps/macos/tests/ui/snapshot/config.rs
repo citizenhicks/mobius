@@ -709,6 +709,79 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         });
         this.open_page(page, window, cx);
     }),
+    ("connectors-grid", |this, window, cx| {
+        #[derive(serde::Deserialize)]
+        struct CatalogEnvelope {
+            extensions: Vec<crate::host::platform::CloudCatalogEntry>,
+        }
+        this.shell.notices.clear();
+        this.shell.toast = None;
+        this.set_cloud_status(signed_in(true));
+        if let Ok(path) = std::env::var("MOBIUS_SNAPSHOT_CATALOG_FILE")
+            && let Ok(raw) = std::fs::read_to_string(path)
+            && let Ok(envelope) = serde_json::from_str::<CatalogEnvelope>(&raw)
+        {
+            this.set_cloud_extensions(envelope.extensions);
+        }
+        this.open_page(PageTab::Extensions, window, cx);
+    }),
+    ("connectors-detail", |this, window, cx| {
+        this.shell.notices.clear();
+        this.shell.toast = None;
+        let id = this
+            .client
+            .state
+            .gateway
+            .as_ref()
+            .and_then(|g| g.agent_catalog.extensions.first())
+            .map_or_else(|| "connector:agentmail".to_owned(), |e| e.id.to_string());
+        this.open_page(PageTab::Extension(id), window, cx);
+    }),
+    ("connectors-add", |this, window, cx| {
+        this.shell.notices.clear();
+        this.shell.toast = None;
+        this.open_page(PageTab::Extensions, window, cx);
+        this.install_extension_dialog(window, cx);
+    }),
+    ("connectors-watch-shared", |this, window, cx| {
+        this.shell.notices.clear();
+        this.shell.toast = None;
+        let bot = this
+            .client
+            .state
+            .gateway
+            .as_ref()
+            .and_then(|g| g.bots.first())
+            .map(|b| Arc::clone(&b.id));
+        if let Some(bot_id) = bot {
+            this.open_page(PageTab::Bot(Arc::clone(&bot_id)), window, cx);
+            this.recipe_dialog(bot_id, "bot_email", window, cx);
+        }
+    }),
+    ("connectors-recipe-blocked", |this, window, cx| {
+        this.shell.notices.clear();
+        this.shell.toast = None;
+        let bot = this
+            .client
+            .state
+            .gateway
+            .as_ref()
+            .and_then(|g| g.bots.first())
+            .map(|b| Arc::clone(&b.id));
+        if let Some(gateway) = this.client.state.gateway.as_mut() {
+            for recipe in &mut gateway.automation_recipes {
+                if &*recipe.id == "bot_email" {
+                    recipe.available = false;
+                    recipe.unavailable_reason =
+                        Some("Connect AgentMail in Connectors first.".into());
+                }
+            }
+        }
+        if let Some(bot_id) = bot {
+            this.open_page(PageTab::Bot(Arc::clone(&bot_id)), window, cx);
+            this.recipe_dialog(bot_id, "bot_email", window, cx);
+        }
+    }),
 ];
 
 fn storage_fixture(this: &mut Workspace) {

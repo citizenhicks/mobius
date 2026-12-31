@@ -133,15 +133,19 @@ async fn receive(
     let bots = Arc::clone(&connection.shared.bots);
     let lookup = Arc::clone(&bots);
     let receiver_id = id.to_owned();
-    let receiver = tokio::task::spawn_blocking(move || {
+    let routine_receiver = tokio::task::spawn_blocking(move || {
         lookup
             .storage
             .receiver(&receiver_id, Utc::now().timestamp())
     })
     .await
     .map_err(|e| Error::Internal(e.to_string()))??;
-    let Some(receiver) = receiver else {
-        return Ok(empty(StatusCode::NOT_FOUND));
+    let (connector_target, receiver) = match routine_receiver {
+        Some(receiver) => (None, receiver),
+        None => match connection.shared.host.connector_receiver(id).await {
+            Some((cid, trigger_id, receiver)) => (Some((cid, trigger_id)), receiver),
+            None => return Ok(empty(StatusCode::NOT_FOUND)),
+        },
     };
     let now = Utc::now().timestamp();
     let query = head.uri.query().unwrap_or_default();
@@ -245,11 +249,53 @@ async fn receive(
         matched: false,
     };
     // Keep JSON compaction and the SQLite transaction off the connection runtime.
-    let result = tokio::task::spawn_blocking(move || {
-        accept_delivery(&bots, &receiver, key.as_deref(), data, sample)
-    })
-    .await
-    .map_err(|e| Error::Internal(e.to_string()))??;
+    let result = if let Some((connector_id, trigger_id)) = connector_target {
+        let matched = receiver.config.events.is_empty()
+            || receiver
+                .config
+                .events
+                .iter()
+                .any(|allowed| allowed == event_name);
+        if matched {
+            let bot_ids: Vec<Arc<str>> =
+                bots.bots()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|bot| {
+                        bot.config.config.mobius().is_some_and(|composition| {
+                            composition.extensions.contains(&*connector_id)
+                        })
+                    })
+                    .map(|bot| bot.id)
+                    .collect();
+            let event_name_owned = event_name.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let mut data = data;
+                data.sort_all_objects();
+                let fingerprint = payload_digest(&data)?;
+                bots.storage.admit_connector_event(
+                    &connector_id,
+                    &trigger_id,
+                    &bot_ids,
+                    &event_name_owned,
+                    key.as_deref(),
+                    fingerprint,
+                    data,
+                    now,
+                )
+            })
+            .await
+            .map_err(|e| Error::Internal(e.to_string()))??
+        } else {
+            Receipt::Filtered
+        }
+    } else {
+        tokio::task::spawn_blocking(move || {
+            accept_delivery(&bots, &receiver, key.as_deref(), data, sample)
+        })
+        .await
+        .map_err(|e| Error::Internal(e.to_string()))??
+    };
     Ok(match result {
         Receipt::Filtered => body(r#"{"ignored":true}"#.to_owned(), true),
         Receipt::Accepted | Receipt::Duplicate => empty(StatusCode::OK),

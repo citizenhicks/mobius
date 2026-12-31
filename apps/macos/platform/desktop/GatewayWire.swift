@@ -1,6 +1,6 @@
 import Foundation
 
-let gatewayWireVersion = 5
+let gatewayWireVersion = 6
 let gatewayDictationChunkBytes = 48_000
 
 struct GatewayRequest: Encodable, Sendable {
