@@ -81,9 +81,7 @@ impl Workspace {
                 session
                     .widgets
                     .iter()
-                    .filter(|widget| {
-                        widget.item.slot == mobius::protocol::FrontendSlot::TranscriptTail
-                    })
+                    .filter(|widget| is_message_tail(widget))
                     .map(|widget| format!("tail:{}:{}", widget.capability, widget.item.id))
                     .collect()
             })
@@ -99,7 +97,7 @@ impl Workspace {
         session
             .widgets
             .iter()
-            .filter(|widget| widget.item.slot == mobius::protocol::FrontendSlot::TranscriptTail)
+            .filter(|widget| is_message_tail(widget))
             .map(|widget| {
                 let item = &widget.item;
                 let queued = matches!(
@@ -175,4 +173,11 @@ impl Workspace {
             })
             .collect()
     }
+}
+
+/// Queued user and peer messages belong at the transcript tail; transient live tool
+/// stdout tails belong only to the CLI TUI.
+fn is_message_tail(widget: &mobius_gateway::wire::SessionWidget) -> bool {
+    widget.capability.as_ref() != "tools"
+        && widget.item.slot == mobius::protocol::FrontendSlot::TranscriptTail
 }

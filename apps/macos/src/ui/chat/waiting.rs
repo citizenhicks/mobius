@@ -17,7 +17,8 @@ pub(in crate::ui) const TAIL_ID: &str = "waiting";
 /// A shown waiting line.
 pub(super) struct Waiting;
 
-/// The newest reasoning summary: its last non-empty line without heading or bold marks.
+/// The top visible line of a reasoning entry, without heading or bold marks, so the live
+/// line stays anchored while later reasoning lines stream in.
 pub(in crate::ui) fn reasoning_title(text: &str) -> Option<String> {
     mobius::protocol::latest_reasoning_summary(text, |line| {
         Some(if line.contains("**") {
@@ -154,5 +155,24 @@ impl Workspace {
             px(8.),
             cx,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reasoning_title;
+
+    #[test]
+    fn reasoning_title_keeps_top_line_as_more_lines_stream_in() {
+        let initial = "\n**Checking public sources**\n";
+        let streamed = "\n**Checking public sources**\n- First candidate\n- Second candidate\n- Third candidate";
+        assert_eq!(
+            reasoning_title(initial).as_deref(),
+            Some("Checking public sources")
+        );
+        assert_eq!(
+            reasoning_title(streamed).as_deref(),
+            Some("Checking public sources")
+        );
     }
 }

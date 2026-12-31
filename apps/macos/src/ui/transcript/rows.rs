@@ -47,10 +47,17 @@ fn tone(tone: FrontendTone) -> Tone {
 }
 
 pub(in crate::ui) fn streaming_row(transcript: &TranscriptStore, row: &TranscriptRow) -> bool {
-    matches!(row.kind, TranscriptRowKind::Entry { .. })
-        && transcript.row_items(row).next().is_some_and(|entry| {
+    match row.kind {
+        TranscriptRowKind::Entry { .. } => transcript.row_items(row).next().is_some_and(|entry| {
             entry.state == mobius_gateway::wire::TranscriptItemState::Streaming
-        })
+        }),
+        TranscriptRowKind::Worked {
+            duration_ms: None, ..
+        } => transcript
+            .row_items(row)
+            .any(|entry| entry.state == mobius_gateway::wire::TranscriptItemState::Streaming),
+        _ => false,
+    }
 }
 
 impl Workspace {
@@ -326,6 +333,7 @@ impl Workspace {
             .flex_col()
             .gap(space::S)
             .child(self.collapsible_text(
+                scope,
                 format!("{scope}:{}:more", entry.id),
                 SharedString::clone(&text),
                 None,
@@ -400,6 +408,7 @@ impl Workspace {
     /// Human and peer messages share the measured five-line preview.
     pub(super) fn collapsible_text(
         &self,
+        scope: &str,
         key: String,
         text: SharedString,
         expanded_content: Option<AnyElement>,
@@ -407,12 +416,14 @@ impl Workspace {
     ) -> AnyElement {
         let id = SharedString::from(key);
         let toggle = SharedString::clone(&id);
+        let toggle_scope = scope.to_owned();
         collapsible::CollapsibleText {
             expanded: self.expanded.contains(id.as_ref()),
             id,
             text,
             expanded_content,
             toggle: Rc::new(cx.listener(move |this, _, _, cx| {
+                this.stop_following_transcript(&toggle_scope);
                 if !this.expanded.remove(toggle.as_ref()) {
                     this.expanded.insert(toggle.to_string()); // rules-allow: the toggle is Fn and the expanded set owns its keys
                 }
@@ -470,6 +481,7 @@ impl Workspace {
             .when(!message.text.is_empty(), |row| {
                 row.child(
                     self.collapsible_text(
+                        scope,
                         format!("{scope}:{}:more", entry.id),
                         SharedString::clone(&actions.text),
                         Some(
@@ -500,7 +512,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let live = entry.state == mobius_gateway::wire::TranscriptItemState::Streaming;
-        let streaming = live && !cx.reduce_motion();
         let finished = !entry.is_pending() && !text.trim().is_empty();
         let is_commentary = is_commentary_entry(entry);
         let commentary_ts = (is_commentary && finished)
@@ -514,7 +525,11 @@ impl Workspace {
             session_id,
             cx,
         );
-        let markdown = markdown.stream_fade(streaming);
+        let markdown = if live || cx.reduce_motion() {
+            markdown.stream_fade(live && !cx.reduce_motion())
+        } else {
+            markdown
+        };
         let preview_author = match self.content.tabs.get(scope).map(|tab| &tab.content) {
             Some(TabContent::Preview { preview, .. }) => Some(Arc::clone(&preview.source.title)),
             _ => None,

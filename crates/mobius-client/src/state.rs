@@ -313,7 +313,7 @@ impl GatewayState {
         session.latest_sequence = record.sequence;
         match &record.event.msg {
             EventMsg::TurnStarted(turn) => {
-                if !session.active_turn_ids.contains(&turn.turn_id) {
+                if !turn.idle && !session.active_turn_ids.contains(&turn.turn_id) {
                     session.active_turn_ids.push(Arc::clone(&turn.turn_id));
                 }
             }

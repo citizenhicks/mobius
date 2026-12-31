@@ -83,13 +83,17 @@ impl RenderOnce for Shimmer {
             });
             swap.update(cx, |swap, _| {
                 if swap.text != self.text {
+                    let extends = self.text.starts_with(swap.text.as_str())
+                        || swap.text.starts_with(self.text.as_str());
                     let old = std::mem::replace(&mut swap.text, SharedString::clone(&self.text));
-                    // Text that streams in keeps the width its first swap left with.
-                    let width = match &swap.previous {
-                        Some((_, _, width)) => (*width).max(swap.width.get()),
-                        None => swap.width.get(),
-                    };
-                    swap.previous = Some((old, now, width));
+                    if !extends {
+                        // Text that replaces a step wipes in; streaming prefix growth updates in place.
+                        let width = match &swap.previous {
+                            Some((_, _, width)) => (*width).max(swap.width.get()),
+                            None => swap.width.get(),
+                        };
+                        swap.previous = Some((old, now, width));
+                    }
                 }
                 if swap
                     .previous
