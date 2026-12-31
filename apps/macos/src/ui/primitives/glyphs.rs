@@ -1,7 +1,7 @@
 //! Hugeicons glyph lookup (R4).
 
 use crate::ui::theme::Palette;
-use gpui::{App, Hsla, Radians, SharedString, Styled};
+use gpui::{App, Radians, SharedString, Styled};
 use gpui_component::Icon;
 use mobius::protocol::FrontendSymbol;
 use std::f32::consts::FRAC_PI_2;
@@ -14,27 +14,22 @@ pub(super) fn glyph_path(name: &str) -> String {
 /// thinkingsand's mark: what a turn shows while the bot thinks.
 pub const THINKING: &str = "thinkingsand.mark";
 
-/// The colour `name` is drawn in: sand for thinkingsand's mark, `ink` for every other glyph.
-pub(super) fn glyph_ink(name: &str, ink: Hsla) -> Hsla {
-    if name == THINKING {
-        gpui::Rgba {
-            r: 0.839,
-            g: 0.722,
-            b: 0.455,
-            a: 1.,
-        }
-        .into()
-    } else {
-        ink
-    }
+/// thinkingsand's moon colour: Heather Dusk on dark, Heather Paper on light.
+pub(super) const fn thinking_rgb(dark: bool) -> u32 {
+    if dark { 0xfc_fc_fc } else { 0x50_40_66 }
 }
 
-/// An SVG glyph using the appearance's monochrome ink.
+/// An SVG glyph using the appearance's monochrome ink (or thinkingsand's moon colour).
 #[must_use]
 pub fn icon(name: &str, palette: &Palette) -> Icon {
+    let ink = if name == THINKING {
+        gpui::rgb(thinking_rgb(palette.is_dark())).into()
+    } else {
+        palette.icon_ink()
+    };
     Icon::empty()
         .path(SharedString::from(glyph_path(name)))
-        .text_color(glyph_ink(name, palette.icon_ink()))
+        .text_color(ink)
 }
 
 pub fn back_icon(cx: &App) -> Icon {

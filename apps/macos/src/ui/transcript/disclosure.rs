@@ -208,7 +208,7 @@ impl Workspace {
     ) -> AnyElement {
         let running = duration_ms.is_none();
         if is_auto_compaction(transcript, row) {
-            return self.auto_compaction_row(scope, &row.id, running, cx);
+            return self.auto_compaction_row(scope, &row.id, running);
         }
         let id = format!("{scope}:{}", row.id);
         let expanded = self.work_expanded(&id, running);
@@ -301,17 +301,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn auto_compaction_row(
-        &self,
-        scope: &str,
-        row_id: &str,
-        running: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let label = if running {
-            "AI is dreaming…"
+    fn auto_compaction_row(&self, scope: &str, row_id: &str, running: bool) -> AnyElement {
+        let (glyph_name, label) = if running {
+            ("hi.stickyNote02", "AI is dreaming…")
         } else {
-            "Session automatically compacted"
+            ("hi.collapse", "Session automatically compacted")
         };
         let text = if running {
             Self::running_summary(label.into())
@@ -319,7 +313,7 @@ impl Workspace {
             SharedString::from(label).into_any_element()
         };
         summary_row(
-            icon("hi.moon", &palette(cx)).size(glyph::INLINE),
+            icon(glyph_name, &self.palette).size(glyph::INLINE),
             text,
             div().into_any_element(),
             &self.palette,
