@@ -2,7 +2,9 @@
 
 use super::super::bots::{Pending, dialog_heading};
 use super::*;
-use crate::ui::primitives::live_field;
+use super::{DEFAULT_GLYPH, connector_glyph};
+use crate::host::platform::CloudCatalogEntry;
+use crate::ui::primitives::{Card, CardDetail, CardGrid, live_field};
 use mobius_gateway::wire::{ConnectorAuthSpec, ConnectorOauthClientMode, ConnectorSpec};
 
 fn looks_like_git_source(source: &str) -> bool {
@@ -45,12 +47,91 @@ fn slug_from_url(raw: &str) -> String {
 }
 
 impl Workspace {
-    pub(in crate::ui) fn install_extension_dialog(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.install_dialog("", window, cx);
+    /// Provider-style Add Connector picker: Cloud catalog options (for paid Cloud) + Custom setup at the end.
+    pub(in crate::ui) fn add_connector_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.maybe_refresh_cloud_extensions();
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let dialog = dialog.title(heading("Add connector")).w(width::DIALOG);
+            let Some(workspace) = view.upgrade() else {
+                return dialog;
+            };
+            let state = workspace.read(cx);
+            let ready = state.client.link.is_ready();
+            let loading_cloud = !state.config.cloud_loaded && state.cloud_plan_unknown();
+            let has_cloud = state.config.cloud.signed_in && state.config.cloud.subscribed;
+            let p = state.palette;
+            let mut content = div()
+                .id("connector-services")
+                .max_h(height::DIALOG_LIST_MAX)
+                .pt(space::S)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(space::L);
+            let mut tiles: Vec<Card> = Vec::new();
+            if loading_cloud || (has_cloud && state.config.cloud_extensions.is_empty()) {
+                content = content.child(
+                    div()
+                        .px(space::XXS)
+                        .typography(Type::Caption)
+                        .text_color(p.muted)
+                        .child("Loading möbius Cloud connectors…"),
+                );
+            } else if has_cloud {
+                let available: Vec<Arc<CloudCatalogEntry>> = state
+                    .config
+                    .cloud_extensions
+                    .iter()
+                    .filter(|item| !state.catalog_entry_installed(item))
+                    .map(Arc::clone)
+                    .collect();
+                for is_connector in [true, false] {
+                    for entry in available
+                        .iter()
+                        .filter(|item| item.spec.is_some() == is_connector)
+                        .map(Arc::clone)
+                    {
+                        let glyph = connector_glyph(entry.symbol.as_ref());
+                        let icon_url = entry
+                            .icon_url
+                            .as_deref()
+                            .map(|url| gpui::SharedUri::from(url.to_owned()));
+                        let detail: SharedString = if entry.description.is_empty() {
+                            "Add".into()
+                        } else {
+                            SharedString::from(Arc::clone(&entry.description))
+                        };
+                        let id = SharedString::from(format!("catalog:{}", entry.id));
+                        let name = SharedString::from(Arc::clone(&entry.name));
+                        tiles.push(
+                            Card::new(id, name, glyph)
+                                .icon_url(icon_url)
+                                .disabled(!ready)
+                                .detail(CardDetail::Subtext(detail))
+                                .on_click(window.listener_for(
+                                    &workspace,
+                                    move |this, _, window, cx| {
+                                        window.close_dialog(cx);
+                                        this.install_catalog_entry(&entry, cx);
+                                    },
+                                )),
+                        );
+                    }
+                }
+            }
+            tiles.push(
+                Card::new("custom-connector", "Custom connector", DEFAULT_GLYPH)
+                    .disabled(!ready)
+                    .detail(CardDetail::Subtext("Remote MCP or Git URL".into()))
+                    .on_click(window.listener_for(&workspace, |this, _, window, cx| {
+                        window.close_dialog(cx);
+                        this.install_dialog("", window, cx);
+                    })),
+            );
+            content = content.child(CardGrid::paired(tiles));
+            dialog.child(content)
+        });
     }
 
     /// Add connector dialog: accepts a remote HTTPS MCP URL or an HTTPS Git package URL.

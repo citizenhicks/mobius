@@ -108,9 +108,7 @@ impl Workspace {
             SidebarRow::new("install-extension", "Add connector")
                 .leading(Leading::glyph("hi.plus"))
                 .disabled(!self.client.link.is_ready())
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.install_extension_dialog(window, cx)),
-                ),
+                .on_click(cx.listener(|this, _, window, cx| this.add_connector_dialog(window, cx))),
         ];
         let Some(gateway) = &self.client.state.gateway else {
             return rows;

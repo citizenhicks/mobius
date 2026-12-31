@@ -1,6 +1,8 @@
 //! Providers (WP5): the setup list, the Add dialog and each setup's editor.
 
 use super::*;
+use crate::ui::primitives::{Card, CardDetail, CardGrid, CardMark, symbol_icon_or};
+use crate::ui::theme::Accent;
 use mobius_gateway::wire::{
     ClientMessage, ProviderAuthKind, ProviderConfig, ProviderEndpointAuth, ProviderInstance,
     ProviderStatus, ProviderTint, ServerMessage,
@@ -251,22 +253,69 @@ impl Workspace {
             .as_deref()
     }
 
+    pub(in crate::ui) fn providers_grid_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let ready = self.client.link.is_ready();
+        vec![
+            toolbar_button("add-provider-toolbar", "Add provider", "hi.plus", cx)
+                .disabled(!ready)
+                .on_click(cx.listener(|_, _, window, cx| Self::add_provider_dialog(window, cx)))
+                .into_any_element(),
+        ]
+    }
+
     pub(in crate::ui) fn render_providers(&self, cx: &Context<Self>) -> Page {
-        let add = button("add-provider-page", "Add provider")
-            .primary()
-            .disabled(!self.client.link.is_ready())
-            .on_click(cx.listener(|_, _, window, cx| Self::add_provider_dialog(window, cx)));
-        page(
+        let mut body = page(
             "providers",
             PageHeader::new("Providers").subtitle(
                 "Model services this gateway can reach · One setup per account or endpoint",
             ),
-        )
-        .child(
-            EmptyState::new("hi.plugsConnected", "No provider yet")
-                .detail("Add a subscription or API provider so bots have models to use.")
-                .action(add),
-        )
+        );
+        let instances = self
+            .client
+            .state
+            .gateway
+            .as_ref()
+            .map_or(&[][..], |gateway| gateway.provider_instances.as_slice());
+        if instances.is_empty() {
+            let add = button("add-provider-page", "Add provider")
+                .primary()
+                .disabled(!self.client.link.is_ready())
+                .on_click(cx.listener(|_, _, window, cx| Self::add_provider_dialog(window, cx)));
+            return body.child(
+                EmptyState::new("hi.plugsConnected", "No provider yet")
+                    .detail("Add a subscription or API provider so bots have models to use.")
+                    .action(add),
+            );
+        }
+        let mut grid = CardGrid::new();
+        for record in instances {
+            grid = grid.card(self.configured_provider_card(record, cx));
+        }
+        body = body.child(Section::new("Configured").child(grid));
+        body
+    }
+
+    fn configured_provider_card(&self, record: &ProviderInstance, cx: &Context<Self>) -> Card {
+        let id = &record.selection.instance;
+        let definition = self.provider_definition(&record.selection.provider);
+        let service = definition.map_or(record.selection.provider.as_str(), |d| d.label.as_str());
+        let glyph = symbol_icon_or(definition.map(|d| &d.symbol), "hi.hardDrives");
+        let card = self
+            .page_card(
+                PageTab::Provider(id.clone()), // rules-allow: the page tab owns the id
+                SharedString::from(record.label.as_str()),
+                glyph,
+                cx,
+            )
+            .glyph_color(Accent::from(record.tint).color())
+            .detail(CardDetail::Subtext(SharedString::from(service)));
+        if self.provider_usage_error(id).is_some() {
+            card.status(CardMark::Warning, "Needs attention")
+        } else if !record.configured {
+            card.status(CardMark::Warning, "Needs credential")
+        } else {
+            card.status(CardMark::Passed, "Configured")
+        }
     }
 
     /// An existing setup, its editor built from the live record on first sight.
@@ -496,15 +545,7 @@ impl Workspace {
                     },
                     cx,
                 );
-                let next = this.client.state.gateway.as_ref().and_then(|gateway| {
-                    gateway
-                        .provider_instances
-                        .iter()
-                        .find(|record| record.selection.instance != id)
-                        .map(|record| record.selection.instance.clone()) // rules-allow: the page tab owns the id
-                });
-                let page = next.map_or(PageTab::Providers, PageTab::Provider);
-                this.open_page(page, window, cx);
+                this.open_page(PageTab::Providers, window, cx);
             },
         );
     }

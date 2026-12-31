@@ -1,4 +1,4 @@
-//! Connectors: tile-card overview (installed + paid Cloud catalog) and generic auth-driven detail page.
+//! Connectors: installed tile-card overview, provider-style Add picker, and auth-driven detail page.
 
 mod install;
 
@@ -11,7 +11,7 @@ use mobius_gateway::wire::{
 };
 
 const UNINSTALL_COPY: &str = "The gateway will remove this connector and its stored credentials without changing saved chat selections. Per-workspace .mobius/extensions data is retained.";
-const DEFAULT_GLYPH: &str = "hi.squaresFour";
+pub(super) const DEFAULT_GLYPH: &str = "hi.squaresFour";
 
 /// A label above machine text worth reading character by character.
 fn mono_field(label: &'static str, value: impl Into<SharedString>, muted: Hsla) -> StackedField {
@@ -30,7 +30,7 @@ fn display_title(extension: &ExtensionRecord) -> Arc<str> {
         .map_or_else(|| Arc::clone(&extension.name), Arc::clone)
 }
 
-fn connector_glyph(symbol: Option<&mobius::protocol::FrontendSymbol>) -> &'static str {
+pub(super) fn connector_glyph(symbol: Option<&mobius::protocol::FrontendSymbol>) -> &'static str {
     symbol_icon_or(symbol, DEFAULT_GLYPH)
 }
 
@@ -40,12 +40,15 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn maybe_refresh_cloud_extensions(&self) {
+        if !self.config.cloud_loaded {
+            self.cloud(crate::host::platform::CloudAction::Refresh);
+            return;
+        }
         if self.config.cloud.signed_in
             && self.config.cloud.subscribed
             && self.config.cloud_extensions.is_empty()
         {
-            self.native
-                .cloud(crate::host::platform::CloudAction::RefreshExtensions);
+            self.cloud(crate::host::platform::CloudAction::RefreshExtensions);
         }
     }
 
@@ -84,14 +87,12 @@ impl Workspace {
         vec![
             toolbar_button("add-connector-toolbar", "Add connector", "hi.plus", cx)
                 .disabled(!ready)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.install_extension_dialog(window, cx)),
-                )
+                .on_click(cx.listener(|this, _, window, cx| this.add_connector_dialog(window, cx)))
                 .into_any_element(),
         ]
     }
 
-    /// The Connectors landing: tile cards for installed connectors and paid Cloud catalog entries.
+    /// The Connectors landing: tile cards for installed connectors, plus empty state with Add.
     pub(in crate::ui) fn render_extensions(&self, cx: &Context<Self>) -> Page {
         let ready = self.client.link.is_ready();
         let mut body = page(
@@ -107,68 +108,27 @@ impl Workspace {
             .as_ref()
             .map_or_default(|gateway| gateway.agent_catalog.extensions.iter().collect());
         installed.sort_by_key(|ext| display_title(ext).to_lowercase());
-        if !installed.is_empty() {
+        if installed.is_empty() {
+            let add = button("add-connector-page", "Add connector")
+                .primary()
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, window, cx| this.add_connector_dialog(window, cx)));
+            body = body.child(
+                EmptyState::new(DEFAULT_GLYPH, "No connectors yet")
+                    .detail("Add a connector, remote MCP endpoint, or Git package.")
+                    .action(add),
+            );
+        } else {
             let mut installed_grid = CardGrid::new();
             for extension in installed {
                 installed_grid = installed_grid.card(self.installed_connector_card(extension, cx));
             }
             body = body.child(Section::new("Installed").child(installed_grid));
         }
-
-        // Paid Cloud catalog: only shown when signed in with an active subscription.
-        let mut has_available = false;
-        if self.config.cloud.signed_in && self.config.cloud.subscribed {
-            let available: Vec<Arc<CloudCatalogEntry>> = self
-                .config
-                .cloud_extensions
-                .iter()
-                .filter(|item| !self.catalog_entry_installed(item))
-                .map(Arc::clone)
-                .collect();
-            if !available.is_empty() {
-                has_available = true;
-                let mut catalog_grid = CardGrid::new();
-                for item in available {
-                    let glyph = connector_glyph(item.symbol.as_ref());
-                    let icon_url = item
-                        .icon_url
-                        .as_deref()
-                        .map(|url| gpui::SharedUri::from(url.to_owned()));
-                    let entry = Arc::clone(&item);
-                    let card = Card::new(
-                        SharedString::from(format!("catalog:{}", item.id)),
-                        SharedString::from(Arc::clone(&item.name)),
-                        glyph,
-                    )
-                    .icon_url(icon_url)
-                    .disabled(!ready)
-                    .detail(CardDetail::Subtext("Add".into()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.install_catalog_entry(&entry, cx);
-                    }));
-                    catalog_grid = catalog_grid.card(card);
-                }
-                body = body.child(Section::new("Available").child(catalog_grid));
-            }
-        }
-        if !has_available
-            && self
-                .client
-                .state
-                .gateway
-                .as_ref()
-                .is_none_or(|g| g.agent_catalog.extensions.is_empty())
-        {
-            body = body.child(
-                EmptyState::new(DEFAULT_GLYPH, "No connectors installed").detail(
-                    "Use the + button in the header to add a remote MCP endpoint or Git package.",
-                ),
-            );
-        }
         body
     }
 
-    fn catalog_entry_installed(&self, item: &CloudCatalogEntry) -> bool {
+    pub(super) fn catalog_entry_installed(&self, item: &CloudCatalogEntry) -> bool {
         let Some(gateway) = &self.client.state.gateway else {
             return false;
         };
@@ -185,7 +145,11 @@ impl Workspace {
         })
     }
 
-    fn install_catalog_entry(&mut self, item: &CloudCatalogEntry, cx: &mut Context<Self>) {
+    pub(super) fn install_catalog_entry(
+        &mut self,
+        item: &CloudCatalogEntry,
+        cx: &mut Context<Self>,
+    ) {
         let request_id = crate::gateway::request_id();
         if let Some(spec) = item.spec.as_ref() {
             let Ok(encoded) = serde_json::to_string(spec) else {

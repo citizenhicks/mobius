@@ -635,7 +635,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     ("extensions-detail", first_extension),
     ("extensions-install-dialog", |this, window, cx| {
         first_extension(this, window, cx);
-        this.install_extension_dialog(window, cx);
+        this.install_dialog("", window, cx);
     }),
     // Last: the unsaved draft outlives the scenario.
     ("bots-unsaved", |this, window, cx| {

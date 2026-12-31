@@ -509,7 +509,8 @@ impl Workspace {
                 wait(cx.background_executor(), 800).await;
                 // Draw explicitly: a locked or sleeping display delivers no frames.
                 report("draw", cx.update(|window, cx| window.draw(cx).clear(cx)));
-                wait(cx.background_executor(), 300).await;
+                let settle = if name.starts_with("connectors-") { 1200 } else { 300 };
+                wait(cx.background_executor(), settle).await;
                 report("draw", cx.update(|window, cx| window.draw(cx).clear(cx)));
                 let verified = this.update_in(cx, |this, _, cx| content::verify_content_action(name, this, cx));
                 report(name, verified);
