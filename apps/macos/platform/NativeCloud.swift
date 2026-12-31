@@ -59,8 +59,10 @@ final class NativeCloud: NSObject {
     /// Apple's answer for an account, kept until Cloud decides so a retry does not ask again.
     private var pendingAgeRange: (userID: UUID, lowerBound: Int?, upperBound: Int?)?
     private var webSession: ASWebAuthenticationSession?
+    private var oauthSession: ASWebAuthenticationSession?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
 
     init(
         config: CloudConfig, client: CloudClient? = nil, keychain: CloudKeychain? = nil,
@@ -182,6 +184,26 @@ final class NativeCloud: NSObject {
             return
         }
         try await checkGateway(&credential, connect: connect)
+    }
+
+    func refreshExtensionCatalog() {
+        guard status.signedIn, status.subscribed else { return }
+        catalogTask?.cancel()
+        catalogTask = Task { [weak self, client, keychain] in
+            guard let credential = try? keychain.load(),
+                let data = try? await client.extensionCatalog(token: credential.token),
+                let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+                case .object(let obj) = parsed,
+                let list = obj["extensions"]
+            else { return }
+            await MainActor.run {
+                self?.emit(
+                    .object([
+                        "type": .string("cloud_extension_catalog"),
+                        "extensions": list,
+                    ]))
+            }
+        }
     }
 
     private func verifiedAccount(_ credential: CloudCredential) async throws -> CloudAccount {
@@ -310,6 +332,8 @@ final class NativeCloud: NSObject {
         generation += 1
         webSession?.cancel()
         webSession = nil
+        catalogTask?.cancel()
+        catalogTask = nil
         task?.cancel()
         ageAnswer = nil
         pendingAgeRange = nil
@@ -473,6 +497,43 @@ final class NativeCloud: NSObject {
                     ? "Sign-in was canceled. Select Connect to try again."
                     : "Sign-in was canceled. Select Sign in to try again."))
     }
+
+    func openConnectorAuth(connectorID: String, url: URL) {
+        oauthSession?.cancel()
+        let session = Self.webSession(url: url, scheme: "mobius") { [weak self] callbackURL, error in
+            Task { @MainActor in
+                self?.oauthSession = nil
+                if let error {
+                    if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                        return
+                    }
+                    self?.emit(
+                        .object([
+                            "type": .string("oauth_callback"),
+                            "connector_id": .string(connectorID),
+                            "state": .string(""),
+                            "error": .string(error.localizedDescription),
+                        ]))
+                    return
+                }
+                guard let callbackURL,
+                    let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems
+                else { return }
+                let value = { (name: String) in items.first { $0.name == name }?.value }
+                var payload: [String: JSONValue] = [
+                    "type": .string("oauth_callback"),
+                    "connector_id": .string(connectorID),
+                    "state": .string(value("state") ?? ""),
+                ]
+                if let code = value("code") { payload["code"] = .string(code) }
+                if let err = value("error") { payload["error"] = .string(err) }
+                self?.emit(.object(payload))
+            }
+        }
+        session.presentationContextProvider = self
+        oauthSession = session
+        _ = session.start()
+    }
 }
 
 extension NativeCloud: ASWebAuthenticationPresentationContextProviding {
@@ -501,9 +562,24 @@ public func nativeCloud(_ action: UInt8) {
         case 3: cloud.signOut()
         case 4: cloud.retryAge()
         case 5: cloud.signOut(localOnly: true)
+        case 6: cloud.refreshExtensionCatalog()
         // 16 + n signs in with the configured provider n.
         case 16...: cloud.signIn(provider: Int(action) - 16)
         default: cloud.refresh()
+        }
+    }
+}
+
+@_cdecl("mobius_native_oauth_session")
+public func nativeOauthSession(_ connectorID: UnsafePointer<CChar>, _ urlText: UnsafePointer<CChar>) {
+    let id = String(cString: connectorID)
+    let rawURL = String(cString: urlText)
+    MainActor.assumeIsolated {
+        guard let url = URL(string: rawURL) else { return }
+        if let cloud = NativeBridge.shared.cloud {
+            cloud.openConnectorAuth(connectorID: id, url: url)
+        } else {
+            NSWorkspace.shared.open(url)
         }
     }
 }

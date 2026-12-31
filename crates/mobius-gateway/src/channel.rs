@@ -11,7 +11,7 @@ pub(crate) use stream::{
     verify_gateway, websocket_config,
 };
 
-pub(crate) const SUBPROTOCOL: &str = "mobius-wire-5-pq";
+pub(crate) const SUBPROTOCOL: &str = "mobius-wire-6-pq";
 
 #[cfg(test)]
 mod tests;

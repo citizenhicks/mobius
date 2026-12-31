@@ -6,7 +6,8 @@ use std::sync::Arc;
 use mobius::Result;
 use mobius_gateway::client::{GatewayEvents, GatewaySender};
 use mobius_gateway::wire::{
-    ClientMessage, ExtensionHookRecord, ExtensionRecord, ReadyPayload, ServerFrame, ServerMessage,
+    ClientMessage, ConnectorAuthSpec, ConnectorAuthState, ConnectorOauthClientMode, ConnectorSpec,
+    ExtensionHookRecord, ExtensionRecord, ReadyPayload, ServerFrame, ServerMessage,
     apply_session_changes,
 };
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -42,6 +43,8 @@ enum Confirmation {
 enum Mode {
     Browse,
     Install(String),
+    AddMcp(String),
+    ConnectSecret { id: Arc<str>, secret: String },
     Confirm(Confirmation),
 }
 
@@ -79,7 +82,8 @@ impl ExtensionsState {
             mode: Mode::Browse,
             pending: None,
             notice: gateway.agent_catalog.extensions.is_empty().then(|| Notice {
-                text: "No extensions are installed. Press i to install one.".into(),
+                text: "No connectors installed. Press m to add an MCP URL or i for a Git package."
+                    .into(),
                 role: Role::Muted,
             }),
         }
@@ -123,8 +127,131 @@ impl ExtensionsState {
         } else if let Mode::Install(source) = &mut self.mode {
             let source = std::mem::take(source);
             self.handle_install_key(key, source)
+        } else if let Mode::AddMcp(url) = &mut self.mode {
+            let url = std::mem::take(url);
+            self.handle_add_mcp_key(key, url)
+        } else if let Mode::ConnectSecret { id, secret } = &mut self.mode {
+            let id = Arc::clone(id);
+            let secret = std::mem::take(secret);
+            self.handle_secret_key(key, id, secret)
         } else {
             self.handle_confirmation_key(key)
+        }
+    }
+
+    fn handle_add_mcp_key(&mut self, key: KeyEvent, mut url: String) -> ScreenAction {
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Browse;
+                self.notice = None;
+                ScreenAction::None
+            }
+            KeyCode::Enter => {
+                let trimmed = url.trim().to_owned();
+                self.mode = Mode::Browse;
+                if trimmed.is_empty() {
+                    return ScreenAction::None;
+                }
+                let name = connector_slug_from_url(&trimmed);
+                let spec = ConnectorSpec {
+                    name,
+                    label: None,
+                    description: trimmed.clone(), // rules-allow: user-entered MCP URL is both description and endpoint
+                    symbol: None,
+                    icon_url: None,
+                    mcp_url: Some(trimmed.into()),
+                    auth: ConnectorAuthSpec::Oauth2 {
+                        group: None,
+                        client_mode: ConnectorOauthClientMode::Dcr,
+                        client_id: None,
+                        authorization_url: None,
+                        token_url: None,
+                        scopes: Vec::new(),
+                        extra_params: Default::default(),
+                        setup_url: None,
+                        setup_instructions: None,
+                    },
+                    skills: Vec::new(),
+                    trigger: None,
+                    webhook_provision: None,
+                    recipe: None,
+                };
+                request_action("Add connector", |request_id| {
+                    ClientMessage::InstallConnector {
+                        request_id,
+                        spec: Box::new(spec),
+                    }
+                })
+            }
+            KeyCode::Backspace => {
+                url.pop();
+                self.mode = Mode::AddMcp(url);
+                self.notice = None;
+                ScreenAction::None
+            }
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                append_text(&mut url, &character.to_string(), MAX_ENDPOINT_BYTES);
+                self.mode = Mode::AddMcp(url);
+                self.notice = None;
+                ScreenAction::None
+            }
+            _ => {
+                self.mode = Mode::AddMcp(url);
+                ScreenAction::None
+            }
+        }
+    }
+
+    fn handle_secret_key(
+        &mut self,
+        key: KeyEvent,
+        id: Arc<str>,
+        mut secret: String,
+    ) -> ScreenAction {
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Browse;
+                self.notice = None;
+                ScreenAction::None
+            }
+            KeyCode::Enter => {
+                self.mode = Mode::Browse;
+                let trimmed = secret.trim().to_owned();
+                if trimmed.is_empty() {
+                    return ScreenAction::None;
+                }
+                request_action("Connect", |request_id| ClientMessage::ConnectExtension {
+                    request_id,
+                    id,
+                    secret: Some(trimmed),
+                    client_id: None,
+                    client_secret: None,
+                    redirect_uri: None,
+                    webhook_secret: None,
+                })
+            }
+            KeyCode::Backspace => {
+                secret.pop();
+                self.mode = Mode::ConnectSecret { id, secret };
+                ScreenAction::None
+            }
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                append_text(&mut secret, &character.to_string(), MAX_ENDPOINT_BYTES);
+                self.mode = Mode::ConnectSecret { id, secret };
+                ScreenAction::None
+            }
+            _ => {
+                self.mode = Mode::ConnectSecret { id, secret };
+                ScreenAction::None
+            }
         }
     }
 
@@ -196,6 +323,49 @@ impl ExtensionsState {
                 self.mode = Mode::Install(String::new());
                 self.notice = None;
                 ScreenAction::None
+            }
+            KeyCode::Char('m') => {
+                self.mode = Mode::AddMcp(String::new());
+                self.notice = None;
+                ScreenAction::None
+            }
+            KeyCode::Char('c') => {
+                let Some(extension) = self.selected(gateway) else {
+                    self.fail("There is no connector to connect.");
+                    return ScreenAction::None;
+                };
+                match &*extension.auth {
+                    ConnectorAuthSpec::Bearer { .. } => {
+                        self.mode = Mode::ConnectSecret {
+                            id: Arc::clone(&extension.id),
+                            secret: String::new(),
+                        };
+                        self.notice = None;
+                        ScreenAction::None
+                    }
+                    ConnectorAuthSpec::Oauth2 { .. } | ConnectorAuthSpec::None => {
+                        let id = Arc::clone(&extension.id);
+                        request_action("Connect", |request_id| ClientMessage::ConnectExtension {
+                            request_id,
+                            id,
+                            secret: None,
+                            client_id: None,
+                            client_secret: None,
+                            redirect_uri: None,
+                            webhook_secret: None,
+                        })
+                    }
+                }
+            }
+            KeyCode::Char('d') => {
+                let Some(extension) = self.selected(gateway) else {
+                    self.fail("There is no connector to disconnect.");
+                    return ScreenAction::None;
+                };
+                let id = Arc::clone(&extension.id);
+                request_action("Disconnect", |request_id| {
+                    ClientMessage::DisconnectExtension { request_id, id }
+                })
             }
             KeyCode::Char('u') => {
                 let Some(extension) = self.selected(gateway) else {
@@ -384,6 +554,19 @@ pub(in crate::frontend) async fn run(
                             gateway.update(payload);
                             state.clamp_selection(gateway);
                         }
+                        ServerMessage::ConnectorAuthStarted {
+                            request_id,
+                            auth_url,
+                            ..
+                        } if state.pending.as_ref().is_some_and(|pending| {
+                            pending.request_id == request_id
+                        }) => {
+                            state.pending = None;
+                            state.notice = Some(Notice {
+                                text: format!("Open in browser to complete sign-in: {auth_url}"),
+                                role: Role::Info,
+                            });
+                        }
                         ServerMessage::GatewayConfigured { request_id, payload }
                             if state.pending.as_ref().is_some_and(|pending| {
                                 pending.request_id == request_id
@@ -479,7 +662,7 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &Rea
         return;
     }
     let header_lines = vec![
-        brand_header("extensions"), // rules-allow: the screen title, not a middleware branch
+        brand_header("connectors"),
         Line::styled(
             format!("  {}", terminal_text(&gateway.machine_name)),
             theme.style(Role::Muted),
@@ -558,10 +741,13 @@ fn render(frame: &mut ratatui::Frame<'_>, state: &ExtensionsState, gateway: &Rea
         frame.render_widget(
             Paragraph::new(key_legend_compact(&[
                 ("↑↓", "select"),
-                ("i", "install"),
-                ("u", "update"),
-                ("x", "uninstall"),
-                ("t", "trust/untrust hooks"),
+                ("m", "mcp"),
+                ("i", "git"),
+                ("c", "connect"),
+                ("d", "disconnect"),
+                ("u", "refresh"),
+                ("x", "remove"),
+                ("t", "hooks"),
                 ("q", "close"),
             ])),
             footer,
@@ -595,18 +781,27 @@ fn render_catalog(
             .version
             .as_deref()
             .map_or(String::new(), |version| format!(" · {version}"));
-        let hook_status = if extension.hooks.is_empty() {
-            "no hooks"
-        } else if extension.hooks_trusted {
-            "hooks trusted"
-        } else {
-            "hooks untrusted"
+        let status = match extension.auth_state {
+            ConnectorAuthState::Connected => format!("connected · {} tools", extension.tools.len()),
+            ConnectorAuthState::Disconnected => "needs sign-in".into(),
+            ConnectorAuthState::NotRequired => {
+                if !extension.tools.is_empty() {
+                    format!("{} tools", extension.tools.len())
+                } else if extension.hooks.is_empty() {
+                    "no hooks".into()
+                } else if extension.hooks_trusted {
+                    "hooks trusted".into()
+                } else {
+                    "hooks untrusted".into()
+                }
+            }
         };
+        let display_name = extension.label.as_deref().unwrap_or(&extension.name);
         Line::from(vec![
-            Span::styled(terminal_text(&extension.name), theme.heading()),
+            Span::styled(terminal_text(display_name), theme.heading()),
             Span::styled(
                 format!(
-                    " · {}{} · {hook_status}",
+                    " · {}{} · {status}",
                     extension.kind.as_str(),
                     terminal_text(&version)
                 ),
@@ -653,9 +848,10 @@ fn render_details(
 
 fn extension_details(extension: &ExtensionRecord) -> Vec<Line<'static>> {
     let theme = current();
+    let display_name = extension.label.as_deref().unwrap_or(&extension.name);
     let mut lines = vec![
         Line::styled(
-            terminal_text(&extension.name),
+            terminal_text(display_name),
             theme.style(Role::AccentStrong).add_modifier(Modifier::BOLD),
         ),
         Line::styled(
@@ -667,6 +863,18 @@ fn extension_details(extension: &ExtensionRecord) -> Vec<Line<'static>> {
             theme.style(Role::Muted),
         ),
     ];
+    if !extension.tools.is_empty() {
+        lines.push(Line::styled(
+            format!("tools: {} discovered", extension.tools.len()),
+            theme.style(Role::Success),
+        ));
+    }
+    if extension.webhook_connected {
+        lines.push(Line::styled(
+            "webhook: connected",
+            theme.style(Role::Success),
+        ));
+    }
     if let Some(reference) = &extension.reference {
         lines.push(Line::styled(
             format!("reference: {}", terminal_text(reference)),
@@ -679,27 +887,29 @@ fn extension_details(extension: &ExtensionRecord) -> Vec<Line<'static>> {
             theme.style(Role::Muted),
         ));
     }
-    lines.extend([
-        Line::styled(
+    if !extension.resolved_revision.is_empty() || !extension.digest.is_empty() {
+        lines.push(Line::styled(
             format!(
                 "revision: {} · digest: {}",
                 terminal_text(&extension.resolved_revision),
                 terminal_text(&extension.digest)
             ),
             theme.style(Role::Muted),
-        ),
-        Line::styled(
+        ));
+    }
+    if !extension.skills.is_empty()
+        || extension.kind != mobius_gateway::wire::ExtensionKind::Connector
+    {
+        lines.push(Line::styled(
             if extension.skills.is_empty() {
                 "skills: none".into()
             } else {
                 format!("skills: {}", terminal_text(&extension.skills.join(", ")))
             },
             theme.style(Role::Info),
-        ),
-    ]);
-    if extension.hooks.is_empty() {
-        lines.push(Line::styled("hooks: none", theme.style(Role::Muted)));
-    } else {
+        ));
+    }
+    if !extension.hooks.is_empty() {
         lines.push(Line::styled(
             if extension.hooks_trusted {
                 "hooks: trusted for this digest"
@@ -713,6 +923,8 @@ fn extension_details(extension: &ExtensionRecord) -> Vec<Line<'static>> {
             }),
         ));
         lines.extend(extension.hooks.iter().map(hook_line));
+    } else if extension.kind != mobius_gateway::wire::ExtensionKind::Connector {
+        lines.push(Line::styled("hooks: none", theme.style(Role::Muted)));
     }
     lines
 }
@@ -749,6 +961,35 @@ fn hook_line(hook: &ExtensionHookRecord) -> Line<'static> {
     )
 }
 
+fn connector_slug_from_url(raw: &str) -> String {
+    let host = raw
+        .split_once("://")
+        .map_or(raw, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or("mcp")
+        .split(':')
+        .next()
+        .unwrap_or("mcp")
+        .trim_start_matches("mcp.")
+        .trim_start_matches("api.");
+    let label = host.split('.').next().unwrap_or("mcp");
+    let mut slug = String::new();
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "mcp".to_owned()
+    } else {
+        slug.chars().take(48).collect()
+    }
+}
+
 fn manifest_text(value: &str) -> String {
     terminal_text(&value.escape_debug().to_string())
 }
@@ -762,6 +1003,20 @@ fn prompt_content(state: &ExtensionsState) -> Option<(String, Role)> {
             format!(
                 "Install from a PQ-capable HTTPS Git URL or GitHub tree URL\nsource: {} · Enter install · Esc cancel",
                 terminal_text(source)
+            ),
+            Role::Text,
+        )),
+        Mode::AddMcp(url) => Some((
+            format!(
+                "Add a remote HTTPS Streamable HTTP MCP Connector\nurl: {} · Enter add · Esc cancel",
+                terminal_text(url)
+            ),
+            Role::Text,
+        )),
+        Mode::ConnectSecret { secret, .. } => Some((
+            format!(
+                "Enter API token / secret\ntoken: {} · Enter save · Esc cancel",
+                "*".repeat(secret.chars().count().min(32))
             ),
             Role::Text,
         )),

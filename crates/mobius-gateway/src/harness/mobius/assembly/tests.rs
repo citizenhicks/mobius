@@ -189,13 +189,16 @@ fn selected_trusted_plugin_snapshot_reaches_extensions_assembly_only_when_active
         InstalledExtension {
             kind: ExtensionKind::Plugin,
             name: inspected.name.into(),
+            label: None,
             description: inspected.description.into(),
+            symbol: None,
+            icon_url: None,
             version: inspected.version.map(Into::into),
-            source: ExtensionSource {
+            source: Some(ExtensionSource {
                 url: "https://example.com/fixture.git".into(),
                 reference: None,
                 subdirectory: None,
-            },
+            }),
             resolved_revision: "a".repeat(40).into(),
             digest: digest.clone().into(),
             skills: inspected.skills.into(),
@@ -210,13 +213,29 @@ fn selected_trusted_plugin_snapshot_reaches_extensions_assembly_only_when_active
                 })
                 .collect(),
             trusted_hook_digest: Some(digest.clone().into()),
+            mcp_url: None,
+            auth: crate::wire::ConnectorAuthSpec::None.into(),
+            discovered_tools: Arc::from([]),
+            trigger: None,
+            webhook_provision: None,
+            recipe: None,
+            webhook_id: None,
         },
     );
+    let connector_credentials =
+        crate::harness::mobius::extensions::credentials::ConnectorCredentialStore::open(
+            store.connector_credentials_path(),
+        )
+        .expect("connector credentials");
     let active = extension_store
-        .resolve(&gateway, &BTreeSet::from(["plugin:fixture".into()]))
+        .resolve(
+            &gateway,
+            &BTreeSet::from(["plugin:fixture".into()]),
+            &connector_credentials,
+        )
         .expect("active extension");
     let inactive = extension_store
-        .resolve(&gateway, &BTreeSet::new())
+        .resolve(&gateway, &BTreeSet::new(), &connector_credentials)
         .expect("inactive extensions");
     let gateway = Arc::new(Mutex::new(gateway));
     let backend: Arc<dyn SandboxBackend> =

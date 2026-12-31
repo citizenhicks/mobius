@@ -153,7 +153,7 @@ fn footer(status: Option<Stateful<Div>>, detail: Option<AnyElement>, switch: boo
         // As wide as the glyph above, so the mark centres under it.
         .child(
             div()
-                .w(glyph::HERO)
+                .w(height::LARGE)
                 .h(beside)
                 .flex_shrink_0()
                 .flex()
@@ -181,6 +181,7 @@ pub struct Card {
     id: SharedString,
     title: SharedString,
     glyph: SharedString,
+    icon_url: Option<gpui::SharedUri>,
     status: Option<CardStatus>,
     detail: Option<CardDetail>,
     disabled: bool,
@@ -199,6 +200,7 @@ impl Card {
             id: id.into(),
             title: title.into(),
             glyph: glyph.into(),
+            icon_url: None,
             status: None,
             detail: None,
             disabled: false,
@@ -206,6 +208,12 @@ impl Card {
             motion: None,
             on_click: None,
         }
+    }
+
+    /// Optional remote icon URL (PNG/WebP) rendered in place of the fallback glyph.
+    pub fn icon_url(mut self, url: Option<gpui::SharedUri>) -> Self {
+        self.icon_url = url;
+        self
     }
 
     /// Choose the accessory for the bottom-right corner.
@@ -305,12 +313,19 @@ impl RenderOnce for Card {
                     .flex()
                     .items_center()
                     .gap(space::S)
-                    .child(
-                        icon(&self.glyph, &p)
-                            .size(glyph::HERO)
+                    .child(if let Some(url) = self.icon_url {
+                        gpui::img(url)
+                            .size(height::TOUCH)
+                            .control_corners()
                             .flex_shrink_0()
-                            .text_color(ink),
-                    )
+                            .into_any_element()
+                    } else {
+                        icon(&self.glyph, &p)
+                            .size(height::LARGE)
+                            .flex_shrink_0()
+                            .text_color(ink)
+                            .into_any_element()
+                    })
                     .child(
                         heading(self.title)
                             .when(self.accent, |title| title.text_color(p.on_accent))

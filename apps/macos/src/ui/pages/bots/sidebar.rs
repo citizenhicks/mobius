@@ -102,10 +102,10 @@ impl Workspace {
         Some(cards)
     }
 
-    /// Install extension, then the installed extensions by name.
+    /// Add connector, then the installed connectors by name.
     pub(in crate::ui) fn extension_rows(&self, cx: &Context<Self>) -> Vec<SidebarRow> {
         let mut rows = vec![
-            SidebarRow::new("install-extension", "Install extension")
+            SidebarRow::new("install-extension", "Add connector")
                 .leading(Leading::glyph("hi.plus"))
                 .disabled(!self.client.link.is_ready())
                 .on_click(
@@ -116,12 +116,22 @@ impl Workspace {
             return rows;
         };
         let mut extensions: Vec<_> = gateway.agent_catalog.extensions.iter().collect();
-        extensions.sort_by_key(|extension| extension.name.to_lowercase());
+        extensions.sort_by_key(|extension| {
+            extension
+                .label
+                .as_deref()
+                .unwrap_or(&extension.name)
+                .to_lowercase()
+        });
         for extension in extensions {
+            let title = extension
+                .label
+                .as_ref()
+                .map_or_else(|| Arc::clone(&extension.name), Arc::clone);
             let mut row = self
                 .page_row(
                     format!("extension:{}", extension.id),
-                    Arc::clone(&extension.name),
+                    title,
                     Leading::Gutter,
                     PageTab::Extension(extension.id.to_string()),
                     cx,
@@ -129,8 +139,15 @@ impl Workspace {
                 .meta(match extension.kind {
                     mobius_gateway::wire::ExtensionKind::Plugin => "Plugin",
                     mobius_gateway::wire::ExtensionKind::Skill => "Skill",
+                    mobius_gateway::wire::ExtensionKind::Connector => match extension.auth_state {
+                        mobius_gateway::wire::ConnectorAuthState::Connected => "Connected",
+                        mobius_gateway::wire::ConnectorAuthState::Disconnected => "Sign in",
+                        mobius_gateway::wire::ConnectorAuthState::NotRequired => "Connector",
+                    },
                 });
-            if !extension.hooks.is_empty() && !extension.hooks_trusted {
+            if (!extension.hooks.is_empty() && !extension.hooks_trusted)
+                || extension.auth_state == mobius_gateway::wire::ConnectorAuthState::Disconnected
+            {
                 row = row.status(icon("hi.shieldAlert", &palette(cx)).size(glyph::MARK));
             }
             rows.push(row);

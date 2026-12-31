@@ -1,7 +1,7 @@
 //! Release contracts shared by the gateway, its clients, and durable stores.
 
 /// Gateway communication contract.
-pub const WIRE: u16 = 5;
+pub const WIRE: u16 = 6;
 
 /// Durable storage contract.
 pub const STORAGE: u32 = 4;

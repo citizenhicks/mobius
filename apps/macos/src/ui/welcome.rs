@@ -6,7 +6,7 @@ use crate::numeric::ToFloat;
 use crate::ui::primitives::{WaveField, WaveOrigin, wave_field};
 use mobius_gateway::wire::BotShape;
 
-impl Scene {
+impl SetupScene {
     /// Wave origin and relative scale in the 320 × 200 artboard (`SetupArtwork.assemblyBase`).
     const fn wave_base(self) -> (f32, f32, f32) {
         match self {
@@ -24,9 +24,7 @@ impl Scene {
     }
 }
 
-/// A scene's frame in the dialog: its 320 by 200 artboard at `SCALE`.
-const SCENE_WIDTH: Pixels = px(400.);
-const SCENE_HEIGHT: Pixels = px(250.);
+/// The welcome artboard's default scale (`400 × 250`).
 const SCALE: f32 = 1.25;
 /// Rail and pane side by side; a one-off wider than `width::DIALOG_FORM`.
 const DIALOG_WIDTH: Pixels = px(680.);
@@ -36,11 +34,28 @@ const LOOP: f64 = 6.;
 /// The finished frame, shown whenever the loop is not running.
 const REST: f32 = 0.85;
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scene {
+pub(in crate::ui) enum SetupScene {
     Gateway,
     Provider,
     Bot,
     Chat,
+}
+
+/// Draws a setup illustration from the shared 320 × 200 SVG artboard at `scale`.
+pub(in crate::ui) fn setup_artwork(
+    scene: SetupScene,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let animating = motion::is_animating(window, cx);
+    let t = if animating {
+        window.request_animation_frame();
+        (motion::seconds(motion::now()).rem_euclid(LOOP) / LOOP).to_f32()
+    } else {
+        REST
+    };
+    Welcome::scene(scene, t, animating, scale, window, cx)
 }
 
 struct Step {
@@ -51,7 +66,7 @@ struct Step {
     current_glyph: &'static str,
     title: &'static str,
     body: &'static str,
-    scene: Scene,
+    scene: SetupScene,
 }
 
 const STEPS: [Step; 4] = [
@@ -61,7 +76,7 @@ const STEPS: [Step; 4] = [
         current_glyph: "hi.hardDrives",
         title: "Start on this Mac.",
         body: "Your Mac runs a gateway for your bots, or pair another computer or möbius Cloud.",
-        scene: Scene::Gateway,
+        scene: SetupScene::Gateway,
     },
     Step {
         label: "Connect a provider",
@@ -69,7 +84,7 @@ const STEPS: [Step; 4] = [
         current_glyph: "hi.plugsConnected.fill",
         title: "Connect a provider.",
         body: "Choose the AI models your bots can use.",
-        scene: Scene::Provider,
+        scene: SetupScene::Provider,
     },
     Step {
         label: "Give your bot a job",
@@ -77,7 +92,7 @@ const STEPS: [Step; 4] = [
         current_glyph: "bot.face",
         title: "Give your bot a job.",
         body: "Name your bot, describe its job and pick its tools.",
-        scene: Scene::Bot,
+        scene: SetupScene::Bot,
     },
     Step {
         label: "Start your first chat",
@@ -85,7 +100,7 @@ const STEPS: [Step; 4] = [
         current_glyph: "hi.note01.fill",
         title: "Start your first chat.",
         body: "Choose a bot and a folder, then send a message.",
-        scene: Scene::Chat,
+        scene: SetupScene::Chat,
     },
 ];
 
@@ -122,48 +137,57 @@ impl Welcome {
     }
 
     /// Full-colour SVG layers share a 320 × 200 artboard. Only the loose part moves.
-    fn scene(scene: Scene, t: f32, animating: bool, window: &mut Window, cx: &mut App) -> Div {
+    fn scene(
+        scene: SetupScene,
+        t: f32,
+        animating: bool,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let p = palette(cx);
+        let scene_w = px(320. * scale);
+        let scene_h = px(200. * scale);
         let layer = |name: &str, y: f32| {
             let variant = if p.is_dark() { ".dark" } else { "" };
             gpui::img(format!("icons/setup.{name}{variant}.svg"))
                 .absolute()
                 .left_0()
-                .top(px(y * SCALE))
-                .w(SCENE_WIDTH)
-                .h(SCENE_HEIGHT)
+                .top(px(y * scale))
+                .w(scene_w)
+                .h(scene_h)
         };
         let (bx, by, bscale) = scene.wave_base();
         let wave_phase =
             animating.then(|| (t + 1. - scene.landing_phase() + 2.5 / 15.).rem_euclid(1.));
         let frame = div()
             .relative()
-            .w(SCENE_WIDTH)
-            .h(SCENE_HEIGHT)
+            .w(scene_w)
+            .h(scene_h)
             .overflow_hidden()
             .tile_corners()
             .flex_shrink_0()
             .child(wave_field(WaveField {
-                center: WaveOrigin::Fixed(bx * SCALE, by * SCALE),
-                scale: SCALE * 0.85 * bscale,
+                center: WaveOrigin::Fixed(bx * scale, by * scale),
+                scale: scale * 0.85 * bscale,
                 color: p.accent,
                 time: wave_phase,
                 moat: false,
-                glow_radius: Some(126.),
+                glow_radius: Some(126. * (scale / SCALE)),
                 fade_edges: true,
             }));
         let lift = 1. - hold(t, 0.05, 0.21);
         match scene {
-            Scene::Gateway => frame
+            SetupScene::Gateway => frame
                 .child(layer("gateway", 0.))
                 .child(layer("lid", -5. * lift)),
-            Scene::Provider => frame
+            SetupScene::Provider => frame
                 .child(layer("provider", 0.))
                 .child(layer("cartridge", -8.77 * lift)),
-            Scene::Bot | Scene::Chat => {
+            SetupScene::Bot | SetupScene::Chat => {
                 let mut console = frame.child(layer("console", 0.));
                 let mut top = 32.55;
-                if scene == Scene::Bot {
+                if scene == SetupScene::Bot {
                     top -= 20.97 * lift;
                 } else {
                     // Stop the paper at the deck. The SVG lip masks the diagonal edge of the slot.
@@ -172,15 +196,15 @@ impl Welcome {
                         .absolute()
                         .top_0()
                         .left_0()
-                        .w(SCENE_WIDTH)
-                        .h(px(128. * SCALE))
+                        .w(scene_w)
+                        .h(px(128. * scale))
                         .overflow_hidden()
                         .child(layer("receipt", drop));
                     console = console
                         .child(paper)
                         .when(drop > 0., |view| view.child(layer("lip", 0.)));
                 }
-                let size = px(64.2 * SCALE);
+                let size = px(64.2 * scale);
                 let tint = if p.is_dark() {
                     p.accent
                 } else {
@@ -189,8 +213,8 @@ impl Welcome {
                 console.child(
                     div()
                         .absolute()
-                        .left(px(87.04 * SCALE))
-                        .top(px(top * SCALE))
+                        .left(px(87.04 * scale))
+                        .top(px(top * scale))
                         .size(size)
                         .child(lively_face(
                             "welcome-bot",
@@ -309,7 +333,7 @@ impl Render for Welcome {
                 div()
                     .flex()
                     .justify_center()
-                    .child(Self::scene(step.scene, t, animating, window, cx)),
+                    .child(Self::scene(step.scene, t, animating, SCALE, window, cx)),
             )
             .child(heading(step.title))
             .child(

@@ -2,6 +2,7 @@
 
 mod codec;
 pub(crate) use codec::{read_raw_frame, write_raw_frame};
+mod connectors;
 mod harness;
 mod memory;
 mod messages;
@@ -34,6 +35,7 @@ pub use self::codec::{FrameReader, read_frame, validate_wire, write_frame};
 pub(crate) use self::codec::{
     SharedFrame, encode_bounded_frame, read_frame_with_limit, websocket_error, write_encoded,
 };
+pub use self::connectors::*;
 pub use self::harness::*;
 pub use self::memory::*;
 pub use self::messages::{

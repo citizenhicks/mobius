@@ -12,18 +12,28 @@ fn installed_plugin(digest: String, hooks: Vec<ExtensionHookRecord>) -> Installe
     InstalledExtension {
         kind: ExtensionKind::Plugin,
         name: "hooked".into(),
+        label: None,
         description: String::new().into(),
+        symbol: None,
+        icon_url: None,
         version: None,
-        source: ExtensionSource {
+        source: Some(ExtensionSource {
             url: "https://example.com/hooked.git".into(),
             reference: None,
             subdirectory: None,
-        },
+        }),
         resolved_revision: "a".repeat(40).into(),
         digest: digest.into(),
         skills: Vec::new().into(),
         hooks: hooks.into(),
         trusted_hook_digest: None,
+        mcp_url: None,
+        auth: crate::wire::ConnectorAuthSpec::None.into(),
+        discovered_tools: Arc::from([]),
+        trigger: None,
+        webhook_provision: None,
+        recipe: None,
+        webhook_id: None,
     }
 }
 

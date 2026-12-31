@@ -348,7 +348,7 @@ async fn websocket_upgrade_and_authentication_share_one_deadline() {
     stream
         .write_all(
             format!(
-                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-5-pq\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                "ET / HTTP/1.1\r\nHost: {listen}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mobius-wire-6-pq\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
             )
             .as_bytes(),
         )
@@ -520,13 +520,108 @@ async fn paired_watch_setup_receives_each_source_before_arming() {
         .await
         .unwrap();
     let (sender, mut events) = client.into_parts();
-    let presets = wait_gateway_ready(&mut events).await.watch_presets;
+    let initial_presets = wait_gateway_ready(&mut events).await.watch_presets;
+    assert_eq!(
+        initial_presets
+            .iter()
+            .map(|preset| preset.id.as_str())
+            .collect::<Vec<_>>(),
+        ["custom", "local"]
+    );
+    // Installing Connectors dynamically advertises their declarative webhook triggers alongside built-ins.
+    let connector_triggers: [(
+        &str,
+        &str,
+        crate::wire::ReceiverSecretSource,
+        crate::wire::WebhookReceiverConfig,
+    ); 2] = [
+        (
+            "github",
+            "GitHub",
+            crate::wire::ReceiverSecretSource::Generated,
+            crate::wire::WebhookReceiverConfig {
+                auth: crate::wire::ReceiverAuth::HmacSha256 {
+                    header: "x-hub-signature-256".into(),
+                    prefix: "sha256=".into(),
+                    base64: false,
+                    content: crate::wire::SignedContent::Body,
+                    timestamp_header: None,
+                    timestamp_pointer_ms: None,
+                    window_seconds: None,
+                },
+                event_type: Some(crate::wire::ReceiverField::Header("x-github-event".into())),
+                delivery_id: Some(crate::wire::ReceiverField::Header(
+                    "x-github-delivery".into(),
+                )),
+                secret_source: crate::wire::ReceiverSecretSource::Generated,
+                ..Default::default()
+            },
+        ),
+        (
+            "agentmail",
+            "AgentMail",
+            crate::wire::ReceiverSecretSource::Provided,
+            crate::wire::WebhookReceiverConfig {
+                auth: crate::wire::ReceiverAuth::HmacSha256 {
+                    header: "svix-signature".into(),
+                    prefix: "v1,".into(),
+                    base64: true,
+                    content: crate::wire::SignedContent::IdTimestampBody,
+                    timestamp_header: Some("svix-timestamp".into()),
+                    timestamp_pointer_ms: None,
+                    window_seconds: Some(300),
+                },
+                event_type: Some(crate::wire::ReceiverField::Pointer("/event_type".into())),
+                delivery_id: Some(crate::wire::ReceiverField::Header("svix-id".into())),
+                secret_source: crate::wire::ReceiverSecretSource::Provided,
+                ..Default::default()
+            },
+        ),
+    ];
+    let mut presets = initial_presets;
+    for (id, label, secret_source, config) in connector_triggers {
+        sender
+            .send(ClientMessage::InstallConnector {
+                request_id: format!("install-{id}").into(),
+                spec: Box::new(crate::wire::ConnectorSpec {
+                    name: id.into(),
+                    label: Some(label.into()),
+                    description: format!("{label} webhook connector"),
+                    symbol: None,
+                    icon_url: None,
+                    mcp_url: None,
+                    auth: crate::wire::ConnectorAuthSpec::None,
+                    skills: Vec::new(),
+                    trigger: Some(crate::wire::ReceiverPreset {
+                        id: id.into(),
+                        label: label.into(),
+                        symbol: None,
+                        instructions: format!("Configure {label} webhook."),
+                        secret_source,
+                        suggested_events: Vec::new(),
+                        config: Some(config),
+                    }),
+                    webhook_provision: None,
+                    recipe: None,
+                }),
+            })
+            .await
+            .unwrap();
+        loop {
+            if let ServerMessage::GatewayConfigured { payload, .. } =
+                next_gateway_message(&mut events).await
+            {
+                presets = payload.watch_presets;
+                break;
+            }
+        }
+    }
     assert_eq!(
         presets
             .iter()
             .map(|preset| preset.id.as_str())
             .collect::<Vec<_>>(),
-        ["github", "agentmail", "custom", "local"]
+        ["agentmail", "github", "custom", "local"]
     );
     let operator = GatewayClient::connect(&endpoint, &operator.token, PRESENT_CLIENT)
         .await
