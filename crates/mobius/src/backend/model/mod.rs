@@ -24,6 +24,7 @@ pub mod a2agent;
 mod admission;
 pub mod anthropic;
 mod authorization;
+mod browser_auth;
 mod cancellation;
 mod chat_completions;
 mod compatible;
@@ -47,6 +48,7 @@ mod responses_socket;
 mod responses_wire;
 mod router;
 mod tinker;
+pub mod xai_grok;
 pub use cancellation::{ModelCancellation, ModelCancellationReason};
 pub(crate) use image_generation::MAX_IMAGE_PROMPT_CHARS;
 pub use image_generation::{

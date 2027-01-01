@@ -1,0 +1,58 @@
+# Provider-owned model catalog, verified 2027-01-01 against xAI Grok Build / docs.x.ai.
+default_model = "grok-4.7"
+
+[[reasoning]]
+id = "low"
+label = "Low"
+description = "Quick, fast implementations"
+
+[[reasoning]]
+id = "medium"
+label = "Medium"
+description = "Balanced reasoning and latency"
+
+[[reasoning]]
+id = "high"
+label = "High"
+description = "Higher quality with deeper reasoning"
+
+[[reasoning]]
+id = "xhigh"
+label = "Extra high"
+description = "Extended reasoning for the hardest work"
+
+[[models]]
+id = "grok-4.7"
+label = "Grok 4.7"
+description = "Frontier reasoning and agentic coding model"
+default_reasoning = "high"
+context_window = 500000
+tool_discovery = "rebuild"
+reasoning = ["low", "medium", "high", "xhigh"]
+
+[[models]]
+id = "grok-4.6"
+label = "Grok 4.6"
+description = "High-autonomy coding and reasoning model"
+default_reasoning = "high"
+context_window = 500000
+tool_discovery = "rebuild"
+reasoning = ["low", "medium", "high", "xhigh"]
+
+[[models]]
+id = "grok-4.5"
+label = "Grok 4.5"
+description = "Fast reasoning and multimodal knowledge work"
+default_reasoning = "high"
+context_window = 500000
+tool_discovery = "rebuild"
+reasoning = ["low", "medium", "high"]
+
+[[models]]
+id = "grok-4.3"
+label = "Grok 4.3"
+description = "Long-context reasoning model"
+default_reasoning = "medium"
+context_window = 1000000
+tool_discovery = "rebuild"
+reasoning = ["low", "medium", "high"]

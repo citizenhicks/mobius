@@ -17,7 +17,6 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -29,7 +28,6 @@ use crate::wire::{ConnectorAuthSpec, ConnectorOauthClientMode, ConnectorWebhookP
 use crate::{Error, Result};
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
-const REFRESH_SKEW_SECONDS: i64 = 60;
 
 /// In-flight OAuth 2.1 PKCE state held in gateway memory until callback completion.
 pub(crate) struct PendingOauth {
@@ -152,7 +150,7 @@ pub(crate) async fn start(
 
     let state = random_token()?;
     let verifier = random_token()?;
-    let challenge = pkce_challenge(&verifier);
+    let challenge = mobius::oauth::pkce_challenge(&verifier);
     let auth_url = build_authorize_url(
         &validated_auth,
         &client.client_id,
@@ -215,11 +213,13 @@ pub(crate) async fn resolve_api_token(
     let Some(oauth) = record.oauth.as_ref() else {
         return Ok(None);
     };
-    let now = Utc::now().timestamp();
     let expired = force_refresh
-        || oauth
-            .expires_at
-            .is_some_and(|exp| exp <= now.saturating_add(REFRESH_SKEW_SECONDS));
+        || oauth.expires_at.is_some_and(|exp| {
+            mobius::oauth::is_expiring(
+                u64::try_from(exp).unwrap_or(0),
+                mobius::oauth::REFRESH_LEEWAY,
+            )
+        });
     if !expired {
         return Ok(Some(Arc::clone(&oauth.access_token)));
     }
@@ -565,17 +565,6 @@ struct DcrResponse {
     client_secret: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    #[serde(default)]
-    refresh_token: Option<String>,
-    #[serde(default)]
-    expires_in: Option<i64>,
-    #[serde(default)]
-    scope: Option<String>,
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "client resolution merges discovery, persisted state, and user input"
@@ -688,33 +677,21 @@ async fn post_token_form(
             response.status
         )));
     }
-    let parsed: TokenResponse = serde_json::from_slice(&response.body)?;
-    if parsed.access_token.is_empty() {
-        return Err(Error::Invalid(
-            "OAuth token response was missing access_token".into(),
-        ));
-    }
+    let parsed = mobius::oauth::parse_token_response(
+        &response.body,
+        "OAuth",
+        "token exchange",
+        fallback_refresh,
+    )
+    .map_err(|error| Error::Invalid(error.to_string()))?;
     let expires_at = parsed
         .expires_in
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| Utc::now().timestamp().saturating_add(seconds));
-    let scopes = parsed
-        .scope
-        .unwrap_or_default()
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let refresh_token = parsed
-        .refresh_token
-        .filter(|value| !value.is_empty())
-        .or_else(|| fallback_refresh.map(str::to_owned))
-        .map(Into::into);
+        .and_then(|seconds| i64::try_from(mobius::oauth::now_secs().saturating_add(seconds)).ok());
     Ok(StoredOauthToken {
         access_token: parsed.access_token.into(),
-        refresh_token,
+        refresh_token: parsed.refresh_token.map(Into::into),
         expires_at,
-        scopes,
+        scopes: parsed.scopes,
     })
 }
 
@@ -770,11 +747,6 @@ fn random_token() -> Result<String> {
     aws_lc_rs::rand::fill(&mut bytes)
         .map_err(|_err| Error::Internal("random generator failed for OAuth state".into()))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
-fn pkce_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
 }
 
 fn extract_auth_param(header: &str, key: &str) -> Option<String> {

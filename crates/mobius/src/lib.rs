@@ -165,6 +165,7 @@ pub mod config;
 pub mod contract;
 pub mod identifier;
 pub mod middleware;
+pub mod oauth;
 pub mod owner_only;
 pub mod protocol;
 mod session_id;

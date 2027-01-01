@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use self::auth::BROWSER_AUTH;
 use self::auth::ChatGptAuth;
 use super::provider::BaseUrl;
 use super::provider::ProviderAuth;
@@ -13,10 +12,10 @@ use super::responses_socket::OpenAiSocket;
 use crate::Result;
 use crate::protocol::ToolDiscoveryMode;
 
-mod auth;
+pub(super) mod auth;
 
-pub use self::auth::BrowserAuth;
-pub use self::auth::DeviceLogin;
+pub use super::browser_auth::BrowserAuth;
+pub use super::browser_auth::DeviceLogin;
 
 pub(super) static MANIFEST: std::sync::LazyLock<super::provider::ProviderMetadata> =
     std::sync::LazyLock::new(|| {
@@ -28,7 +27,7 @@ pub(super) fn provider() -> ProviderDefinition {
     ProviderDefinition::from_metadata(
         PROVIDER_ID,
         &MANIFEST,
-        ProviderAuth::Browser(&BROWSER_AUTH),
+        ProviderAuth::Browser(&BrowserAuth::CODEX),
         Some(&CATALOG),
         build_provider,
     )
