@@ -181,6 +181,7 @@ pub struct Card {
     id: SharedString,
     title: SharedString,
     glyph: SharedString,
+    glyph_color: Option<gpui::Hsla>,
     icon_url: Option<gpui::SharedUri>,
     status: Option<CardStatus>,
     detail: Option<CardDetail>,
@@ -200,6 +201,7 @@ impl Card {
             id: id.into(),
             title: title.into(),
             glyph: glyph.into(),
+            glyph_color: None,
             icon_url: None,
             status: None,
             detail: None,
@@ -208,6 +210,12 @@ impl Card {
             motion: None,
             on_click: None,
         }
+    }
+
+    /// Optional explicit colour for the card's glyph (for example a provider tint).
+    pub fn glyph_color(mut self, color: gpui::Hsla) -> Self {
+        self.glyph_color = Some(color);
+        self
     }
 
     /// Optional remote icon URL (PNG/WebP) rendered in place of the fallback glyph.
@@ -256,7 +264,7 @@ impl Card {
         if self.accent {
             (p.accent_fill, p.on_accent)
         } else {
-            (p.card, p.accent)
+            (p.card, self.glyph_color.unwrap_or(p.accent))
         }
     }
 
@@ -295,6 +303,7 @@ impl RenderOnce for Card {
             .map(|detail| detail.render(&self.id, &label, self.disabled, &p, cx));
         #[cfg(feature = "snapshot")]
         let id = SharedString::clone(&self.id);
+        let img_id = SharedString::from(format!("{}:img", self.id));
         let card = crate::ui::backdrop::surface(div().id(self.id).relative(), fill, cx)
             .size_full()
             .flex()
@@ -314,10 +323,27 @@ impl RenderOnce for Card {
                     .items_center()
                     .gap(space::S)
                     .child(if let Some(url) = self.icon_url {
+                        let loading_glyph = SharedString::clone(&self.glyph);
+                        let fallback_glyph = self.glyph;
                         gpui::img(url)
-                            .size(height::TOUCH)
+                            .id(img_id)
+                            .size(height::LARGE)
                             .control_corners()
                             .flex_shrink_0()
+                            .with_loading(move || {
+                                icon(&loading_glyph, &p)
+                                    .size(height::LARGE)
+                                    .flex_shrink_0()
+                                    .text_color(ink)
+                                    .into_any_element()
+                            })
+                            .with_fallback(move || {
+                                icon(&fallback_glyph, &p)
+                                    .size(height::LARGE)
+                                    .flex_shrink_0()
+                                    .text_color(ink)
+                                    .into_any_element()
+                            })
                             .into_any_element()
                     } else {
                         icon(&self.glyph, &p)

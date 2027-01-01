@@ -172,6 +172,7 @@ impl Workspace {
             | PageTab::Capability { bot: None, .. } => {
                 self.agent_status_actions(&bots::AgentScope::Defaults, cx)
             }
+            PageTab::Providers => self.providers_grid_actions(cx),
             PageTab::ProviderPart(id, part) => self.provider_part_actions(id, *part, cx),
             PageTab::Extensions => self.extensions_grid_actions(cx),
             PageTab::Extension(id) => self.extension_actions(id, cx),
@@ -187,7 +188,6 @@ impl Workspace {
             | PageTab::Chat(_)
             | PageTab::Content(_)
             | PageTab::Empty(_)
-            | PageTab::Providers
             | PageTab::Provider(_)
             | PageTab::ProviderDraft(_)
             | PageTab::Settings(_) => Vec::new(),

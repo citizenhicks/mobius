@@ -58,13 +58,16 @@ impl Workspace {
             } else {
                 let id = SharedString::from(&client.client_id);
                 row.control(
-                    button(SharedString::from(format!("unpair:{id}")), "Unpair…")
-                        .danger()
-                        .outline()
-                        .disabled(!self.client.link.is_ready())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.unpair_device_dialog(&id, window, cx);
-                        })),
+                    inline_button(
+                        SharedString::from(format!("unpair:{id}")),
+                        "Unpair device",
+                        "hi.linkOff",
+                        cx,
+                    )
+                    .disabled(!self.client.link.is_ready())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.unpair_device_dialog(&id, window, cx);
+                    })),
                 )
             });
         }

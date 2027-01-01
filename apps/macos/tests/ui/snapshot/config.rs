@@ -396,6 +396,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         click_probe("add-gateway".into(), px(15.), MouseButton::Left, window, cx);
     }),
     ("gateway-devices", |this, window, cx| {
+        this.shell.notices.clear();
+        this.shell.toast = None;
         this.open_page(PageTab::Gateway(GatewayPage::Devices), window, cx);
     }),
     ("gateway-github", |this, window, cx| {
@@ -738,10 +740,21 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         this.open_page(PageTab::Extension(id), window, cx);
     }),
     ("connectors-add", |this, window, cx| {
+        #[derive(serde::Deserialize)]
+        struct CatalogEnvelope {
+            extensions: Vec<crate::host::platform::CloudCatalogEntry>,
+        }
         this.shell.notices.clear();
         this.shell.toast = None;
+        this.set_cloud_status(signed_in(true));
+        if let Ok(path) = std::env::var("MOBIUS_SNAPSHOT_CATALOG_FILE")
+            && let Ok(raw) = std::fs::read_to_string(path)
+            && let Ok(envelope) = serde_json::from_str::<CatalogEnvelope>(&raw)
+        {
+            this.set_cloud_extensions(envelope.extensions);
+        }
         this.open_page(PageTab::Extensions, window, cx);
-        this.install_extension_dialog(window, cx);
+        this.add_connector_dialog(window, cx);
     }),
     ("connectors-watch-shared", |this, window, cx| {
         this.shell.notices.clear();

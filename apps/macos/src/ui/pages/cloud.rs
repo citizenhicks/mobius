@@ -166,6 +166,11 @@ impl Workspace {
         if let Some(failure) = failure {
             self.report(failure);
         }
+        if !self.config.cloud.signed_in || !self.config.cloud.subscribed {
+            self.config.cloud_extensions.clear();
+        } else {
+            self.maybe_refresh_cloud_extensions();
+        }
     }
 
     pub(in crate::ui) fn pair_cloud_gateway(

@@ -420,6 +420,8 @@ pub struct CloudCatalogEntry {
     pub id: std::sync::Arc<str>,
     pub name: std::sync::Arc<str>,
     #[serde(default)]
+    pub description: std::sync::Arc<str>,
+    #[serde(default)]
     pub symbol: Option<mobius::protocol::FrontendSymbol>,
     #[serde(default)]
     pub icon_url: Option<std::sync::Arc<str>>,

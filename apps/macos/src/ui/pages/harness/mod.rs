@@ -91,6 +91,14 @@ impl MobiusGroup {
             Self::Defaults => "hi.slidersHorizontal",
         }
     }
+
+    fn page(self) -> PageTab {
+        match self {
+            Self::Providers => PageTab::Providers,
+            Self::Extensions => PageTab::Extensions,
+            Self::Defaults => PageTab::Defaults,
+        }
+    }
 }
 
 impl Workspace {
@@ -104,7 +112,7 @@ impl Workspace {
                     key,
                     group.title(),
                     Leading::glyph(group.glyph()),
-                    self.group_page(group),
+                    group.page(),
                     cx,
                 )
                 .selected(false)
@@ -124,7 +132,7 @@ impl Workspace {
     pub(in crate::ui) fn render_mobius(&self, cx: &Context<Self>) -> Page {
         let mut grid = CardGrid::new();
         for group in MobiusGroup::ALL {
-            let page = self.group_page(group);
+            let page = group.page();
             let mut card = self.page_card(page, group.title(), group.glyph(), cx);
             if let Some(subtext) = self.group_subtext(group) {
                 card = card.detail(CardDetail::Subtext(subtext.into()));
@@ -184,34 +192,11 @@ impl Workspace {
 
     /// Opens the provider setups, as a provider failure's action does.
     pub(in crate::ui) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_page(self.group_page(MobiusGroup::Providers), window, cx);
+        self.open_page(MobiusGroup::Providers.page(), window, cx);
     }
 
-    /// Opens the preferred installed extension, or the empty Extensions landing.
+    /// Opens the Connectors tile grid.
     pub(in crate::ui) fn open_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_page(self.group_page(MobiusGroup::Extensions), window, cx);
-    }
-
-    /// Reopen the last selection only while it is still in this gateway's catalog.
-    fn group_page(&self, group: MobiusGroup) -> PageTab {
-        match group {
-            MobiusGroup::Providers => self
-                .last_details()
-                .and_then(|d| d.provider.as_deref())
-                .and_then(|id| self.provider_record(id))
-                .or_else(|| {
-                    self.client
-                        .state
-                        .gateway
-                        .as_ref()?
-                        .provider_instances
-                        .first()
-                })
-                .map_or(PageTab::Providers, |provider| {
-                    PageTab::Provider(provider.selection.instance.clone()) // rules-allow: the page tab owns the id
-                }),
-            MobiusGroup::Extensions => PageTab::Extensions,
-            MobiusGroup::Defaults => PageTab::Defaults,
-        }
+        self.open_page(MobiusGroup::Extensions.page(), window, cx);
     }
 }

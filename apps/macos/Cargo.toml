@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [package.metadata.bundle]
-build-number = 94
+build-number = 95
 
 [[bin]]
 name = "mobius-desktop"
