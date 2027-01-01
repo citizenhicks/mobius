@@ -1,0 +1,11 @@
+language_apis = ["responses"]
+locked_models = true
+symbol = "grok"
+label = "Grok (xAI)"
+description = "Use a SuperGrok or X Premium+ subscription"
+base_url = "https://cli-chat-proxy.grok.com/v1"
+native_custom_endpoints = false
+tool_discovery = "rebuild"
+supported_tool_discovery = ["rebuild"]
+search = ["off", "live"]
+custom_endpoint_tool_discovery = "rebuild"

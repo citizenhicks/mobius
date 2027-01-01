@@ -88,6 +88,27 @@ fn current_provider_catalogs_advertise_supported_models_and_efforts() {
                 .any(|model| model.id == "gpt-6.1-terra")
         );
     }
+    assert_eq!(provider("openai_codex").unwrap().label(), "Codex (OpenAI)");
+    let grok = provider("xai_grok").unwrap();
+    assert_eq!(grok.label(), "Grok (xAI)");
+    assert_eq!(grok.default_model(), Some("grok-4.7"));
+    assert!(grok.locked_models());
+    assert!(matches!(grok.auth(), ProviderAuth::Browser(_)));
+    let grok_47 = grok
+        .models()
+        .iter()
+        .find(|model| model.id == "grok-4.7")
+        .unwrap();
+    assert_eq!(
+        grok_47
+            .reasoning
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect::<Vec<_>>(),
+        ["low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(grok_47.default_reasoning.as_deref(), Some("high"));
+
     assert!(
         provider("kimi")
             .unwrap()

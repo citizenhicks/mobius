@@ -1,4 +1,14 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+use super::super::super::browser_auth::{write_entry, write_entry_with_sync};
 use super::*;
+
+type AuthFile = BTreeMap<String, OAuthCredential>;
 
 #[test]
 fn token_failures_explain_expired_sessions_without_exposing_response_bodies() {
@@ -67,7 +77,7 @@ fn saved_auth_is_owner_only() {
         account_id: "account-123".into(),
     };
 
-    write_credential(&path, credential)
+    write_entry(&path, PROVIDER_ID, credential)
         .expect("save credential")
         .1
         .expect("durable credential");
@@ -92,8 +102,9 @@ async fn codex_requests_include_session_and_thread_identity() {
         }))
         .expect("JWT payload"),
     );
-    write_credential(
+    write_entry(
         &path,
+        PROVIDER_ID,
         OAuthCredential {
             access: format!("e30.{payload}.signature"),
             refresh: "refresh-token".into(),
@@ -114,7 +125,7 @@ async fn codex_requests_include_session_and_thread_identity() {
         .authorize_http(false, Some("session-123"))
         .await
         .expect("HTTP authorization");
-    assert_eq!(header(&http, "version"), Some("0.177.1"));
+    assert_eq!(header(&http, "version"), Some("0.180.0"));
     assert_eq!(header(&http, "originator"), Some("mobius"));
     assert!(
         http.headers
@@ -132,7 +143,7 @@ async fn codex_requests_include_session_and_thread_identity() {
         .authorize_http(true, Some("session-123"))
         .await
         .expect("Responses authorization");
-    assert_eq!(header(&responses, "version"), Some("0.177.1"));
+    assert_eq!(header(&responses, "version"), Some("0.180.0"));
     assert_eq!(
         header(&responses, "x-client-request-id"),
         Some("session-123")
@@ -143,7 +154,7 @@ async fn codex_requests_include_session_and_thread_identity() {
         .authorize_websocket("session-123")
         .await
         .expect("WebSocket authorization");
-    assert_eq!(header(&websocket, "version"), Some("0.177.1"));
+    assert_eq!(header(&websocket, "version"), Some("0.180.0"));
     assert_eq!(header(&websocket, "originator"), Some("mobius"));
     assert_eq!(header(&websocket, "session-id"), Some("session-123"));
     assert_eq!(header(&websocket, "thread-id"), Some("session-123"));
@@ -175,7 +186,7 @@ fn credential_publication_keeps_applied_state_when_directory_sync_fails() {
         expires: u64::MAX,
     };
     let access_pointer = credential.access.as_ptr();
-    let (applied, durability) = write_credential_with_sync(&path, credential, |_| {
+    let (applied, durability) = write_entry_with_sync(&path, PROVIDER_ID, credential, |_| {
         Err(io::Error::other("injected directory sync failure"))
     })
     .expect("replacement occurred");
@@ -196,7 +207,7 @@ fn credential_publication_keeps_applied_state_when_directory_sync_fails() {
         account_id: "account".into(),
         expires: u64::MAX,
     };
-    assert!(write_credential(&path.join("missing"), rejected).is_err());
+    assert!(write_entry(&path.join("missing"), PROVIDER_ID, rejected).is_err());
     let unchanged: AuthFile =
         serde_json::from_slice(&fs::read(path).expect("unchanged file")).expect("auth");
     assert_eq!(unchanged[PROVIDER_ID].access, "new-access");

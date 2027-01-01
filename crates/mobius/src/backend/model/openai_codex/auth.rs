@@ -1,42 +1,34 @@
 //! ChatGPT OAuth login, credential persistence, and request authorization.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::fs;
-use std::fs::File;
-use std::fs::OpenOptions;
-use std::io;
-use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reqwest::Client;
-use reqwest::StatusCode;
-use serde::Deserialize;
-use serde::Serialize;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Mutex;
-use tokio::time::Instant;
-use tokio::time::sleep;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
-use super::super::authorization::OpenAiAuthorization;
-use super::super::authorization::ResolvedAuthorization;
-use super::super::authorization::UnauthorizedRetry;
-use super::super::provider::ProviderCredential;
+use super::super::ModelTransportSettings;
+use super::super::authorization::{OpenAiAuthorization, ResolvedAuthorization, UnauthorizedRetry};
+use super::super::browser_auth::{
+    ManagedAuth, bounded_json, configured_entry, http_client_with_settings, read_bounded_body,
+    save_login_entry,
+};
 use super::super::provider::UsageLimit;
-use super::super::transport::read_bounded;
 use super::PROVIDER_ID;
-use crate::BoxFuture;
-use crate::Error;
-use crate::Result;
+use crate::oauth::{
+    REFRESH_LEEWAY, is_expiring, jwt_payload, now_secs, parse_error_code, parse_token_response,
+};
+use crate::{BoxFuture, Error, Result};
+
+const PROVIDER_NAME: &str = "ChatGPT";
+const MISSING_LOGIN: &str = "ChatGPT login is required";
+const MAX_USAGE_LABEL_BYTES: usize = 128;
+const MAX_USAGE_WINDOW_SECONDS: u64 = 366 * 24 * 60 * 60;
+const MAX_USAGE_RESET_AT: i64 = 253_402_300_799;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,30 +45,23 @@ struct AuthManifest {
     websocket_headers: BTreeMap<String, String>,
 }
 
-static MANIFEST: std::sync::LazyLock<AuthManifest> =
-    std::sync::LazyLock::new(|| crate::config::embedded(include_str!("auth.toml")));
-const REFRESH_LEEWAY: Duration = Duration::from_secs(60);
-const TOKEN_LIMIT: usize = 64 * 1024;
-const MAX_USAGE_LABEL_BYTES: usize = 128;
-const MAX_USAGE_WINDOW_SECONDS: u64 = 366 * 24 * 60 * 60;
-const MAX_USAGE_RESET_AT: i64 = 253_402_300_799;
+static MANIFEST: LazyLock<AuthManifest> =
+    LazyLock::new(|| crate::config::embedded(include_str!("auth.toml")));
 
-pub(super) struct ChatGptAuth {
-    path: Arc<Path>,
-    client: Client,
-    credential: Mutex<OAuthCredential>,
+pub(crate) struct ChatGptAuth {
+    store: ManagedAuth<OAuthCredential>,
 }
 
 /// A pending ChatGPT device login that owns its code and polling client.
-pub struct DeviceLogin {
-    settings: super::super::ModelTransportSettings,
+pub(crate) struct CodexDeviceLogin {
+    settings: ModelTransportSettings,
     user_code: String,
     device_auth_id: String,
     interval: Duration,
     client: Client,
 }
 
-impl std::fmt::Debug for DeviceLogin {
+impl std::fmt::Debug for CodexDeviceLogin {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("DeviceLogin")
@@ -86,20 +71,13 @@ impl std::fmt::Debug for DeviceLogin {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OAuthCredential {
     access: String,
     refresh: String,
     expires: u64,
     account_id: String,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    refresh_token: String,
-    expires_in: u64,
 }
 
 #[derive(Serialize)]
@@ -129,28 +107,24 @@ struct DeviceTokenResponse {
     code_verifier: String,
 }
 
-type AuthFile = BTreeMap<String, OAuthCredential>;
-
 impl ChatGptAuth {
-    fn load_with_transport(
+    pub(crate) fn load_with_transport(
         path: impl Into<PathBuf>,
-        settings: super::super::ModelTransportSettings,
+        settings: ModelTransportSettings,
     ) -> Result<Self> {
-        let path: Arc<Path> = path.into().into();
-        let credential = read_credential(&path)?;
         Ok(Self {
-            path,
-            client: http_client_with_settings(&settings)?,
-            credential: Mutex::new(credential),
+            store: ManagedAuth::load(
+                PROVIDER_ID,
+                MISSING_LOGIN,
+                path,
+                &settings,
+                validate_credential,
+            )?,
         })
     }
 
-    fn configured(path: &Path) -> Result<bool> {
-        match read_credential(path) {
-            Ok(_) => Ok(true),
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
+    pub(crate) fn configured(path: &Path) -> Result<bool> {
+        configured_entry(path, PROVIDER_ID, validate_credential)
     }
 
     async fn authorization(&self) -> Result<(String, String)> {
@@ -161,39 +135,18 @@ impl ChatGptAuth {
         &self,
         rejected_token: Option<&str>,
     ) -> Result<(String, String)> {
-        let mut credential = self.credential.lock().await;
-        if !refresh_required(&credential, rejected_token) {
-            return Ok(resolved(&credential));
-        }
-
-        let path = Arc::clone(&self.path);
-        let (lock, saved) = tokio::task::spawn_blocking(move || {
-            let lock = acquire_lock(&path)?;
-            let saved = read_credential(&path)?;
-            Ok::<_, Error>((lock, saved))
-        })
-        .await
-        .map_err(|error| Error::Auth(format!("credential lock task failed: {error}")))??;
-        if !refresh_required(&saved, rejected_token) {
-            *credential = saved;
-            return Ok(resolved(&credential));
-        }
-
-        let refreshed = refresh_token(&self.client, &saved.refresh).await?;
-        let path = Arc::clone(&self.path);
-        let (refreshed, durability) =
-            tokio::task::spawn_blocking(move || write_credential(&path, refreshed))
-                .await
-                .map_err(|error| Error::Auth(format!("credential save task failed: {error}")))??;
-        *credential = refreshed;
-        let authorization = resolved(&credential);
-        drop(credential);
-        drop(lock);
-        durability?;
-        Ok(authorization)
+        self.store
+            .resolve(
+                rejected_token,
+                validate_credential,
+                refresh_required,
+                resolved,
+                async |client, saved| refresh_token(client, &saved.refresh).await,
+            )
+            .await
     }
 
-    async fn usage_limits(&self) -> Result<Vec<UsageLimit>> {
+    pub(crate) async fn usage_limits(&self) -> Result<Vec<UsageLimit>> {
         self.usage_limits_at(MANIFEST.usage_url.as_str()).await
     }
 
@@ -202,7 +155,11 @@ impl ChatGptAuth {
         loop {
             let authorization =
                 <Self as OpenAiAuthorization>::authorize_http(self, false, None).await?;
-            let mut request = self.client.get(url).bearer_auth(&authorization.token);
+            let mut request = self
+                .store
+                .client()
+                .get(url)
+                .bearer_auth(&authorization.token);
             for (name, value) in authorization.headers {
                 request = request.header(name, value.as_ref());
             }
@@ -218,13 +175,13 @@ impl ChatGptAuth {
                     "ChatGPT usage request failed with HTTP {status}"
                 )));
             }
-            return parse_usage_limits(&bounded_json(response, "usage").await?);
+            return parse_usage_limits(&bounded_json(response, PROVIDER_NAME, "usage").await?);
         }
     }
 }
 
-impl DeviceLogin {
-    async fn start(settings: super::super::ModelTransportSettings) -> Result<Self> {
+impl CodexDeviceLogin {
+    pub(crate) async fn start(settings: ModelTransportSettings) -> Result<Self> {
         let client = http_client_with_settings(&settings)?;
         let response = client
             .post(MANIFEST.device_user_code_url.as_str())
@@ -239,7 +196,8 @@ impl DeviceLogin {
                 "ChatGPT device-code login is unavailable (HTTP {status})"
             )));
         }
-        let response: DeviceUserCodeResponse = bounded_json(response, "device-code").await?;
+        let response: DeviceUserCodeResponse =
+            bounded_json(response, PROVIDER_NAME, "device-code").await?;
         if response.device_auth_id.trim().is_empty() || response.user_code.trim().is_empty() {
             return Err(Error::Auth(
                 "ChatGPT device-code response omitted its code".into(),
@@ -262,22 +220,15 @@ impl DeviceLogin {
         })
     }
 
-    /// Returns the page where the user enters the device code.
-    #[must_use]
-    pub fn verification_url(&self) -> &str {
+    pub(crate) fn verification_url() -> &'static str {
         MANIFEST.device_verification_url.as_str()
     }
 
-    /// Returns the code to enter on the verification page.
-    #[must_use]
-    pub fn user_code(&self) -> &str {
+    pub(crate) fn user_code(&self) -> &str {
         &self.user_code
     }
 
-    /// Polls authentication and stores the credential at the given path.
-    /// # Errors
-    /// Returns provider, timeout, or credential-storage errors.
-    pub async fn complete(self, path: PathBuf) -> Result<()> {
+    pub(crate) async fn complete(self, path: PathBuf) -> Result<()> {
         timeout(
             Duration::from_millis(self.settings.device_code_timeout_ms),
             self.finish_inner(path),
@@ -300,7 +251,8 @@ impl DeviceLogin {
                 .await?;
             let status = response.status();
             if status.is_success() {
-                break bounded_json::<DeviceTokenResponse>(response, "device-token").await?;
+                break bounded_json::<DeviceTokenResponse>(response, PROVIDER_NAME, "device-token")
+                    .await?;
             }
             if !matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
                 return Err(Error::Auth(format!(
@@ -329,41 +281,8 @@ impl DeviceLogin {
             MANIFEST.device_redirect_uri.as_str(),
         )
         .await?;
-        save_login_credential(path, credential).await
+        save_login_entry(path, PROVIDER_ID, credential).await
     }
-}
-
-async fn bounded_json<T>(response: reqwest::Response, operation: &str) -> Result<T>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    let body = read_bounded(response, TOKEN_LIMIT, "ChatGPT", || {
-        Error::Auth(format!("ChatGPT {operation} response was too large"))
-    })
-    .await?;
-    serde_json::from_slice(&body).map_err(|error| {
-        Error::Auth(format!(
-            "ChatGPT {operation} response was invalid: {}",
-            json_error_summary(&error)
-        ))
-    })
-}
-
-async fn save_login_credential(path: PathBuf, credential: OAuthCredential) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        let _lock = acquire_lock(&path)?;
-        write_credential(&path, credential)?.1
-    })
-    .await
-    .map_err(|error| Error::Auth(format!("credential lock task failed: {error}")))?
-}
-
-fn http_client_with_settings(settings: &super::super::ModelTransportSettings) -> Result<Client> {
-    crate::backend::model::transport::cached_model_client(
-        None,
-        None,
-        Some(settings.oauth_request_timeout_ms),
-    )
 }
 
 fn parse_usage_limits(payload: &Value) -> Result<Vec<UsageLimit>> {
@@ -526,40 +445,29 @@ async fn token_request(
         .send()
         .await?;
     let status = response.status();
-    let body = read_bounded(response, TOKEN_LIMIT, "ChatGPT", || {
-        Error::Auth(format!("ChatGPT token {operation} response was too large"))
-    })
-    .await?;
+    let label = format!("token {operation}");
+    let body = read_bounded_body(response, PROVIDER_NAME, &label).await?;
     if !status.is_success() {
         return Err(token_failure(status, operation, &body));
     }
-    let token: TokenResponse = serde_json::from_slice(&body).map_err(|error| {
-        Error::Auth(format!(
-            "ChatGPT token {operation} response was invalid: {}",
-            json_error_summary(&error)
-        ))
-    })?;
-    if token.access_token.is_empty() || token.refresh_token.is_empty() || token.expires_in == 0 {
+    let token = parse_token_response(&body, PROVIDER_NAME, &label, None)?;
+    let (Some(refresh), Some(expires_in)) = (token.refresh_token, token.expires_in) else {
         return Err(Error::Auth(format!(
             "ChatGPT token {operation} response omitted credentials"
         )));
-    }
+    };
     let account_id = account_id(&token.access_token)?;
     Ok(OAuthCredential {
         access: token.access_token,
-        refresh: token.refresh_token,
-        expires: now().saturating_add(token.expires_in),
+        refresh,
+        expires: now_secs().saturating_add(expires_in),
         account_id,
     })
 }
 
 fn token_failure(status: StatusCode, operation: &str, body: &[u8]) -> Error {
-    let payload = serde_json::from_slice::<Value>(body).ok();
-    let code = payload
-        .as_ref()
-        .and_then(|payload| payload.pointer("/error/code"))
-        .and_then(Value::as_str);
-    let reason = match (operation, status, code) {
+    let code = parse_error_code(body);
+    let reason = match (operation, status, code.as_deref()) {
         ("refresh", StatusCode::UNAUTHORIZED, Some("refresh_token_expired")) => {
             "ChatGPT session expired; sign in again"
         }
@@ -578,27 +486,7 @@ fn token_failure(status: StatusCode, operation: &str, body: &[u8]) -> Error {
 }
 
 fn account_id(access_token: &str) -> Result<String> {
-    if access_token.len() > TOKEN_LIMIT {
-        return Err(Error::Auth("ChatGPT access token was too large".into()));
-    }
-    let mut segments = access_token.split('.');
-    let _header = segments.next();
-    let payload = segments
-        .next()
-        .ok_or_else(|| Error::Auth("ChatGPT access token was not a JWT".into()))?;
-    if segments.next().is_none() || segments.next().is_some() {
-        return Err(Error::Auth("ChatGPT access token was not a JWT".into()));
-    }
-    let payload = URL_SAFE_NO_PAD.decode(payload).map_err(|error| {
-        Error::Auth(format!("ChatGPT access token payload was invalid: {error}"))
-    })?;
-    let payload: Value = serde_json::from_slice(&payload).map_err(|error| {
-        Error::Auth(format!(
-            "ChatGPT access token payload was invalid: {}",
-            json_error_summary(&error)
-        ))
-    })?;
-    payload
+    jwt_payload(access_token, PROVIDER_NAME)?
         .get(MANIFEST.jwt_auth_claim.as_str())
         .and_then(|claim| claim.get("chatgpt_account_id"))
         .and_then(Value::as_str)
@@ -607,19 +495,11 @@ fn account_id(access_token: &str) -> Result<String> {
         .ok_or_else(|| Error::Auth("ChatGPT access token omitted its account ID".into()))
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn expired(credential: &OAuthCredential) -> bool {
-    now().saturating_add(REFRESH_LEEWAY.as_secs()) >= credential.expires
-}
-
 fn refresh_required(credential: &OAuthCredential, rejected_token: Option<&str>) -> bool {
-    rejected_token.map_or_else(|| expired(credential), |token| credential.access == token)
+    rejected_token.map_or_else(
+        || is_expiring(credential.expires, REFRESH_LEEWAY),
+        |token| credential.access == token,
+    )
 }
 
 fn resolved(credential: &OAuthCredential) -> (String, String) {
@@ -627,34 +507,6 @@ fn resolved(credential: &OAuthCredential) -> (String, String) {
         credential.access.clone(), // rules-allow: the token leaves the credential lock as an owned copy
         credential.account_id.clone(), // rules-allow: the account ID leaves the credential lock as an owned copy
     )
-}
-
-/// Describes a JSON failure by kind and position without echoing credential-bearing input.
-fn json_error_summary(error: &serde_json::Error) -> String {
-    format!(
-        "{:?} error at line {} column {}",
-        error.classify(),
-        error.line(),
-        error.column()
-    )
-}
-
-fn parse_auth_file(path: &Path, contents: &[u8]) -> Result<AuthFile> {
-    serde_json::from_slice(contents).map_err(|error| {
-        Error::Auth(format!(
-            "{} is not a valid auth file: {}",
-            path.display(),
-            json_error_summary(&error)
-        ))
-    })
-}
-
-fn read_credential(path: &Path) -> Result<OAuthCredential> {
-    let mut auth = parse_auth_file(path, &fs::read(path)?)?;
-    let credential = auth
-        .remove(PROVIDER_ID)
-        .ok_or_else(|| Error::Auth("ChatGPT login is required".into()))?;
-    validate_credential(credential)
 }
 
 fn validate_credential(credential: OAuthCredential) -> Result<OAuthCredential> {
@@ -673,65 +525,6 @@ fn validate_credential(credential: OAuthCredential) -> Result<OAuthCredential> {
         ));
     }
     Ok(credential)
-}
-
-fn acquire_lock(path: &Path) -> Result<File> {
-    secure_parent(path)?;
-    let lock_path = path.with_file_name("auth.lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.set_permissions(crate::owner_only::file())?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn write_credential(
-    path: &Path,
-    credential: OAuthCredential,
-) -> Result<(OAuthCredential, Result<()>)> {
-    write_credential_with_sync(path, credential, File::sync_all)
-}
-
-fn write_credential_with_sync(
-    path: &Path,
-    credential: OAuthCredential,
-    sync_parent: impl FnOnce(&File) -> io::Result<()>,
-) -> Result<(OAuthCredential, Result<()>)> {
-    secure_parent(path)?;
-    let mut auth = match fs::read(path) {
-        Ok(contents) => parse_auth_file(path, &contents)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => AuthFile::new(),
-        Err(error) => return Err(error.into()),
-    };
-    auth.insert(PROVIDER_ID.into(), credential);
-    let contents = serde_json::to_vec_pretty(&auth)?;
-    let credential = auth
-        .remove(PROVIDER_ID)
-        .ok_or_else(|| Error::Auth("credential missing from staged authentication state".into()))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::Auth("auth path has no parent".into()))?;
-    let parent_file = File::open(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.as_file().set_permissions(crate::owner_only::file())?;
-    file.write_all(&contents)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    let durability = sync_parent(&parent_file).map_err(Error::PublicationDurability);
-    Ok((credential, durability))
-}
-
-fn secure_parent(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::Auth("auth path has no parent".into()))?;
-    fs::create_dir_all(parent)?;
-    fs::set_permissions(parent, crate::owner_only::dir())?;
-    Ok(())
 }
 
 impl OpenAiAuthorization for ChatGptAuth {
@@ -799,64 +592,6 @@ impl OpenAiAuthorization for ChatGptAuth {
             self.resolve_authorization(Some(rejected_token)).await?;
             Ok(true)
         })
-    }
-}
-
-/// ChatGPT account authentication consumed generically by applications.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct BrowserAuth;
-
-pub(super) static BROWSER_AUTH: BrowserAuth = BrowserAuth;
-
-impl BrowserAuth {
-    /// Reports whether a stored provider credential is configured.
-    /// # Errors
-    ///
-    /// Returns an error if the stored credential cannot be read or decoded.
-    pub fn configured(&self, path: &Path) -> Result<bool> {
-        ChatGptAuth::configured(path)
-    }
-
-    /// Loads credentials with explicit authentication transport policy.
-    /// # Errors
-    /// Returns invalid policy or stored credential errors.
-    pub fn load_with_transport(
-        &self,
-        path: &Path,
-        settings: super::super::ModelTransportSettings,
-    ) -> Result<ProviderCredential> {
-        Ok(ProviderCredential::Browser(Arc::new(
-            ChatGptAuth::load_with_transport(path, settings)?,
-        )))
-    }
-
-    /// Starts device authentication with explicit operational policy.
-    pub fn start_device_with_transport(
-        &self,
-        settings: super::super::ModelTransportSettings,
-    ) -> BoxFuture<'static, Result<DeviceLogin>> {
-        Box::pin(DeviceLogin::start(settings))
-    }
-
-    /// Reports whether the provider supports cross-device authentication.
-    #[must_use]
-    pub const fn supports_device_login(&self) -> bool {
-        true
-    }
-
-    /// Reads account usage through a credential [`Self::load_with_transport`] returned, so
-    /// repeated reads reuse its HTTP client and token; `None` for another credential.
-    #[must_use]
-    pub fn usage_limits(
-        &self,
-        credential: &ProviderCredential,
-    ) -> Option<BoxFuture<'static, Result<Vec<UsageLimit>>>> {
-        let ProviderCredential::Browser(auth) = credential else {
-            return None;
-        };
-        let auth = Arc::clone(auth).downcast::<ChatGptAuth>().ok()?;
-        Some(Box::pin(async move { auth.usage_limits().await }))
     }
 }
 

@@ -1,0 +1,12 @@
+client_id = "b1a00492-073a-47ea-816f-4c329264a828"
+scope = "openid profile email offline_access grok-cli:access api:access"
+device_code_url = "https://auth.x.ai/oauth2/device/code"
+token_url = "https://auth.x.ai/oauth2/token"
+referrer = "grok-build"
+client_version = "2.0.31"
+
+[headers]
+x-xai-token-auth = "xai-grok-cli"
+x-authenticateresponse = "authenticate-response"
+x-grok-client-mode = "headless"
+x-grok-client-identifier = "grok-shell"

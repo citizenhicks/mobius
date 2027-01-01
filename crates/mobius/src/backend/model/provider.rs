@@ -455,9 +455,9 @@ impl std::fmt::Debug for ProviderBuildConfig {
 }
 
 /// Provider-owned account authentication consumed generically by applications.
-pub use super::openai_codex::BrowserAuth;
+pub use super::browser_auth::BrowserAuth;
 /// The concrete pending device authentication flow.
-pub use super::openai_codex::DeviceLogin;
+pub use super::browser_auth::DeviceLogin;
 
 /// Authentication required by a provider manifest.
 #[derive(Debug, Clone, Copy)]
@@ -1278,6 +1278,7 @@ static PROVIDERS: std::sync::LazyLock<Box<[ProviderDefinition]>> = std::sync::La
     let mut providers = vec![
         super::openai_socket::provider(),
         super::openai_codex::provider(),
+        super::xai_grok::provider(),
         super::deepseek::provider(),
         super::kimi::provider(),
         super::mistral::provider(),
