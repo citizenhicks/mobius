@@ -82,6 +82,11 @@ Source: https://infer.flow7.org/assets/favicon.svg, supplied by the Infer team
 provider.infer.svg is Infer's own mark from that file, filled with currentColor and without
 its background badge, used to identify the Infer provider.
 
+Atlas Cloud artwork — https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=mobius
+Source: https://www.atlascloud.ai/logo.svg, supplied by Atlas Cloud
+provider.atlasCloud.svg is Atlas Cloud's own mark from that file, without its wordmark and
+filled with currentColor, used to identify the Atlas Cloud provider.
+
 Mobius logos, bot face, composer gauges, and spinner are first-party Mobius artwork.
 
 --------------------------------------------------------------------------------

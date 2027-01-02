@@ -95,6 +95,7 @@ pub fn known_symbol_icon(symbol: Option<&FrontendSymbol>) -> Option<&'static str
         ("a2agent", "provider.a2agent"),
         ("aiapi_network", "provider.aiapiNetwork"),
         ("aimlapi", "provider.aimlapi"),
+        ("atlascloud", "provider.atlasCloud"),
         ("grok", "provider.grok"),
         ("infer", "provider.infer"),
         ("litellm", "provider.litellm"),
